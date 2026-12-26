@@ -13,15 +13,11 @@
     <a href="LICENSE">
       <img src="https://img.shields.io/badge/License-GPL--3.0-f97316?style=for-the-badge" alt="GPL-3.0 License" />
     </a>
-    <a href="https://www.virustotal.com/gui/file/3d568d12bfce0847d8145fff7b2903e03a0531922dea5a44bd8a2f2ea43aa7ac">
-      <img src="https://img.shields.io/badge/VirusTotal-0%2F68%20Clean-15803d?style=for-the-badge" alt="VirusTotal 0/68 Clean" />
-    </a>
   </p>
 
   <p>
     <strong>Android 8.0+</strong> ·
-    <a href="https://github.com/sunraku-dev7/handset-store/releases/latest"><strong>Download Latest APK</strong></a> ·
-    <a href="https://www.virustotal.com/gui/file/3d568d12bfce0847d8145fff7b2903e03a0531922dea5a44bd8a2f2ea43aa7ac">VirusTotal Report (v2.0.0)</a>
+    <a href="https://github.com/sunraku-dev7/handset-store/releases/latest"><strong>Download Latest APK</strong></a>
   </p>
 </div>
 
@@ -69,11 +65,10 @@
 
 ---
 
-## Latest release (`v2.0.0`)
+## Latest release (`v2.0.1`)
 
 - **APK Download:** [Handset Store Latest Release](https://github.com/sunraku-dev7/handset-store/releases/latest)
-- **v2.0.0 SHA-256:** `3d568d12bfce0847d8145fff7b2903e03a0531922dea5a44bd8a2f2ea43aa7ac`
-- **VirusTotal (0/68):** [View scan report](https://www.virustotal.com/gui/file/3d568d12bfce0847d8145fff7b2903e03a0531922dea5a44bd8a2f2ea43aa7ac)
+- **v2.0.1 SHA-256:** `5869708275645331f8107d9418058c4e6b1b9b6a803bf030881682f7c7d30c95`
 
 ---
 

@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 
 sealed interface InstallEvent {
     val packageName: String
@@ -51,12 +52,28 @@ object InstallEvents {
     }
 }
 
+internal data class OpenSession(val id: Int, val packageName: String?, val writing: Boolean)
+
+/**
+ * Sessions to abandon before opening another one. Android keeps a session until it is installed,
+ * cancelled or abandoned, and refuses new ones past 50 per app.
+ */
+internal fun sessionsToDrop(open: List<OpenSession>, packageName: String): List<Int> {
+    // shortcut: at 20 leftovers all but the ones being written go, including prompts still waiting for a tap.
+    val full = open.size >= 20
+    return open
+        .filter { !it.writing && (full || (packageName.isNotBlank() && it.packageName == packageName)) }
+        .map { it.id }
+}
+
 class InstallResultReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
         val pkg = intent.getStringExtra(PackageInstaller.EXTRA_PACKAGE_NAME).orEmpty()
         val appId = intent.getStringExtra(AppInstallManager.EXTRA_APP_ID).orEmpty()
         val appName = intent.getStringExtra(AppInstallManager.EXTRA_APP_NAME).orEmpty().ifBlank { pkg.ifBlank { appId } }
+        // Abandoning a committed session reports it as failed, which would mark its replacement failed.
+        if (AppInstallManager.dropped.remove(intent.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, -1))) return
         try {
             when (status) {
                 PackageInstaller.STATUS_PENDING_USER_ACTION -> {
@@ -135,6 +152,20 @@ class InstallResultReceiver : BroadcastReceiver() {
 object AppInstallManager {
     const val EXTRA_APP_ID = "app.handset.store.extra.APP_ID"
     const val EXTRA_APP_NAME = "app.handset.store.extra.APP_NAME"
+
+    /** Ids of sessions abandoned here, so their results are ignored. */
+    internal val dropped: MutableSet<Int> = ConcurrentHashMap.newKeySet()
+
+    // Android's isActive stays true when the app is killed mid-copy, so track our own writes.
+    private val writing = mutableSetOf<Int>()
+
+    private fun dropStaleSessions(installer: PackageInstaller, packageName: String) {
+        val open = installer.mySessions.map { OpenSession(it.sessionId, it.appPackageName, it.sessionId in writing) }
+        sessionsToDrop(open, packageName).forEach { id ->
+            dropped += id
+            runCatching { installer.abandonSession(id) }
+        }
+    }
 
     fun isInstalledByThisStore(context: Context, packageName: String): Boolean {
         if (packageName.isBlank()) return false
@@ -215,26 +246,37 @@ object AppInstallManager {
                 }
                 params.setSize(parts.sumOf { it.length() })
 
-                val sessionId = pi.createSession(params)
-                pi.openSession(sessionId).use { session ->
-                    parts.forEachIndexed { i, part ->
-                        val entryName = if (i == 0) "base.apk" else "split$i.apk"
-                        session.openWrite(entryName, 0, part.length()).use { out ->
-                            part.inputStream().use { input ->
-                                input.copyTo(out, bufferSize = 64 * 1024)
+                val sessionId = synchronized(writing) {
+                    dropStaleSessions(pi, expectedPackage)
+                    pi.createSession(params).also { writing += it }
+                }
+                try {
+                    pi.openSession(sessionId).use { session ->
+                        parts.forEachIndexed { i, part ->
+                            val entryName = if (i == 0) "base.apk" else "split$i.apk"
+                            session.openWrite(entryName, 0, part.length()).use { out ->
+                                part.inputStream().use { input ->
+                                    input.copyTo(out, bufferSize = 64 * 1024)
+                                }
+                                session.fsync(out)
                             }
-                            session.fsync(out)
                         }
-                    }
 
-                    val callbackIntent = Intent(context, InstallResultReceiver::class.java).apply {
-                        putExtra(EXTRA_APP_ID, appId)
-                        putExtra(EXTRA_APP_NAME, appName)
+                        val callbackIntent = Intent(context, InstallResultReceiver::class.java).apply {
+                            putExtra(EXTRA_APP_ID, appId)
+                            putExtra(EXTRA_APP_NAME, appName)
+                        }
+                        val flags = PendingIntent.FLAG_UPDATE_CURRENT or
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
+                        val pendingIntent = PendingIntent.getBroadcast(context, sessionId, callbackIntent, flags)
+                        session.commit(pendingIntent.intentSender)
                     }
-                    val flags = PendingIntent.FLAG_UPDATE_CURRENT or
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
-                    val pendingIntent = PendingIntent.getBroadcast(context, sessionId, callbackIntent, flags)
-                    session.commit(pendingIntent.intentSender)
+                } catch (t: Throwable) {
+                    // A failed copy or commit would otherwise stay open and count towards the limit.
+                    runCatching { pi.abandonSession(sessionId) }
+                    throw t
+                } finally {
+                    synchronized(writing) { writing -= sessionId }
                 }
             }
         }

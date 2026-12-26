@@ -55,6 +55,8 @@ import app.handset.store.engine.ApkInspectionEngine
 import app.handset.store.engine.SplitArchiveEngine
 import app.handset.store.engine.DeviceScannerEngine
 import app.handset.store.engine.InstallEvent
+import app.handset.store.engine.OpenSession
+import app.handset.store.engine.sessionsToDrop
 import app.handset.store.engine.InstalledAppMatch
 import app.handset.store.ui.FeedbackGateHelper
 import app.handset.store.ui.PlanProgressHelper
@@ -1015,5 +1017,14 @@ class HandsetUnitTest {
             ResolvedReleaseAsset(tag, "a.apk", "https://x/a.apk", 1, "", "")
         }
         assertEquals(listOf("1"), older.map { it.versionTag })
+    }
+
+    @Test
+    fun installSessions_dropLeftoversBeforeTheLimit() {
+        val few = listOf(OpenSession(1, "a.b", false), OpenSession(2, "c.d", false), OpenSession(3, "a.b", true))
+        assertEquals(listOf(1), sessionsToDrop(few, "a.b"))
+        assertEquals(emptyList<Int>(), sessionsToDrop(few, ""))
+        val many = List(20) { OpenSession(it, null, it == 0) }
+        assertEquals((1..19).toList(), sessionsToDrop(many, "a.b"))
     }
 }
