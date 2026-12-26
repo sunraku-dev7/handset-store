@@ -55,6 +55,7 @@ import app.handset.store.engine.ApkInspectionEngine
 import app.handset.store.engine.SplitArchiveEngine
 import app.handset.store.engine.DeviceScannerEngine
 import app.handset.store.engine.InstallEvent
+import app.handset.store.engine.InstallWatcher
 import app.handset.store.engine.OpenSession
 import app.handset.store.engine.sessionsToDrop
 import app.handset.store.engine.InstalledAppMatch
@@ -1026,5 +1027,24 @@ class HandsetUnitTest {
         assertEquals(emptyList<Int>(), sessionsToDrop(few, ""))
         val many = List(20) { OpenSession(it, null, it == 0) }
         assertEquals((1..19).toList(), sessionsToDrop(many, "a.b"))
+    }
+
+    @Test
+    fun installWatcher_clearsPromptedAndSystemScreenInstalls() {
+        val untouched = InstallWatcher.Pending("app", "pkg.a", 100L, usedSystemScreen = false, prompted = false)
+        val systemUi = untouched.copy(usedSystemScreen = true)
+        val promptedSession = untouched.copy(prompted = true)
+        assertFalse(InstallWatcher.shouldClearAsUnfinished(untouched))
+        assertTrue(InstallWatcher.shouldClearAsUnfinished(systemUi))
+        assertTrue(InstallWatcher.shouldClearAsUnfinished(promptedSession))
+
+        val promptEvent = InstallEvent.PendingUserAction(
+            packageName = "pkg.a",
+            appId = "app",
+            backgroundNotificationPosted = false,
+            promptTransitionSeq = 4L,
+        )
+        assertFalse(promptEvent.backgroundNotificationPosted)
+        assertEquals(4L, promptEvent.promptTransitionSeq)
     }
 }

@@ -1,5 +1,6 @@
 package app.handset.store.engine
 
+import android.app.Activity
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -15,7 +16,9 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.lang.ref.WeakReference
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 
 sealed interface InstallEvent {
     val packageName: String
@@ -26,6 +29,7 @@ sealed interface InstallEvent {
         override val packageName: String,
         override val appId: String = "",
         val backgroundNotificationPosted: Boolean = false,
+        val promptTransitionSeq: Long? = null,
     ) : InstallEvent
 
     data class Failure(
@@ -83,30 +87,7 @@ class InstallResultReceiver : BroadcastReceiver() {
                         @Suppress("DEPRECATION")
                         intent.getParcelableExtra(Intent.EXTRA_INTENT)
                     }
-                    val opened = if (confirmIntent == null) {
-                        false
-                    } else {
-                        runCatching {
-                            confirmIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                            context.startActivity(confirmIntent)
-                        }.isSuccess
-                    }
-                    if (!opened && confirmIntent != null) {
-                        DownloadForegroundService.showReadyToInstallNotification(
-                            context = context,
-                            appId = appId.ifBlank { pkg },
-                            appName = appName,
-                            versionTag = "Tap to confirm install",
-                            confirmIntent = confirmIntent,
-                        )
-                        InstallEvents.emit(
-                            InstallEvent.PendingUserAction(
-                                packageName = pkg,
-                                appId = appId,
-                                backgroundNotificationPosted = true,
-                            ),
-                        )
-                    } else if (!opened) {
+                    if (confirmIntent == null) {
                         InstallEvents.emit(
                             InstallEvent.Failure(
                                 pkg,
@@ -115,6 +96,35 @@ class InstallResultReceiver : BroadcastReceiver() {
                                 statusCode = PackageInstaller.STATUS_FAILURE_ABORTED,
                             ),
                         )
+                    } else {
+                        val promptSeq = AppInstallManager.tryLaunchConfirmPrompt(confirmIntent)
+                        if (promptSeq != null) {
+                            InstallWatcher.markPrompted(pkg)
+                            InstallEvents.emit(
+                                InstallEvent.PendingUserAction(
+                                    packageName = pkg,
+                                    appId = appId,
+                                    backgroundNotificationPosted = false,
+                                    promptTransitionSeq = promptSeq,
+                                ),
+                            )
+                        } else {
+                            DownloadForegroundService.showReadyToInstallNotification(
+                                context = context,
+                                appId = appId.ifBlank { pkg },
+                                appName = appName,
+                                versionTag = "Tap to confirm install",
+                                confirmIntent = confirmIntent,
+                            )
+                            InstallEvents.emit(
+                                InstallEvent.PendingUserAction(
+                                    packageName = pkg,
+                                    appId = appId,
+                                    backgroundNotificationPosted = true,
+                                    promptTransitionSeq = null,
+                                ),
+                            )
+                        }
                     }
                 }
                 PackageInstaller.STATUS_SUCCESS -> {
@@ -159,6 +169,43 @@ object AppInstallManager {
     // Android's isActive stays true when the app is killed mid-copy, so track our own writes.
     private val writing = mutableSetOf<Int>()
 
+    @Volatile
+    private var foregroundActivityRef: WeakReference<Activity>? = null
+
+    @Volatile
+    private var foregroundResumed = false
+    private val activityTransitionSeq = AtomicLong(0L)
+
+    fun onActivityResumed(activity: Activity) {
+        foregroundActivityRef = WeakReference(activity)
+        foregroundResumed = true
+        activityTransitionSeq.incrementAndGet()
+    }
+
+    fun onActivityPaused(activity: Activity) {
+        if (foregroundActivityRef?.get() === activity) {
+            foregroundResumed = false
+            activityTransitionSeq.incrementAndGet()
+        }
+    }
+
+    fun isForegroundResumed(): Boolean = foregroundResumed
+
+    fun foregroundTransitionSeq(): Long = activityTransitionSeq.get()
+
+    /**
+     * Starts a confirmation sheet from the resumed Activity rather than a BroadcastReceiver so
+     * Android 14+ BAL and OEM background-popup guards do not drop it silently. Returns the
+     * transition counter sampled right before launch, or null if not foregrounded or launch threw.
+     */
+    fun tryLaunchConfirmPrompt(confirmIntent: Intent): Long? {
+        if (!foregroundResumed) return null
+        val act = foregroundActivityRef?.get() ?: return null
+        if (act.isFinishing || act.isDestroyed) return null
+        val seq = activityTransitionSeq.get()
+        return if (runCatching { act.startActivity(confirmIntent) }.isSuccess) seq else null
+    }
+
     private fun dropStaleSessions(installer: PackageInstaller, packageName: String) {
         val open = installer.mySessions.map { OpenSession(it.sessionId, it.appPackageName, it.sessionId in writing) }
         sessionsToDrop(open, packageName).forEach { id ->
@@ -189,13 +236,19 @@ object AppInstallManager {
         if (!apkFile.exists() || apkFile.length() <= 0L) return false
         return runCatching {
             val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apkFile)
+            val act = foregroundActivityRef?.get()?.takeIf {
+                foregroundResumed && !it.isFinishing && !it.isDestroyed
+            }
             val intent = Intent(Intent.ACTION_VIEW).apply {
                 setDataAndType(uri, "application/vnd.android.package-archive")
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                if (act == null) {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
             }
             val packageName = context.packageManager.getPackageArchiveInfo(apkFile.absolutePath, 0)?.packageName
             InstallWatcher.expect(context, appId, packageName.orEmpty(), usedSystemScreen = true)
-            context.startActivity(intent)
+            (act ?: context).startActivity(intent)
             true
         }.getOrDefault(false)
     }

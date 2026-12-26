@@ -1348,8 +1348,11 @@ class HandsetViewModel(application: Application) : AndroidViewModel(application)
         val isSelfStore = app.id == CatalogRepository.HANDSET_STORE_APP_ID ||
             app.packageName == CatalogRepository.HANDSET_STORE_PACKAGE
 
+        val useSystemUi = preferSystemUi ||
+            uiState.value.downloadStates[app.id] is AppInstallProgress.ReadyToInstall
+
         // Updates, reinstalls, cached APKs, or direct-URL apps don't need the architecture picker.
-        if (isAlreadyInstalled || isSelfStore || preferSystemUi ||
+        if (isAlreadyInstalled || isSelfStore || useSystemUi ||
             app.repoSlug.isBlank() || downloader.findCachedApk(app.id) != null
         ) {
             sounds.play(HandsetSoundEvent.DOWNLOAD_START)
@@ -1357,7 +1360,7 @@ class HandsetViewModel(application: Application) : AndroidViewModel(application)
                 app = app,
                 preferFreshRelease = targetVersion.isNotBlank(),
                 expectedVersion = targetVersion,
-                preferSystemUi = preferSystemUi,
+                preferSystemUi = useSystemUi,
             )
             return
         }

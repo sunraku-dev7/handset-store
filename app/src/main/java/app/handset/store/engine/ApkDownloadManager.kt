@@ -97,11 +97,10 @@ class ApkDownloadManager(
                 when (ev) {
                     is InstallEvent.Success -> updateStateByEvent(ev.appId, ev.packageName, AppInstallProgress.Installed)
                     is InstallEvent.PendingUserAction -> {
-                        val cached = if (id.isNotBlank()) findCachedApk(id) else null
-                        if (cached != null && id.isNotBlank()) {
-                            setState(id, AppInstallProgress.ReadyToInstall(versionTag = "", filePath = cached.absolutePath))
+                        if (ev.backgroundNotificationPosted) {
+                            fallbackToReadyOrIdle(id)
                         } else if (id.isNotBlank()) {
-                            setState(id, AppInstallProgress.Idle)
+                            armPromptVerifyWatchdog(id, ev.promptTransitionSeq)
                         }
                     }
                     is InstallEvent.Failure -> {
@@ -118,6 +117,8 @@ class ApkDownloadManager(
 
     companion object {
         private val unsafeFileChars = Regex("[^A-Za-z0-9._-]")
+        private const val PROMPT_VERIFY_DELAY_MS = 3_500L
+        private const val PROMPT_MISSING_TIMEOUT_MS = 20_000L
         private const val INSTALL_CALLBACK_TIMEOUT_MS = 5 * 60 * 1000L
 
         // Catalog and Radar IDs can contain '/' or ':', which would split the cache path into folders.
@@ -209,11 +210,93 @@ class ApkDownloadManager(
         setState(id, state)
     }
 
-    // If the system installer never sends a result, drop out of Installing instead of hanging at 98%.
-    private fun armInstallWatchdog(appId: String) {
+    private fun fallbackToReadyOrIdle(appId: String) {
+        if (appId.isBlank()) return
+        val cached = findCachedApk(appId)
+        setState(
+            appId,
+            if (cached != null) {
+                AppInstallProgress.ReadyToInstall(versionTag = "", filePath = cached.absolutePath)
+            } else {
+                AppInstallProgress.Idle
+            },
+        )
+    }
+
+    /**
+     * Checks shortly after opening the PackageInstaller prompt from the foreground activity.
+     * If the OS silently dropped the prompt without pausing our activity, fall back to ACTION_VIEW
+     * or ReadyToInstall instead of stalling at 98%.
+     */
+    private fun armPromptVerifyWatchdog(appId: String, promptTransitionSeq: Long?) {
         installWatchdogs.remove(appId)?.cancel()
         installWatchdogs[appId] = scope.launch {
-            delay(INSTALL_CALLBACK_TIMEOUT_MS)
+            delay(PROMPT_VERIFY_DELAY_MS)
+            InstallWatcher.check(context)
+            if (_states.value[appId] != AppInstallProgress.Installing) {
+                installWatchdogs.remove(appId)
+                return@launch
+            }
+            if (promptTransitionSeq != null &&
+                AppInstallManager.isForegroundResumed() &&
+                AppInstallManager.foregroundTransitionSeq() == promptTransitionSeq
+            ) {
+                val cached = findCachedApk(appId)
+                val seqBeforeSystem = AppInstallManager.foregroundTransitionSeq()
+                val launchedSystemUi = cached != null &&
+                    cached.name.endsWith(".apk", ignoreCase = true) &&
+                    AppInstallManager.installWithSystemInstaller(context, cached, appId)
+                if (launchedSystemUi) {
+                    delay(PROMPT_VERIFY_DELAY_MS)
+                    InstallWatcher.check(context)
+                    if (_states.value[appId] == AppInstallProgress.Installing &&
+                        AppInstallManager.isForegroundResumed() &&
+                        AppInstallManager.foregroundTransitionSeq() == seqBeforeSystem
+                    ) {
+                        fallbackToReadyOrIdle(appId)
+                    } else if (_states.value[appId] == AppInstallProgress.Installing) {
+                        delay(INSTALL_CALLBACK_TIMEOUT_MS)
+                        InstallWatcher.check(context)
+                        if (_states.value[appId] == AppInstallProgress.Installing) {
+                            fallbackToReadyOrIdle(appId)
+                        }
+                    }
+                } else {
+                    fallbackToReadyOrIdle(appId)
+                }
+            } else {
+                delay(INSTALL_CALLBACK_TIMEOUT_MS)
+                InstallWatcher.check(context)
+                if (_states.value[appId] == AppInstallProgress.Installing) {
+                    fallbackToReadyOrIdle(appId)
+                }
+            }
+            installWatchdogs.remove(appId)
+        }
+    }
+
+    // If the system installer never sends a result, drop out of Installing instead of hanging at 98%.
+    private fun armInstallWatchdog(appId: String, allowQuickPromptFallback: Boolean) {
+        installWatchdogs.remove(appId)?.cancel()
+        installWatchdogs[appId] = scope.launch {
+            if (allowQuickPromptFallback) {
+                val seqBefore = AppInstallManager.foregroundTransitionSeq()
+                delay(PROMPT_MISSING_TIMEOUT_MS)
+                InstallWatcher.check(context)
+                if (_states.value[appId] != AppInstallProgress.Installing) {
+                    installWatchdogs.remove(appId)
+                    return@launch
+                }
+                if (AppInstallManager.isForegroundResumed() && AppInstallManager.foregroundTransitionSeq() == seqBefore) {
+                    fallbackToReadyOrIdle(appId)
+                    installWatchdogs.remove(appId)
+                    return@launch
+                }
+                delay(INSTALL_CALLBACK_TIMEOUT_MS - PROMPT_MISSING_TIMEOUT_MS)
+            } else {
+                delay(INSTALL_CALLBACK_TIMEOUT_MS)
+            }
+            InstallWatcher.check(context)
             if (_states.value[appId] == AppInstallProgress.Installing) {
                 setState(
                     appId,
@@ -514,6 +597,8 @@ class ApkDownloadManager(
                     apkPath = finalApkFile.absolutePath,
                 )
 
+                val allowQuickFallback = !preferSystemUi &&
+                    !AppInstallManager.isInstalledByThisStore(context, effectivePackage)
                 setState(app.id, AppInstallProgress.Installing)
                 AppInstallManager.installApk(
                     context = context,
@@ -524,7 +609,9 @@ class ApkDownloadManager(
                     appName = cleanName,
                     preferSystemUi = preferSystemUi,
                 ).getOrThrow()
-                armInstallWatchdog(app.id)
+                if (_states.value[app.id] == AppInstallProgress.Installing) {
+                    armInstallWatchdog(app.id, allowQuickFallback)
+                }
             } catch (ce: CancellationException) {
                 // After Cancel the files and state are already reset, and may belong to a newer download.
                 if (activeJobs[app.id] === coroutineContext.job) {

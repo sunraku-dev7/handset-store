@@ -279,7 +279,13 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        app.handset.store.engine.AppInstallManager.onActivityResumed(this)
         vm.onAppResumed()
+    }
+
+    override fun onPause() {
+        app.handset.store.engine.AppInstallManager.onActivityPaused(this)
+        super.onPause()
     }
 }
 

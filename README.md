@@ -65,10 +65,10 @@
 
 ---
 
-## Latest release (`v2.0.1`)
+## Latest release (`v2.0.2`)
 
 - **APK Download:** [Handset Store Latest Release](https://github.com/sunraku-dev7/handset-store/releases/latest)
-- **v2.0.1 SHA-256:** `5869708275645331f8107d9418058c4e6b1b9b6a803bf030881682f7c7d30c95`
+- **v2.0.2 SHA-256:** `894fe09f1fee04c8e7a18bbeedc9f40ad76c861c5bbe93b4fc278f2878342056`
 
 ---
 
