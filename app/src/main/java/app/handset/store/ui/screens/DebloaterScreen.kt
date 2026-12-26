@@ -282,15 +282,23 @@ fun DebloaterScreen(model: DebloaterViewModel = viewModel()) {
                 Column(Modifier.weight(1f)) {
                     Text(item.label, style = HandsetType.CardTitle, color = HandsetColors.InkPrimary)
                     Text(item.packageName, style = HandsetType.Telemetry, color = HandsetColors.InkTelemetry)
-                    Text(
-                        item.definition.description.lineSequence().firstOrNull().orEmpty(),
-                        style = HandsetType.BodySmall,
-                        color = HandsetColors.InkSecondary,
-                        maxLines = 2,
-                    )
+                Text(
+                    item.definition.description.lineSequence().firstOrNull().orEmpty(),
+                    style = HandsetType.BodySmall,
+                    color = HandsetColors.InkSecondary,
+                    maxLines = 2,
+                )
                 }
                 Checkbox(checked = checked, onCheckedChange = { toggle() })
             }
+        }
+        item("uad_credit") {
+            Text(
+                text = "Safety tiers and package notes from Universal Android Debloater Next Generation (UAD-ng), GPL-3.0.",
+                style = HandsetType.BodySmall,
+                color = HandsetColors.InkSecondary,
+                modifier = Modifier.padding(top = 12.dp, bottom = 8.dp),
+            )
         }
     }
 

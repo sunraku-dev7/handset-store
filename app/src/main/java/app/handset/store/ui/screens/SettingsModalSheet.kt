@@ -16,6 +16,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material3.Slider
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material.icons.rounded.SettingsBackupRestore
 import androidx.compose.material.icons.rounded.CloudDownload
@@ -578,6 +579,62 @@ fun SettingsModalSheet(
                                     showChevron = false,
                                     showDivider = false,
                                 )
+                            }
+                        }
+                        item("credits_header") {
+                            Spacer(Modifier.height(16.dp))
+                            IosSectionTitle("Credits and licenses")
+                        }
+                        item("credits") {
+                            val uriHandler = LocalUriHandler.current
+                            val credits = listOf(
+                                Triple("Handset Store license", "GPL-3.0 · Handset Contributors", "https://github.com/sunraku-dev7/handset-store"),
+                                Triple("Liquid Glass & Backdrop", "Kyant (AndroidLiquidGlass, Backdrop) · Apache-2.0", "https://github.com/Kyant0/AndroidLiquidGlass"),
+                                Triple("Blur engine", "Chris Banes (Haze) · Apache-2.0", "https://github.com/chrisbanes/haze"),
+                                Triple("Shizuku API & icon", "RikkaApps · Apache-2.0", "https://github.com/RikkaApps/Shizuku"),
+                                Triple("Shizuku app directory", "timschneeb (awesome-shizuku) · CC BY-SA 3.0", "https://github.com/timschneeb/awesome-shizuku"),
+                                Triple("Debloat safety tiers", "Universal Android Debloater Next Gen (UAD-ng) · GPL-3.0", "https://github.com/Universal-Debloater-Alliance/universal-android-debloater-next-generation"),
+                                Triple("Tracker reports", "Exodus Privacy", "https://reports.exodus-privacy.eu.org"),
+                                Triple("Bundled fonts", "JetBrains Mono, Plus Jakarta Sans, Space Grotesk · SIL OFL-1.1", ""),
+                                Triple("Upstream app & build sources", "F-Droid, Morphe, NullForge, Reseam, MicroG-RE", ""),
+                                Triple("Core libraries", "AndroidX, Jetpack Compose, Room, Ktor, OkHttp, Coil, ZXing · Apache-2.0", ""),
+                            )
+                            IosGroupedCard {
+                                credits.forEachIndexed { idx, (title, detail, url) ->
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .then(
+                                                if (url.isNotBlank()) {
+                                                    Modifier.clickable { runCatching { uriHandler.openUri(url) } }
+                                                } else {
+                                                    Modifier
+                                                },
+                                            )
+                                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                                    ) {
+                                        Text(
+                                            text = title,
+                                            style = HandsetType.CardTitle,
+                                            color = HandsetColors.InkPrimary,
+                                        )
+                                        Text(
+                                            text = detail,
+                                            style = HandsetType.BodySmall,
+                                            color = HandsetColors.InkSecondary,
+                                        )
+                                    }
+                                    if (idx < credits.lastIndex) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(start = 16.dp)
+                                                .height(0.5.dp)
+                                                .background(HandsetColors.InkPrimary.copy(alpha = 0.08f)),
+                                        )
+                                    }
+                                }
                             }
                         }
                     }

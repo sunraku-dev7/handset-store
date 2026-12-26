@@ -70,7 +70,7 @@
 Sorry for the frequent updates right now, just getting device-specific install bugs fixed as they come in.
 
 - **APK Download:** [Handset Store Latest Release](https://github.com/sunraku-dev7/handset-store/releases/latest)
-- **v2.0.3 SHA-256:** `0729f71379787ca8585a73f5b5cef9cc71f558579711889c1899f1aba6d5109b`
+- **v2.0.3 SHA-256:** `b59142b8dcbf8558ff999c7528097b3a7372946e36cf94badae20f5a33364047`
 
 ---
 
