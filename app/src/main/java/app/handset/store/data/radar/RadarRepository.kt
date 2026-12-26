@@ -36,6 +36,7 @@ enum class RadarSourceKind(val label: String) {
     CODEBERG("CODEBERG"),
     FDROID("F-DROID"),
     WEB("WEB"),
+    APKMIRROR("APKMIRROR"),
 }
 
 @Serializable
@@ -88,7 +89,8 @@ class RadarRepository(private val dao: HandsetDao) {
             upgradeCategory = UpgradeCategory.OPEN_SOURCE,
             version = e.latestVersion.ifBlank { "Latest" },
             sizeLabel = e.sizeLabel,
-            repoSlug = slug,
+            // APKMirror pages are opened in a browser, so there is no repository to resolve.
+            repoSlug = if (ApkMirror.isApkMirror(e.repoUrl)) "" else slug,
             downloadUrl = e.downloadUrl.ifBlank { "#" },
             releaseKeyword = "",
             screenshots = emptyList(),
@@ -126,7 +128,7 @@ class RadarRepository(private val dao: HandsetDao) {
             val name = customName.trim().ifBlank {
                 existing?.name ?: resolved?.repoTitle?.ifBlank { null } ?: slug.substringAfter('/')
             }
-            val author = slug.substringBefore('/').ifBlank { "Upstream" }
+            val author = slug.removePrefix("apkmirror:").substringBefore('/').ifBlank { "Upstream" }
             val defaultPackage = if (kind == RadarSourceKind.FDROID) slug else ""
             val packageName = customPackage.trim()
                 .ifBlank { existing?.packageName.orEmpty() }
@@ -140,7 +142,8 @@ class RadarRepository(private val dao: HandsetDao) {
                 packageName = packageName,
                 latestVersion = resolved?.version ?: existing?.latestVersion ?: "Latest",
                 sizeLabel = resolved?.sizeLabel ?: existing?.sizeLabel.orEmpty(),
-                downloadUrl = resolved?.apkUrl ?: existing?.downloadUrl.orEmpty(),
+                downloadUrl = resolved?.apkUrl ?: existing?.downloadUrl?.ifBlank { null }
+                    ?: cleanUrl.takeIf { kind == RadarSourceKind.APKMIRROR }.orEmpty(),
                 iconUrl = resolved?.iconUrl ?: existing?.iconUrl.orEmpty(),
                 description = resolved?.description ?: existing?.description.orEmpty(),
                 includePreReleases = includePre,
@@ -174,6 +177,8 @@ class RadarRepository(private val dao: HandsetDao) {
                         notes = probe.notes.ifBlank { entry.notes },
                         lastCheckedAt = System.currentTimeMillis(),
                     )
+                    // It may have been removed while this was looking it up.
+                    if (dao.getRadarRepos().none { it.id == entry.id }) return@async
                     dao.upsertRadarRepo(next)
                     updated++
                 }
@@ -201,18 +206,6 @@ class RadarRepository(private val dao: HandsetDao) {
             dao.upsertRadarRepo(copy)
             copy
         }
-    }
-
-    suspend fun exportJson(): String = withContext(Dispatchers.IO) {
-        val entries = dao.getRadarRepos().map {
-            RadarBackupEntry(
-                name = it.name,
-                repoUrl = it.repoUrl,
-                packageName = it.packageName,
-                includePreReleases = it.includePreReleases,
-            )
-        }
-        json.encodeToString(entries)
     }
 
     suspend fun importJson(raw: String): Result<Int> = withContext(Dispatchers.IO) {
@@ -249,7 +242,23 @@ class RadarRepository(private val dao: HandsetDao) {
         RadarSourceKind.GITLAB -> probeGitLab(slug)
         RadarSourceKind.FDROID -> probeFDroid(slug)
         RadarSourceKind.WEB -> null
+        RadarSourceKind.APKMIRROR -> probeApkMirror(slug.removePrefix("apkmirror:"), includePre)
     }
+
+    private suspend fun probeApkMirror(path: String, includePre: Boolean): ProbeResult? = runCatching {
+        val xml = HttpClientProvider.fetchAbsoluteText(ApkMirror.feedUrl(path))
+        ApkMirror.parseFeed(xml, includePre)?.let {
+            ProbeResult(
+                version = it.version,
+                apkUrl = it.pageUrl,
+                sizeLabel = "",
+                date = it.date,
+                notes = "",
+                description = "Tracked on APKMirror. Downloads open in your browser.",
+                repoTitle = path.substringAfter('/').replace('-', ' ').replaceFirstChar { c -> c.uppercase() },
+            )
+        }
+    }.getOrNull()
 
     private suspend fun probeGitHub(slug: String, includePre: Boolean): ProbeResult? = runCatching {
         val parts = slug.split("/")
@@ -397,6 +406,7 @@ class RadarRepository(private val dao: HandsetDao) {
         fun detectKind(url: String): RadarSourceKind {
             val lower = url.lowercase(Locale.ROOT)
             return when {
+                ApkMirror.isApkMirror(url) -> RadarSourceKind.APKMIRROR
                 "github.com" in lower -> RadarSourceKind.GITHUB
                 "gitlab.com" in lower -> RadarSourceKind.GITLAB
                 "codeberg.org" in lower -> RadarSourceKind.CODEBERG
@@ -406,6 +416,7 @@ class RadarRepository(private val dao: HandsetDao) {
         }
 
         fun parseSlug(url: String): String? {
+            ApkMirror.appPath(url)?.let { return "apkmirror:$it" }
             val clean = url.trim().removePrefix("https://").removePrefix("http://").trimEnd('/')
             val lower = clean.lowercase(Locale.ROOT)
             if ("f-droid.org" in lower) {

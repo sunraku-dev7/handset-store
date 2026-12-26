@@ -47,8 +47,9 @@ import app.handset.store.data.model.HandsetAppItem
 import app.handset.store.data.network.HttpClientProvider
 import app.handset.store.data.repo.CatalogRepository
 import app.handset.store.engine.ApkDownloadManager
-import app.handset.store.engine.ApkInsights
-import app.handset.store.engine.Bundles
+import app.handset.store.engine.ApkInspectionEngine
+import app.handset.store.engine.PackageAuditReport
+import app.handset.store.engine.SplitArchiveEngine
 import app.handset.store.ui.components.AppIconWell
 import app.handset.store.ui.components.HardwareKeyButton
 import app.handset.store.ui.components.HardwareKeyTone
@@ -72,13 +73,12 @@ import java.io.FileOutputStream
 import java.util.Locale
 
 private object InspectReportCache {
-    val reports = mutableMapOf<String, ApkInsights.Report>()
+    val reports = mutableMapOf<String, PackageAuditReport>()
 }
 
 /**
- * Offline APK analyzer dialog showing frameworks, ABIs, 16 KB page alignment,
- * tracker SDKs, permissions, exported components, and signer SHA-256.
- * Third-party GPL-3.0 credits: see NOTICE.
+ * Offline APK analyzer dialog showing toolkits, ABIs, 16 KB page alignment,
+ * tracker SDKs, permissions and signer SHA-256.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -153,11 +153,10 @@ fun InspectOverlay(
             }
 
             statusText = "Scanning DEX bytecode & ELF alignment…"
-            val inspectedFile = withContext(Dispatchers.IO) {
-                Bundles.parts(context, file).firstOrNull() ?: file
-            }
             val parsed = withContext(Dispatchers.IO) {
-                ApkInsights.read(context, inspectedFile)
+                SplitArchiveEngine.withApks(context, file) { apks ->
+                    ApkInspectionEngine.analyze(context, apks.first())
+                }
             } ?: error("APK archive could not be parsed.")
 
             InspectReportCache.reports[cacheKey] = parsed
@@ -294,23 +293,23 @@ fun InspectOverlay(
                                 .padding(12.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            InspectMetric("TRACKERS", "${r.trackers.size}", if (r.trackers.isEmpty()) HandsetColors.TrustVerified else HandsetColors.TrustUnofficial)
-                            InspectMetric("PERMS", "${r.perms.size}", HandsetColors.InkPrimary)
+                            InspectMetric("TRACKERS", "${r.sdks.size}", if (r.sdks.isEmpty()) HandsetColors.TrustVerified else HandsetColors.TrustUnofficial)
+                            InspectMetric("PERMS", "${r.permissions.size}", HandsetColors.InkPrimary)
                             InspectMetric("CLASSES", "${r.classCount}", HandsetColors.InkPrimary)
                             InspectMetric(
                                 "16KB PAGE",
-                                when (r.pageReady) {
+                                when (r.pageSizeReady) {
                                     null -> "N/A"
                                     true -> "READY"
                                     false -> "LEGACY"
                                 },
-                                if (r.pageReady == false) HandsetColors.TrustUnofficial else HandsetColors.TrustVerified,
+                                if (r.pageSizeReady == false) HandsetColors.TrustUnofficial else HandsetColors.TrustVerified,
                             )
                         }
 
                         Spacer(Modifier.height(14.dp))
-                        HardwareSectionHeader("EMBEDDED TRACKERS", r.trackers.size, active = r.trackers.isNotEmpty())
-                        if (r.trackers.isEmpty()) {
+                        HardwareSectionHeader("EMBEDDED TRACKERS", r.sdks.size, active = r.sdks.isNotEmpty())
+                        if (r.sdks.isEmpty()) {
                             Text(
                                 "No known advertising, analytics, or attribution tracker SDK signatures found in DEX code.",
                                 style = HandsetType.BodySmall,
@@ -318,7 +317,7 @@ fun InspectOverlay(
                                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
                             )
                         } else {
-                            r.trackers.forEach { (name, kind) ->
+                            r.sdks.forEach { (name, kind) ->
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -332,22 +331,22 @@ fun InspectOverlay(
                             }
                         }
 
-                        if (r.frameworks.isNotEmpty() || r.abis.isNotEmpty()) {
+                        if (r.toolkits.isNotEmpty() || r.abis.isNotEmpty()) {
                             Spacer(Modifier.height(12.dp))
-                            HardwareSectionHeader("STACK & ARCHITECTURES", r.frameworks.size + r.abis.size, active = false)
+                            HardwareSectionHeader("STACK & ARCHITECTURES", r.toolkits.size + r.abis.size, active = false)
                             FlowRow(
                                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                r.frameworks.forEach { fw ->
+                                r.toolkits.forEach { fw ->
                                     HardwareTagChip(fw, HandsetColors.InkPrimary)
                                 }
                                 r.abis.forEach { abi ->
                                     HardwareTagChip(abi, HandsetColors.SignalOrange)
                                 }
                                 if (r.debuggable) HardwareTagChip("DEBUGGABLE", HandsetColors.DangerLocked)
-                                if (r.debugSigned) HardwareTagChip("DEBUG KEY", HandsetColors.TrustUnofficial)
+                                if (r.debugKey) HardwareTagChip("DEBUG KEY", HandsetColors.TrustUnofficial)
                             }
                         }
 
@@ -355,22 +354,22 @@ fun InspectOverlay(
                         HardwareSectionHeader("SDK & SIGNER TELEMETRY", null, active = false)
                         Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
                             Text(
-                                "Min Android ${ApkInsights.androidName(r.minSdk)} (API ${r.minSdk}) · Target Android ${ApkInsights.androidName(r.targetSdk)} (API ${r.targetSdk})",
+                                "Min Android ${ApkInspectionEngine.releaseName(r.minSdk)} (API ${r.minSdk}) · Target Android ${ApkInspectionEngine.releaseName(r.targetSdk)} (API ${r.targetSdk})",
                                 style = HandsetType.MonoData.copy(fontSize = 11.sp),
                                 color = HandsetColors.InkSecondary,
                             )
                             Spacer(Modifier.height(4.dp))
                             Text(
-                                "SHA-256: ${r.signer ?: "Unread"}",
+                                "SHA-256: ${r.signerSha256 ?: "Unread"}",
                                 style = HandsetType.MonoData.copy(fontSize = 10.sp),
                                 color = HandsetColors.InkTelemetry,
                             )
                         }
 
-                        if (r.sizes.isNotEmpty()) {
+                        if (r.sizeByKind.isNotEmpty()) {
                             Spacer(Modifier.height(12.dp))
-                            HardwareSectionHeader("SIZE BREAKDOWN", r.sizes.size, active = false)
-                            r.sizes.forEach { (group, bytes) ->
+                            HardwareSectionHeader("SIZE BREAKDOWN", r.sizeByKind.size, active = false)
+                            r.sizeByKind.forEach { (group, bytes) ->
                                 val mb = String.format(Locale.US, "%.2f MB", bytes / (1024.0 * 1024.0))
                                 Row(
                                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
@@ -383,26 +382,26 @@ fun InspectOverlay(
                             }
                         }
 
-                        if (r.perms.isNotEmpty()) {
+                        if (r.permissions.isNotEmpty()) {
                             Spacer(Modifier.height(12.dp))
-                            HardwareSectionHeader("PERMISSIONS", r.perms.size, active = false)
-                            r.perms.take(24).forEach { perm ->
+                            HardwareSectionHeader("PERMISSIONS", r.permissions.size, active = false)
+                            r.permissions.take(24).forEach { perm ->
                                 Row(
                                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     Text(
-                                        ApkInsights.permLabel(perm.name),
+                                        ApkInspectionEngine.permissionTitle(perm.name),
                                         style = HandsetType.BodySmall,
                                         color = HandsetColors.InkPrimary,
                                         modifier = Modifier.weight(1f),
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
-                                    if (perm.isNew) {
+                                    if (perm.added) {
                                         Text("NEW", style = HandsetType.Telemetry.copy(fontSize = 9.sp), color = HandsetColors.SignalOrange)
-                                    } else if (perm.dangerous) {
+                                    } else if (perm.sensitive) {
                                         Text("SENSITIVE", style = HandsetType.Telemetry.copy(fontSize = 9.sp), color = HandsetColors.TrustUnofficial)
                                     }
                                 }

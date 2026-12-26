@@ -13,8 +13,8 @@ android {
         applicationId = "app.handset.store"
         minSdk = 26
         targetSdk = 35
-        versionCode = 8
-        versionName = "1.0.7"
+        versionCode = 9
+        versionName = "2.0.0"
 
         ksp {
             arg("room.schemaLocation", "$projectDir/schemas")
@@ -40,10 +40,6 @@ android {
         val catalogName = providers.gradleProperty("handset.catalog.name")
             .orElse("Handset Catalog")
             .get()
-        val allowUpstream = providers.gradleProperty("handset.data.allowUpstreamFallback")
-            .orElse(providers.environmentVariable("HANDSET_DATA_ALLOW_UPSTREAM_FALLBACK"))
-            .orElse("false")
-            .get()
         val feedbackEndpoint = providers.gradleProperty("handset.feedback.url")
             .orElse(providers.environmentVariable("HANDSET_FEEDBACK_URL"))
             .orElse("")
@@ -55,14 +51,21 @@ android {
             .get()
             .trim()
 
+        // Base URL of the Worker in worker/. Empty keeps accounts and community posts off.
+        val apiUrl = providers.gradleProperty("handset.api.url")
+            .orElse(providers.environmentVariable("HANDSET_API_URL"))
+            .orElse("")
+            .get()
+            .trim()
+
         fun escaped(value: String) = value.replace("\\", "\\\\").replace("\"", "\\\"")
 
         buildConfigField("String", "HANDSET_DATA_BASE_URL", "\"${escaped(dataBaseUrl)}\"")
         buildConfigField("String", "HANDSET_DATA_BACKUP_BASE_URL", "\"${escaped(dataBackupBaseUrl)}\"")
         buildConfigField("String", "HANDSET_DATA_LEGACY_BASE_URL", "\"${escaped(dataLegacyBaseUrl)}\"")
         buildConfigField("String", "HANDSET_CATALOG_NAME", "\"${escaped(catalogName)}\"")
-        buildConfigField("boolean", "HANDSET_ALLOW_UPSTREAM_FALLBACK", allowUpstream)
         buildConfigField("String", "HANDSET_FEEDBACK_URL", "\"${escaped(feedbackEndpoint)}\"")
+        buildConfigField("String", "HANDSET_API_URL", "\"${escaped(apiUrl)}\"")
         buildConfigField("String", "HANDSET_FEEDBACK_KEY", "\"${escaped(feedbackKey)}\"")
     }
 
@@ -89,6 +92,7 @@ android {
     buildFeatures {
         compose = true
         buildConfig = true
+        aidl = true
     }
 
     packaging {
@@ -120,6 +124,8 @@ dependencies {
     implementation(libs.androidx.datastore.preferences)
     implementation(libs.androidx.work.runtime.ktx)
 
+    // 5.x races a host's addresses, so one dead address does not stall a download for 15 s.
+    implementation(platform(libs.okhttp.bom))
     implementation(libs.ktor.client.core)
     implementation(libs.ktor.client.okhttp)
     implementation(libs.ktor.client.content.negotiation)

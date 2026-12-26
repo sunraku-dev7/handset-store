@@ -12,3 +12,6 @@
 -dontwarn okhttp3.**
 -dontwarn okio.**
 -dontwarn kotlinx.serialization.**
+
+# Started by name in the Shizuku user service process.
+-keep class app.handset.store.engine.PrivilegedShellService { <init>(); *; }

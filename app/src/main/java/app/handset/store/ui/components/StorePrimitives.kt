@@ -1,11 +1,25 @@
 package app.handset.store.ui.components
 
-import android.net.Uri
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import coil3.request.CachePolicy
+import coil3.SingletonImageLoader
+import android.net.ConnectivityManager
+import android.content.Context
+import coil3.transform.Transformation
+import coil3.request.transformations
+import android.graphics.Shader
+import android.graphics.Paint
+import android.graphics.BitmapShader
+import android.graphics.Bitmap
+import app.handset.store.data.model.AppThemeStyle
+import app.handset.store.ui.theme.LocalAppThemeStyle
+import java.net.URLEncoder
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.animateIntAsState
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -37,7 +51,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.painter.ColorPainter
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -58,7 +71,6 @@ import java.util.Collections
 
 private val deadImages: MutableSet<String> = Collections.synchronizedSet(HashSet())
 private val PLAY_SIZE_TAIL = Regex("=[^/?#]+$")
-private val IconSkeletonPainter by lazy(LazyThreadSafetyMode.NONE) { ColorPainter(HandsetColors.BgWell) }
 
 /**
  * Rewrites remote icon URLs to request lightweight 256px WebP thumbnails where supported.
@@ -71,56 +83,112 @@ fun optimizedImageUrl(url: String?, width: Int? = 256, height: Int? = 256): Stri
         val dims = listOfNotNull(width?.let { "w$it" }, height?.let { "h$it" }).ifEmpty { listOf("w256", "h256") }
         return "$base=${dims.joinToString("-")}-rw"
     }
-    val q = if (width != null && width <= 256) 68 else 90
+    val q = when {
+        width != null && width <= 256 -> 68
+        width != null && width <= 600 -> 78
+        else -> 82
+    }
     return buildString {
-        append("https://wsrv.nl/?url=${Uri.encode(url)}&output=webp&q=$q&l=1&maxage=31d&n=-1")
+        append("https://wsrv.nl/?url=${URLEncoder.encode(url, "UTF-8")}&output=webp&q=$q&l=1&maxage=31d&n=-1")
         width?.let { append("&w=$it") }
         height?.let { append("&h=$it") }
     }
 }
 
+/**
+ * Where a logo is fetched from, in the order to try. The file's own address is far quicker than the
+ * resizing proxy, which is kept for SVG and as a fallback. Play pictures are resized by Google itself.
+ */
+fun iconSources(url: String): List<String> {
+    val proxied = optimizedImageUrl(url, 256, 256)
+    val viaProxy = url.substringBefore('?').endsWith(".svg", true) || "googleusercontent.com" in url || "ggpht.com" in url
+    return (if (viaProxy) listOf(proxied, url) else listOf(url, proxied)).distinct()
+}
+
+/** Puts logos on disk before they scroll into view. Skipped on metered connections. */
+suspend fun prefetchIcons(context: Context, urls: List<String>) = withContext(Dispatchers.IO) {
+    if (context.getSystemService(ConnectivityManager::class.java)?.isActiveNetworkMetered != false) return@withContext
+    val loader = SingletonImageLoader.get(context)
+    val gate = Semaphore(6)
+    urls.filter { it.startsWith("http") }.distinct().forEach { url ->
+        val source = iconSources(url).first()
+        if (loader.diskCache?.openSnapshot(source)?.use { true } == true) return@forEach
+        gate.acquire()
+        launch {
+            try {
+                loader.execute(
+                    ImageRequest.Builder(context).data(source).size(256, 256).memoryCachePolicy(CachePolicy.DISABLED).build(),
+                )
+            } finally {
+                gate.release()
+            }
+        }
+    }
+}
+
+/** A picture that fills its whole square gets soft corners. One with a shape of its own is left as it is. */
+private object SoftSquares : Transformation() {
+    override val cacheKey = "soft-squares"
+
+    override suspend fun transform(input: Bitmap, size: coil3.size.Size): Bitmap {
+        val right = input.width - 1
+        val bottom = input.height - 1
+        val square = listOf(0 to 0, right to 0, 0 to bottom, right to bottom)
+            .all { (x, y) -> android.graphics.Color.alpha(input.getPixel(x, y)) > 250 }
+        if (!square) return input
+        val output = Bitmap.createBitmap(input.width, input.height, Bitmap.Config.ARGB_8888)
+        val radius = minOf(input.width, input.height) * 0.22f
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = BitmapShader(input, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+        }
+        android.graphics.Canvas(output)
+            .drawRoundRect(0f, 0f, input.width.toFloat(), input.height.toFloat(), radius, radius, paint)
+        return output
+    }
+}
+
+/** An app's logo in its own shape, with nothing drawn around it. */
 @Composable
 fun FastRemoteIcon(
     url: String,
     name: String,
     iconSize: Dp,
-    cornerRadius: Dp = 7.dp,
     fallbackTextColor: Color = HandsetColors.SignalOrange,
 ) {
-    var stage by remember(url) { mutableIntStateOf(if (url.isBlank() || url in deadImages) 2 else 0) }
-    val proxied = remember(url) { optimizedImageUrl(url, 256, 256) }
+    val sources = remember(url) { if (url.isBlank() || url in deadImages) emptyList() else iconSources(url) }
+    var stage by remember(url) { mutableIntStateOf(0) }
+    var loaded by remember(url) { mutableStateOf(false) }
     val ctx = LocalContext.current
+    val soft = RoundedCornerShape(iconSize * 0.22f)
 
-    if (stage < 2) {
+    if (stage < sources.size) {
         // Shared 256px cache key so list, carousel, and detail screens reuse decoded icons
-        val req = remember(ctx, url, proxied, stage) {
+        val req = remember(ctx, url, stage) {
             ImageRequest.Builder(ctx)
-                .data(if (stage == 0) proxied else url)
+                .data(sources[stage])
                 .size(256, 256)
                 .precision(Precision.INEXACT)
+                .transformations(SoftSquares)
                 .build()
         }
         AsyncImage(
             model = req,
             contentDescription = name,
-            placeholder = IconSkeletonPainter,
-            contentScale = ContentScale.Crop,
+            contentScale = ContentScale.Fit,
+            // The tile only stands in while the logo loads.
             modifier = Modifier
                 .size(iconSize)
-                .clip(RoundedCornerShape(cornerRadius)),
+                .then(if (loaded) Modifier else Modifier.clip(soft).background(HandsetColors.BgWell)),
+            onSuccess = { loaded = true },
             onError = {
-                if (stage == 0 && proxied == url) {
-                    deadImages += url
-                    stage = 2
-                } else {
-                    val next = stage + 1
-                    if (next >= 2) deadImages += url
-                    stage = next
-                }
+                if (stage + 1 >= sources.size) deadImages += url
+                stage++
             },
         )
     } else {
-        MonogramGlyph(name = name, color = fallbackTextColor)
+        Box(Modifier.size(iconSize).clip(soft).background(HandsetColors.BgElevated), contentAlignment = Alignment.Center) {
+            MonogramGlyph(name = name, color = fallbackTextColor)
+        }
     }
 }
 
@@ -147,42 +215,13 @@ fun AppIconWell(
             label = "iconInset",
         ).value
     }
-    val roundPct = if (calm || !everDl) {
-        if (activeDl) 50 else 22
-    } else {
-        animateIntAsState(
-            targetValue = if (activeDl) 50 else 22,
-            animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
-            label = "iconRound",
-        ).value
-    }
-    val corner = (sizeDp * roundPct / 100f).dp
-
     Box(
         modifier = Modifier
             .sharedAppIcon(sharedKey, isTarget = isSharedTarget)
             .size(sizeDp.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Box(
-            modifier = Modifier
-                .size((sizeDp.dp - inset * 2).coerceAtLeast(16.dp))
-                .clip(RoundedCornerShape(corner))
-                .background(HandsetColors.BgElevated),
-            contentAlignment = Alignment.Center,
-        ) {
-            FastRemoteIcon(
-                url = app.iconUrl,
-                name = app.name,
-                iconSize = (sizeDp.dp - inset * 2).coerceAtLeast(16.dp),
-                cornerRadius = corner,
-            )
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .border(1.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(corner)),
-            )
-        }
+        FastRemoteIcon(url = app.iconUrl, name = app.name, iconSize = (sizeDp.dp - inset * 2).coerceAtLeast(16.dp))
         if (activeDl) {
             val rawFrac = when (progress) {
                 is AppInstallProgress.Downloading -> if (progress.totalBytes > 0L) progress.fraction else 0f
@@ -268,12 +307,16 @@ fun LargeScreenHeader(
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,
-                style = HandsetType.HeroTotal.copy(
+                style = if (LocalAppThemeStyle.current == AppThemeStyle.MATERIAL) {
+                    MaterialTheme.typography.headlineMedium
+                } else {
+                    HandsetType.HeroTotal.copy(
                     fontSize = 34.sp,
                     lineHeight = 40.sp,
                     fontWeight = FontWeight.Bold,
                     letterSpacing = (-0.5).sp,
-                ),
+                )
+                },
                 color = HandsetColors.InkPrimary,
                 maxLines = 1,
             )

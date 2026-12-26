@@ -199,52 +199,6 @@ fun WavyDownloadBar(
 }
 
 /**
- * Compact circular wavy progress indicator for row download buttons.
- */
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
-@Composable
-fun CircularDownloadKey(
-    fraction: Float?,
-    enabled: Boolean = true,
-    onCancel: () -> Unit,
-) {
-    val animFrac by animateFloatAsState(
-        targetValue = (fraction ?: 0f).coerceIn(0f, 1f),
-        animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec(),
-        label = "ringFrac",
-    )
-    Box(
-        modifier = Modifier
-            .size(40.dp)
-            .clip(androidx.compose.foundation.shape.CircleShape)
-            .background(HandsetColors.BgElevated)
-            .border(0.5.dp, HandsetColors.BorderActive, androidx.compose.foundation.shape.CircleShape)
-            .then(if (enabled) Modifier.clickable(onClick = onCancel) else Modifier),
-        contentAlignment = Alignment.Center,
-    ) {
-        if (fraction == null || fraction <= 0f) {
-            CircularWavyProgressIndicator(
-                modifier = Modifier.size(34.dp),
-                color = HandsetColors.SignalOrange,
-                trackColor = HandsetColors.BorderHairline,
-            )
-        } else {
-            CircularWavyProgressIndicator(
-                progress = { animFrac },
-                modifier = Modifier.size(34.dp),
-                color = HandsetColors.SignalOrange,
-                trackColor = HandsetColors.BorderHairline,
-            )
-        }
-        Text(
-            text = if (fraction != null && fraction > 0f) "${(fraction * 100).toInt()}" else "✕",
-            style = HandsetType.Telemetry.copy(fontSize = 9.5.sp),
-            color = HandsetColors.InkPrimary,
-        )
-    }
-}
-
-/**
  * Loading shimmer block and skeleton list placeholder.
  */
 @Composable

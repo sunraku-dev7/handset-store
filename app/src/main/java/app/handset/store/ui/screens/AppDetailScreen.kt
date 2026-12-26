@@ -1,5 +1,20 @@
 package app.handset.store.ui.screens
 
+import app.handset.store.data.model.ResolvedReleaseAsset
+import coil3.request.ImageRequest
+import coil3.request.CachePolicy
+import coil3.SingletonImageLoader
+import app.handset.store.data.remote.CommunityPost
+import app.handset.store.ui.components.LocalReducedMotion
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.runtime.LaunchedEffect
+import app.handset.store.ui.components.reveal
+import app.handset.store.ui.theme.HandsetDimens
+import app.handset.store.ui.theme.HandsetType
+import app.handset.store.ui.components.ActionMenu
+import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.material.icons.rounded.Settings
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -55,6 +70,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ThumbUp
+import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Code
@@ -99,6 +117,8 @@ import app.handset.store.data.model.PriceEntry
 import app.handset.store.data.model.TrustTier
 import app.handset.store.data.repo.ReceiptEngine
 import app.handset.store.engine.AppInstallProgress
+import app.handset.store.ui.components.ActionTileGrid
+import app.handset.store.ui.components.TileAction
 import app.handset.store.ui.components.ActionPillVariant
 import app.handset.store.ui.components.AppIconWell
 import app.handset.store.ui.components.IosAppActionPill
@@ -120,6 +140,9 @@ import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
 import kotlinx.coroutines.launch
 
+/** Pixels wide for a screenshot in the row, about what its 216dp card can show. */
+private const val SHOT_WIDTH = 600
+
 @Composable
 fun AppDetailScreen(
     app: HandsetAppItem,
@@ -128,12 +151,14 @@ fun AppDetailScreen(
     priceEntry: PriceEntry?,
     currency: String,
     inPlan: Boolean,
-    @Suppress("UNUSED_PARAMETER") bookmarked: Boolean,
+    bookmarked: Boolean,
     isInstalled: Boolean,
     installedVersion: String? = null,
     progress: AppInstallProgress,
     onBack: () -> Unit,
-    @Suppress("UNUSED_PARAMETER") onToggleBookmark: () -> Unit,
+    onToggleBookmark: () -> Unit,
+    voted: Boolean = false,
+    onToggleVote: (() -> Unit)? = null,
     onTogglePlan: () -> Unit,
     onInstall: () -> Unit,
     onOpenApp: () -> Unit = {},
@@ -144,8 +169,12 @@ fun AppDetailScreen(
     onOpenInspect: () -> Unit,
     onTrackRadar: (() -> Unit)? = null,
     onToast: (String) -> Unit,
+    blogs: List<CommunityPost> = emptyList(),
+    loadOlder: (suspend () -> List<ResolvedReleaseAsset>)? = null,
+    onInstallOlder: (ResolvedReleaseAsset) -> Unit = {},
 ) {
     val context = LocalContext.current
+
     val sounds = LocalHandsetSounds.current
     val str = LocalStrings.current
     val density = LocalDensity.current
@@ -165,6 +194,20 @@ fun AppDetailScreen(
         resolveRepoUrl(app, remoteDetail)
     }
     var previewIndex by remember(app.id) { mutableStateOf<Int?>(null) }
+
+    // The row only draws what is on screen, so fetch the rest as the page opens.
+    LaunchedEffect(screenshots) {
+        val loader = SingletonImageLoader.get(context)
+        screenshots.take(8).forEach { shot ->
+            loader.enqueue(
+                ImageRequest.Builder(context)
+                    .data(optimizedImageUrl(shot, SHOT_WIDTH, null))
+                    .memoryCachePolicy(CachePolicy.DISABLED)
+                    .build(),
+            )
+        }
+    }
+
 
     BackHandler(enabled = previewIndex != null) {
         previewIndex = null
@@ -212,7 +255,7 @@ fun AppDetailScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black),
+            .background(HandsetColors.BgChassis),
     ) {
         LazyColumn(
             state = listState,
@@ -225,7 +268,7 @@ fun AppDetailScreen(
                         Modifier
                     },
                 )
-                .background(Color.Black),
+                .background(HandsetColors.BgChassis),
             contentPadding = PaddingValues(
                 top = statusTop + 62.dp,
                 bottom = navBottom + 44.dp,
@@ -247,7 +290,7 @@ fun AppDetailScreen(
                             modifier = Modifier
                                 .size(114.dp)
                                 .clip(RoundedCornerShape(26.dp))
-                                .border(0.5.dp, Color(0xFF2C2C2E), RoundedCornerShape(26.dp)),
+                                .border(0.5.dp, HandsetColors.BgElevated, RoundedCornerShape(26.dp)),
                         ) {
                             AppIconWell(
                                 app = app,
@@ -269,7 +312,7 @@ fun AppDetailScreen(
                             Column(modifier = Modifier.fillMaxWidth()) {
                                 Text(
                                     text = app.name.removeSuffix("*"),
-                                    color = Color.White,
+                                    color = HandsetColors.InkPrimary,
                                     fontSize = 22.sp,
                                     lineHeight = 26.sp,
                                     fontWeight = FontWeight.Bold,
@@ -298,11 +341,13 @@ fun AppDetailScreen(
                                     modifier = Modifier.weight(1f),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    val effectivelyInstalled = progress is AppInstallProgress.Installed || isInstalled
+                                    val effectivelyInstalled = progress !is AppInstallProgress.ReadyToInstall &&
+                                        (progress is AppInstallProgress.Installed || isInstalled)
                                     IosAppActionPill(
                                         label = when {
                                             progress is AppInstallProgress.Installing -> "..."
                                             effectivelyInstalled -> str.btnOpen
+                                            progress is AppInstallProgress.ReadyToInstall -> str.btnInstallCached
                                             progress is AppInstallProgress.Failed -> str.btnRetry
                                             else -> str.btnGet
                                         },
@@ -313,10 +358,6 @@ fun AppDetailScreen(
                                         onCancel = onCancelDownload,
                                     )
                                     val sideCaption = when {
-                                        savings != null -> {
-                                            val money = ReceiptEngine.formatMoney(savings.amount, currency)
-                                            if (savings.isOneTime) "Saves $money\nOne-Time" else "Saves $money\nPer Year"
-                                        }
                                         app.isCurated && app.replacesLabel.isNotBlank() && app.replacesLabel != "Legacy Android App" ->
                                             "Replaces\n${app.replacesLabel}"
                                         else -> null
@@ -334,21 +375,6 @@ fun AppDetailScreen(
                                     }
                                 }
 
-                                Spacer(Modifier.width(6.dp))
-                                Box(
-                                    modifier = Modifier
-                                        .size(36.dp)
-                                        .clip(CircleShape)
-                                        .clickable(onClick = shareApp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Share,
-                                        contentDescription = "Share",
-                                        tint = HandsetColors.AccentBlue,
-                                        modifier = Modifier.size(21.dp),
-                                    )
-                                }
                             }
                         }
                     }
@@ -372,7 +398,7 @@ fun AppDetailScreen(
                                 )
                             }
                             is AppInstallProgress.VerifyingSignature -> WavyDownloadBar(
-                                label = "Verifying APK signature...",
+                                label = "Checking the download...",
                                 fraction = 0.92f,
                                 percentText = "92%",
                                 onCancel = null,
@@ -402,12 +428,12 @@ fun AppDetailScreen(
                                     )
                                     Text(
                                         text = "Copy",
-                                        color = Color.White,
+                                        color = HandsetColors.InkPrimary,
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         modifier = Modifier
                                             .clip(CircleShape)
-                                            .background(Color.White.copy(alpha = 0.12f))
+                                            .background(HandsetColors.InkPrimary.copy(alpha = 0.12f))
                                             .clickable {
                                                 val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                                                 cm?.setPrimaryClip(ClipData.newPlainText("Error", progress.reason))
@@ -421,74 +447,87 @@ fun AppDetailScreen(
                         }
                     }
 
-                    // Secondary pill actions row (Plan, Uninstall, App Info, VirusTotal, Inspect, Source, Radar)
-                    Spacer(Modifier.height(14.dp))
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        DetailSecondaryPill(
-                            label = if (inPlan) str.inPlanLabel else str.addToPlan,
-                            icon = if (inPlan) Icons.Rounded.Check else Icons.Rounded.Add,
-                            active = inPlan,
-                            onClick = onTogglePlan,
-                        )
-                        if (isInstalled && app.packageName.isNotBlank()) {
-                            DetailSecondaryPill(
-                                label = str.btnUninstall,
-                                icon = Icons.Rounded.DeleteOutline,
-                                onClick = onUninstall,
-                            )
-                            DetailSecondaryPill(
-                                label = str.btnAppInfo,
-                                icon = Icons.Rounded.Tune,
-                                onClick = onOpenAppInfo,
-                            )
-                        }
-                        DetailSecondaryPill(
-                            label = "VirusTotal",
-                            icon = Icons.Rounded.Security,
-                            onClick = onOpenVirusTotal,
-                        )
-                        DetailSecondaryPill(
-                            label = str.apkInfoLabel,
-                            icon = Icons.Rounded.Info,
-                            onClick = onOpenInspect,
-                        )
-                        if (hostUrl != null) {
-                            DetailSecondaryPill(
-                                label = str.sourceLinkLabel,
-                                icon = Icons.Rounded.OpenInNew,
-                                onClick = {
+                    // Every action, labelled and on screen
+                    Spacer(Modifier.height(16.dp))
+                    var moreOpen by remember { mutableStateOf(false) }
+                    val everyday = 3
+                    val actions = buildList {
+                            add(TileAction(if (bookmarked) "Saved" else "Save", if (bookmarked) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder, bookmarked, onToggleBookmark))
+                            add(TileAction(if (inPlan) str.inPlanLabel else str.addToPlan, if (inPlan) Icons.Rounded.Check else Icons.Rounded.Add, inPlan, onTogglePlan))
+                            add(TileAction("Share", Icons.Rounded.Share, onClick = shareApp))
+                            if (onToggleVote != null) {
+                                add(TileAction(if (app.votes > 0) "Upvote · ${app.votes}" else "Upvote", Icons.Rounded.ThumbUp, voted, onToggleVote))
+                            }
+                            add(TileAction("Virus scan", Icons.Rounded.Security, onClick = onOpenVirusTotal))
+                            add(TileAction(str.apkInfoLabel, Icons.Rounded.Info, onClick = onOpenInspect))
+                            if (hostUrl != null) {
+                                add(TileAction(str.sourceLinkLabel, Icons.Rounded.OpenInNew) {
                                     runCatching {
                                         context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(hostUrl)))
                                     }.onFailure { onToast("Could not open link") }
-                                },
-                            )
+                                })
+                            }
+                            if (onTrackRadar != null) {
+                                add(TileAction("Track updates", Icons.Rounded.Radar, onClick = onTrackRadar))
+                            }
+                            if (isInstalled && app.packageName.isNotBlank()) {
+                                add(TileAction(str.btnAppInfo, Icons.Rounded.Settings, onClick = onOpenAppInfo))
+                                add(TileAction(str.btnUninstall, Icons.Rounded.DeleteOutline, onClick = onUninstall))
+                            }
                         }
-                        if (onTrackRadar != null) {
-                            DetailSecondaryPill(
-                                label = "Radar",
-                                icon = Icons.Rounded.Radar,
-                                onClick = onTrackRadar,
-                            )
+                    Box {
+                        ActionTileGrid(
+                            actions = actions.take(everyday) + TileAction("More", Icons.Rounded.MoreHoriz) { moreOpen = true },
+                        )
+                        Box(Modifier.align(Alignment.TopEnd)) {
+                            ActionMenu(actions.drop(everyday), expanded = moreOpen, onDismiss = { moreOpen = false })
                         }
                     }
                 }
             }
 
+            if (savings != null) {
+                item("detail_savings") {
+                    // The figure counts up from zero as the page opens.
+                    val counted = remember { Animatable(0f) }
+                    val calm = LocalReducedMotion.current
+                    LaunchedEffect(savings.amount) {
+                        if (calm) counted.snapTo(1f) else counted.animateTo(1f, tween(900, easing = FastOutSlowInEasing))
+                    }
+                    Column(
+                        modifier = Modifier
+                            .reveal(2)
+                            .fillMaxWidth()
+                            .padding(horizontal = HandsetDimens.ScreenPad, vertical = 4.dp)
+                            .clip(RoundedCornerShape(HandsetDimens.CardRadius))
+                            .background(HandsetColors.TrustVerifiedDim)
+                            .border(1.dp, HandsetColors.TrustVerified.copy(alpha = 0.4f), RoundedCornerShape(HandsetDimens.CardRadius))
+                            .padding(18.dp),
+                    ) {
+                        Text("YOU SAVE", style = HandsetType.Telemetry, color = HandsetColors.TrustVerified)
+                        Text(
+                            ReceiptEngine.formatMoney(savings.amount * counted.value, currency) + if (savings.isOneTime) "" else " a year",
+                            style = HandsetType.HeroTotal,
+                            color = HandsetColors.TrustVerified,
+                        )
+                        Text(
+                            if (savings.isOneTime) "One-time price of ${priceEntry?.serviceLabel.orEmpty()}"
+                            else "Instead of paying for ${priceEntry?.serviceLabel.orEmpty()}",
+                            style = HandsetType.BodySmall,
+                            color = HandsetColors.InkPrimary,
+                        )
+                    }
+                }
+            }
+
+            item("detail_blocked") { BlockedCard(app) }
+            if (blogs.isNotEmpty()) {
+                item("detail_blogs") { AppBlogsBar(app.name, blogs) }
+            }
+
             // 2. 4-Column Metadata Stats Strip matching phone-detail.jpg (zero invented ratings!)
             item("detail_stats") {
                 Column(modifier = Modifier.fillMaxWidth()) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 20.dp)
-                            .height(0.5.dp)
-                            .background(Color(0xFF2C2C2E)),
-                    )
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -513,27 +552,18 @@ fun AppDetailScreen(
                         DetailStatVerticalDivider()
                         DetailStatCol(
                             top = str.detailCategoryCol,
-                            middle = app.category.label.take(8),
+                            middle = app.category.label,
                             bottom = app.effort.badge.lowercase().replaceFirstChar { it.uppercase() },
                             modifier = Modifier.weight(1f),
                         )
                         DetailStatVerticalDivider()
                         DetailStatCol(
-                            top = if (savings != null) "SAVINGS" else "ABI",
-                            middle = if (savings != null) ReceiptEngine.formatMoney(savings.amount, currency) else primaryAbi.substringBefore('-'),
-                            bottom = if (savings != null) {
-                                if (savings.isOneTime) "One-Time" else "Per Year"
-                            } else "Android 8+",
+                            top = "ABI",
+                            middle = primaryAbi.substringBefore('-'),
+                            bottom = "Android 8+",
                             modifier = Modifier.weight(1f),
                         )
                     }
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 20.dp)
-                            .height(0.5.dp)
-                            .background(Color(0xFF2C2C2E)),
-                    )
                 }
             }
 
@@ -552,7 +582,7 @@ fun AppDetailScreen(
                         ) {
                             Text(
                                 text = str.detailWhySwitch,
-                                color = Color.White,
+                                color = HandsetColors.InkPrimary,
                                 fontSize = 20.sp,
                                 fontWeight = FontWeight.Bold,
                             )
@@ -565,7 +595,7 @@ fun AppDetailScreen(
                         Spacer(Modifier.height(8.dp))
                         Text(
                             text = app.tradeoffGain,
-                            color = Color(0xFFEBEBF5),
+                            color = HandsetColors.InkPrimary,
                             fontSize = 15.sp,
                             lineHeight = 21.sp,
                         )
@@ -588,17 +618,10 @@ fun AppDetailScreen(
                     val shotsRowState = rememberLazyListState()
                     ScrollTickEffect(shotsRowState)
                     Column(modifier = Modifier.fillMaxWidth()) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 20.dp)
-                                .height(0.5.dp)
-                                .background(Color(0xFF2C2C2E)),
-                        )
                         Spacer(Modifier.height(16.dp))
                         Text(
                             text = str.detailPreview,
-                            color = Color.White,
+                            color = HandsetColors.InkPrimary,
                             fontSize = 20.sp,
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier.padding(horizontal = 20.dp),
@@ -611,13 +634,13 @@ fun AppDetailScreen(
                         ) {
                             itemsIndexed(screenshots) { idx, shotUrl ->
                                 var stage by remember(shotUrl) { mutableIntStateOf(0) }
-                                val proxied = remember(shotUrl) { optimizedImageUrl(shotUrl, 900, null) }
+                                val proxied = remember(shotUrl) { optimizedImageUrl(shotUrl, SHOT_WIDTH, null) }
                                 Box(
                                     modifier = Modifier
                                         .size(width = 216.dp, height = 384.dp)
                                         .clip(RoundedCornerShape(20.dp))
-                                        .background(Color(0xFF1C1C1E))
-                                        .border(0.5.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(20.dp))
+                                        .background(HandsetColors.BgSurface)
+                                        .border(0.5.dp, HandsetColors.InkPrimary.copy(alpha = 0.10f), RoundedCornerShape(20.dp))
                                         .clickable {
                                             sounds?.tap()
                                             previewIndex = idx
@@ -627,7 +650,7 @@ fun AppDetailScreen(
                                         AsyncImage(
                                             model = if (stage == 0) proxied else shotUrl,
                                             contentDescription = "Screenshot ${idx + 1}",
-                                            placeholder = ColorPainter(Color(0xFF1C1C1E)),
+                                            placeholder = ColorPainter(HandsetColors.BgSurface),
                                             contentScale = ContentScale.Crop,
                                             modifier = Modifier.fillMaxSize(),
                                             onError = { stage = if (stage == 0 && proxied != shotUrl) 1 else 2 },
@@ -648,12 +671,6 @@ fun AppDetailScreen(
                         .fillMaxWidth()
                         .padding(horizontal = 20.dp),
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(0.5.dp)
-                            .background(Color(0xFF2C2C2E)),
-                    )
                     Spacer(Modifier.height(16.dp))
                     Column(
                         modifier = Modifier
@@ -662,7 +679,7 @@ fun AppDetailScreen(
                     ) {
                         Text(
                             text = fullDescription,
-                            color = Color(0xFFEBEBF5),
+                            color = HandsetColors.InkPrimary,
                             fontSize = 15.sp,
                             lineHeight = 21.sp,
                             maxLines = if (descExpanded) Int.MAX_VALUE else 4,
@@ -692,7 +709,7 @@ fun AppDetailScreen(
                 ) {
                     Text(
                         text = str.detailInformation,
-                        color = Color.White,
+                        color = HandsetColors.InkPrimary,
                         fontSize = 20.sp,
                         fontWeight = FontWeight.Bold,
                     )
@@ -734,24 +751,27 @@ fun AppDetailScreen(
                                 }
                             },
                         )
-                        IosGroupedNavigationRow(
-                            title = "Signing SHA-256",
-                            valueText = if (app.signingFingerprint.isBlank()) "Community" else app.signingFingerprint.take(12) + "…",
-                            showChevron = false,
-                            onClick = if (app.signingFingerprint.isNotBlank()) {
-                                {
+                        if (app.signingFingerprint.isNotBlank()) {
+                            IosGroupedNavigationRow(
+                                title = "Signing SHA-256",
+                                valueText = app.signingFingerprint.take(12) + "…",
+                                showChevron = false,
+                                onClick = {
                                     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                                     cm?.setPrimaryClip(ClipData.newPlainText("SHA-256", app.signingFingerprint))
                                     onToast("Signing fingerprint copied")
-                                }
-                            } else null,
-                        )
-                        IosGroupedNavigationRow(
-                            title = "Permissions",
-                            valueText = app.permissionsNote,
-                            showChevron = false,
-                            showDivider = false,
-                        )
+                                },
+                            )
+                        }
+                        if (loadOlder != null) {
+                            OlderVersionsRow(app.id, isInstalled, loadOlder, onInstallOlder, onUninstall)
+                        }
+                        ReportProblemRow(app, progress, onToast)
+                        // The note is a sentence or two, so it goes under the title where it can wrap.
+                        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 13.dp)) {
+                            Text("Permissions", style = HandsetType.Body, color = HandsetColors.InkPrimary)
+                            Text(app.permissionsNote, style = HandsetType.BodySmall, color = HandsetColors.InkSecondary)
+                        }
                     }
                 }
             }
@@ -783,7 +803,7 @@ fun AppDetailScreen(
                 Icon(
                     imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                     contentDescription = null,
-                    tint = Color.White,
+                    tint = HandsetColors.InkPrimary,
                     modifier = Modifier.size(20.dp),
                 )
             }
@@ -799,7 +819,7 @@ fun AppDetailScreen(
                         }
                         .size(32.dp)
                         .clip(RoundedCornerShape(8.dp))
-                        .border(0.5.dp, Color(0xFF2C2C2E), RoundedCornerShape(8.dp))
+                        .border(0.5.dp, HandsetColors.BgElevated, RoundedCornerShape(8.dp))
                         .clickable(enabled = showStickyMiniHeader) {
                             scope.launch { listState.animateScrollToItem(0) }
                         },
@@ -816,11 +836,13 @@ fun AppDetailScreen(
                             scaleY = miniScale
                         },
                 ) {
-                    val stickyInstalled = progress is AppInstallProgress.Installed || isInstalled
+                    val stickyInstalled = progress !is AppInstallProgress.ReadyToInstall &&
+                                        (progress is AppInstallProgress.Installed || isInstalled)
                     IosAppActionPill(
                         label = when {
                             progress is AppInstallProgress.Installing -> "..."
                             stickyInstalled -> str.btnOpen
+                            progress is AppInstallProgress.ReadyToInstall -> str.btnInstallCached
                             progress is AppInstallProgress.Failed -> str.btnRetry
                             else -> str.btnGet
                         },
@@ -849,40 +871,6 @@ fun AppDetailScreen(
 }
 
 @Composable
-private fun DetailSecondaryPill(
-    label: String,
-    icon: ImageVector,
-    active: Boolean = false,
-    onClick: () -> Unit,
-) {
-    val sounds = LocalHandsetSounds.current
-    val bg = if (active) HandsetColors.AccentBlue else Color(0xFF2C2C2E)
-    val fg = if (active) Color.White else Color.White.copy(alpha = 0.90f)
-    Row(
-        modifier = Modifier
-            .height(30.dp)
-            .clip(CircleShape)
-            .background(bg)
-            .clickable {
-                sounds?.tap()
-                onClick()
-            }
-            .padding(horizontal = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
-    ) {
-        Icon(imageVector = icon, contentDescription = null, tint = fg, modifier = Modifier.size(14.dp))
-        Text(
-            text = label,
-            fontSize = 12.5.sp,
-            fontWeight = FontWeight.Medium,
-            color = fg,
-            maxLines = 1,
-        )
-    }
-}
-
-@Composable
 private fun DetailStatCol(
     top: String,
     middle: String,
@@ -895,7 +883,7 @@ private fun DetailStatCol(
     ) {
         Text(
             text = top,
-            color = Color(0xFF636366),
+            color = HandsetColors.InkTelemetry,
             fontSize = 10.sp,
             fontWeight = FontWeight.SemiBold,
             letterSpacing = 0.4.sp,
@@ -904,8 +892,8 @@ private fun DetailStatCol(
         Spacer(Modifier.height(4.dp))
         Text(
             text = middle,
-            color = Color(0xFFAEAEB2),
-            fontSize = 19.sp,
+            color = HandsetColors.InkSecondary,
+            fontSize = 16.sp,
             fontWeight = FontWeight.Bold,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -927,7 +915,7 @@ private fun DetailStatVerticalDivider() {
         modifier = Modifier
             .width(0.5.dp)
             .fillMaxHeight(0.68f)
-            .background(Color(0xFF2C2C2E)),
+            .background(HandsetColors.BgElevated),
     )
 }
 
@@ -952,7 +940,7 @@ private fun PreviewLightboxOverlay(
         ) { page ->
             val url = screenshots[page]
             var stage by remember(url) { mutableIntStateOf(0) }
-            val proxied = remember(url) { optimizedImageUrl(url, 1440, null) }
+            val proxied = remember(url) { optimizedImageUrl(url, 1080, null) }
             var scale by remember(url) { mutableFloatStateOf(1f) }
             var offset by remember(url) { mutableStateOf(Offset.Zero) }
 

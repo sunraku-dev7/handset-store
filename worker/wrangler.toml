@@ -1,0 +1,12 @@
+name = "handset-api"
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+
+# Create the database with `wrangler d1 create handset-api`, put its id below, then run
+# `wrangler d1 execute handset-api --remote --file=schema.sql`.
+# Secrets: `wrangler secret put ADMIN_TOKEN` (your dashboard key, 16 characters or more) and
+# `wrangler secret put RATE_SALT`. The dashboard is at /admin.
+[[d1_databases]]
+binding = "DB"
+database_name = "handset-api"
+database_id = "YOUR_D1_DATABASE_ID"

@@ -1,5 +1,6 @@
 package app.handset.store.ui.screens
 
+import app.handset.store.ui.components.HandsetAlertDialog
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -36,7 +37,6 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.Tune
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.SwipeToDismissBox
@@ -70,6 +70,9 @@ import app.handset.store.data.model.PriceEntry
 import app.handset.store.data.model.TrustTier
 import app.handset.store.data.repo.ReceiptEngine
 import app.handset.store.engine.AppInstallProgress
+import androidx.compose.material.icons.rounded.UploadFile
+import app.handset.store.ui.components.ActionTileGrid
+import app.handset.store.ui.components.TileAction
 import app.handset.store.ui.HandsetUiState
 import app.handset.store.ui.components.ActionPillVariant
 import app.handset.store.ui.components.AppIconWell
@@ -81,7 +84,6 @@ import app.handset.store.ui.components.IosProgressiveStatusBarBlur
 import app.handset.store.ui.components.LargeScreenHeader
 import app.handset.store.ui.components.LedProgressMeter
 import app.handset.store.ui.components.LocalDockVisible
-import app.handset.store.ui.components.LocalHazeState
 import app.handset.store.ui.scanner.QrGenerator
 import app.handset.store.ui.theme.HandsetColors
 import app.handset.store.ui.theme.HandsetType
@@ -141,12 +143,12 @@ fun PlanScreen(
     val showStatusBlur by remember(listState) {
         derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 12 }
     }
-    val screenHaze = LocalHazeState.current ?: rememberHazeState()
+    val screenHaze = rememberHazeState()
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black),
+            .background(HandsetColors.BgChassis),
     ) {
         LazyColumn(
             state = listState,
@@ -155,36 +157,26 @@ fun PlanScreen(
                 .hazeSource(screenHaze),
             contentPadding = PaddingValues(bottom = 128.dp),
         ) {
-            item("header") {
-                LargeScreenHeader(
-                    title = str.tabPlan,
-                    subtitle = "$done / $total ${str.planSwappedLabel}",
-                    actions = {
-                        if (rows.isNotEmpty()) {
-                            IosLiquidGlassCircleButton(
-                                onClick = { showQrModal = true },
-                                size = 38.dp,
-                                contentDescription = "Share QR",
-                            ) {
-                                Icon(Icons.Rounded.QrCode2, contentDescription = null, tint = Color.White, modifier = Modifier.size(19.dp))
-                            }
-                            IosLiquidGlassCircleButton(
-                                onClick = onReprintReceipt,
-                                size = 38.dp,
-                                contentDescription = str.printReceipt,
-                            ) {
-                                Icon(Icons.Rounded.ReceiptLong, contentDescription = null, tint = HandsetColors.AccentBlue, modifier = Modifier.size(18.dp))
-                            }
-                        }
-                        IosLiquidGlassCircleButton(
-                            onClick = onOpenSettings,
-                            size = 38.dp,
-                            contentDescription = "Settings",
-                        ) {
-                            Icon(Icons.Rounded.Tune, contentDescription = null, tint = Color.White, modifier = Modifier.size(19.dp))
-                        }
-                    },
-                )
+            if (rows.isNotEmpty()) {
+                item("actions") {
+                    ActionTileGrid(
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+                        actions = listOf(
+                            TileAction("Share QR", Icons.Rounded.QrCode2) { showQrModal = true },
+                            TileAction(str.printReceipt, Icons.Rounded.ReceiptLong, onClick = onReprintReceipt),
+                            TileAction("Export to Obtainium", Icons.Rounded.UploadFile) {
+                                val json = onExportObtainium()
+                                val send = Intent(Intent.ACTION_SEND).apply {
+                                    type = "application/json"
+                                    putExtra(Intent.EXTRA_TEXT, json)
+                                }
+                                context.startActivity(Intent.createChooser(send, "Export Obtainium Config"))
+                                onToast("Prepared Obtainium JSON export")
+                            },
+                        ),
+                    )
+                    Spacer(Modifier.height(8.dp))
+                }
             }
 
             if (rows.isEmpty()) {
@@ -193,7 +185,7 @@ fun PlanScreen(
                         Column(modifier = Modifier.padding(20.dp)) {
                             Text(
                                 text = str.planEmptyTitle,
-                                color = Color.White,
+                                color = HandsetColors.InkPrimary,
                                 fontSize = 18.sp,
                                 fontWeight = FontWeight.Bold,
                             )
@@ -237,7 +229,7 @@ fun PlanScreen(
                                         } else {
                                             "$done of $total swaps installed"
                                         },
-                                        color = Color.White,
+                                        color = HandsetColors.InkPrimary,
                                         fontSize = 16.sp,
                                         fontWeight = FontWeight.SemiBold,
                                     )
@@ -282,7 +274,7 @@ fun PlanScreen(
                         ) {
                             Text(
                                 text = str.pendingSwapsTitle,
-                                color = Color.White,
+                                color = HandsetColors.InkPrimary,
                                 fontSize = 22.sp,
                                 fontWeight = FontWeight.Bold,
                                 letterSpacing = (-0.4).sp,
@@ -315,7 +307,7 @@ fun PlanScreen(
                         ) {
                             Text(
                                 text = "Completed",
-                                color = Color.White,
+                                color = HandsetColors.InkPrimary,
                                 fontSize = 22.sp,
                                 fontWeight = FontWeight.Bold,
                                 letterSpacing = (-0.4).sp,
@@ -336,32 +328,7 @@ fun PlanScreen(
                     )
                 }
 
-                item("export_obtainium") {
-                    Spacer(Modifier.height(18.dp))
-                    IosGroupedCard(
-                        modifier = Modifier
-                            .padding(horizontal = 20.dp)
-                            .clickable {
-                                val json = onExportObtainium()
-                                val send = Intent(Intent.ACTION_SEND).apply {
-                                    type = "application/json"
-                                    putExtra(Intent.EXTRA_TEXT, json)
-                                }
-                                context.startActivity(Intent.createChooser(send, "Export Obtainium Config"))
-                                onToast("Prepared Obtainium JSON export")
-                            },
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 18.dp, vertical = 14.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text("Export to Obtainium (JSON)", color = HandsetColors.AccentBlue, fontSize = 15.5.sp, fontWeight = FontWeight.Medium)
-                            Text("↗", color = HandsetColors.AccentBlue, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                        }
-                    }
+                item("swipe_hint") {
                     Text(
                         text = "Swipe any row sideways to remove it from your plan.",
                         color = HandsetColors.InkTelemetry,
@@ -392,15 +359,15 @@ fun PlanScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(CircleShape)
-                        .background(Color(0xFF2C2C2E))
-                        .border(0.5.dp, Color.White.copy(alpha = 0.16f), CircleShape)
+                        .background(HandsetColors.BgElevated)
+                        .border(0.5.dp, HandsetColors.InkPrimary.copy(alpha = 0.16f), CircleShape)
                         .padding(horizontal = 18.dp, vertical = 10.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
                         text = "Removed $removedName",
-                        color = Color.White,
+                        color = HandsetColors.InkPrimary,
                         fontSize = 14.sp,
                         modifier = Modifier.weight(1f),
                         maxLines = 1,
@@ -420,11 +387,11 @@ fun PlanScreen(
     if (showQrModal) {
         val shareUri = ReceiptEngine.encodeShareUri(rows.map { it.first })
         val qrBitmap = remember(shareUri) { QrGenerator.createThermalQrBitmap(shareUri, 480) }
-        AlertDialog(
+        HandsetAlertDialog(
             onDismissRequest = { showQrModal = false },
-            containerColor = Color(0xFF1C1C1E),
+            containerColor = HandsetColors.BgSurface,
             shape = RoundedCornerShape(22.dp),
-            title = { Text("Share Upgrade Plan", color = Color.White, fontWeight = FontWeight.Bold) },
+            title = { Text("Share Upgrade Plan", color = HandsetColors.InkPrimary, fontWeight = FontWeight.Bold) },
             text = {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(
@@ -526,7 +493,7 @@ private fun LazyListScope.planLedgerItems(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(Color.Black)
+                    .background(HandsetColors.BgChassis)
                     .clickable {
                         sounds?.tap()
                         onOpenDetail(app)
@@ -535,7 +502,7 @@ private fun LazyListScope.planLedgerItems(
                     .drawBehind {
                         if (idx < rows.lastIndex) {
                             drawLine(
-                                color = Color.White.copy(alpha = 0.10f),
+                                color = HandsetColors.InkPrimary.copy(alpha = 0.10f),
                                 start = Offset(102.dp.toPx(), size.height + 10.dp.toPx()),
                                 end = Offset(size.width, size.height + 10.dp.toPx()),
                                 strokeWidth = 0.5.dp.toPx(),
@@ -565,7 +532,7 @@ private fun LazyListScope.planLedgerItems(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = app.name.removeSuffix("*"),
-                        color = Color.White,
+                        color = HandsetColors.InkPrimary,
                         fontSize = 15.5.sp,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,

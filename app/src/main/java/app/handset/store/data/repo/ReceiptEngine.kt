@@ -1,5 +1,7 @@
 package app.handset.store.data.repo
 
+import app.handset.store.data.model.MorpheCatalog
+import app.handset.store.engine.DeviceScannerEngine
 import app.handset.store.data.model.CurrencyCatalog
 import app.handset.store.data.model.HandsetAppItem
 import app.handset.store.data.model.PriceEntry
@@ -45,6 +47,8 @@ data class ReceiptLine(
     val app: HandsetAppItem,
     val options: List<ReceiptOption> = emptyList(),
     val trackersAvoided: Int = 0,
+    /** Package the tracker count was read from, so two lines replacing one app count it once. */
+    val trackerSource: String? = null,
 ) {
     val displayToLabel: String
         get() = if (isUnofficial && !toLabel.endsWith("*")) "$toLabel*" else toLabel
@@ -80,12 +84,10 @@ data class QuizInput(
 
 object ReceiptEngine {
 
-    private val REFERENCE_TODAY: LocalDate = LocalDate.of(2026, 12, 6)
-
-    fun isPriceFresh(lastVerifiedDate: String): Boolean {
+    fun isPriceFresh(lastVerifiedDate: String, today: LocalDate = LocalDate.now()): Boolean {
         return runCatching {
             val verified = LocalDate.parse(lastVerifiedDate)
-            ChronoUnit.DAYS.between(verified, REFERENCE_TODAY) <= 90L
+            ChronoUnit.DAYS.between(verified, today) <= 90L
         }.getOrDefault(false)
     }
 
@@ -106,10 +108,6 @@ object ReceiptEngine {
         )
     }
 
-    fun computeSavings(price: PriceEntry?, currency: String): Pair<Double, String>? {
-        return computeSavingsDetail(price, currency)?.let { it.amount to it.planBasis }
-    }
-
     fun formatSavingsBadge(amount: Double, currency: String, isOneTime: Boolean): String {
         val money = formatMoney(amount, currency)
         return if (isOneTime) "SAVE $money (ONCE)" else "SAVE $money/YR"
@@ -123,6 +121,25 @@ object ReceiptEngine {
     fun formatMoney(amount: Double, currency: String): String =
         CurrencyCatalog.format(amount, currency)
 
+    /** Installed packages whose trackers a line would leave behind. */
+    fun originalPackages(line: ReceiptLine): List<String> =
+        DeviceScannerEngine.ORIGINAL_PACKAGES[line.triggerKey]?.let(::listOf) ?: originalPackages(line.app)
+
+    fun originalPackages(app: HandsetAppItem): List<String> =
+        app.replaces.filter { it != app.packageName }.ifEmpty {
+            // A patched build keeps the original's package name.
+            if (MorpheCatalog.isRunnableReleaseBuild(app)) listOf(app.packageName) else emptyList()
+        }
+
+    /** Fills in tracker counts from [counts], published numbers keyed by the original's package name. */
+    fun withTrackerCounts(receipt: ReceiptResult, counts: Map<String, Int>): ReceiptResult {
+        val lines = receipt.lines.map { line ->
+            val source = originalPackages(line).firstOrNull { it in counts }
+            line.copy(trackersAvoided = counts[source] ?: 0, trackerSource = source)
+        }
+        return recalculateTotals(receipt.copy(lines = lines))
+    }
+
     fun recalculateTotals(receipt: ReceiptResult): ReceiptResult {
         val total = receipt.lines.sumOf { line ->
             if (line.excludedByUser) 0.0
@@ -131,7 +148,9 @@ object ReceiptEngine {
                 if (receipt.includeUnofficialInTotal || !line.isUnofficial) yr else 0.0
             }
         }
-        val trackers = receipt.lines.sumOf { if (it.excludedByUser) 0 else it.trackersAvoided }
+        val trackers = receipt.lines.filter { !it.excludedByUser && it.trackerSource != null }
+            .distinctBy { it.trackerSource }
+            .sumOf { it.trackersAvoided }
         val hasUnofficial = receipt.lines.any { !it.excludedByUser && it.isUnofficial }
         return receipt.copy(
             totalSavedYearly = total,
@@ -153,6 +172,7 @@ object ReceiptEngine {
         receipt: ReceiptResult,
         triggerKey: String,
         chosenAppId: String,
+        prices: Map<String, PriceEntry>,
         unexclude: Boolean = false,
     ): ReceiptResult {
         val updated = receipt.lines.map { line ->
@@ -160,7 +180,12 @@ object ReceiptEngine {
             else {
                 val opt = line.options.firstOrNull { it.appId == chosenAppId } ?: return@map line
                 val chosen = opt.app
-                line.copy(
+                val priced = if (line.type == ReceiptLineType.MONEY) {
+                    repriced(line, chosen.savingsKey ?: line.priceKey, prices, receipt.currency)
+                } else {
+                    line
+                }
+                priced.copy(
                     appId = chosen.id,
                     toLabel = chosen.name.removeSuffix("*").uppercase(Locale.ROOT),
                     isUnofficial = chosen.trustTier == TrustTier.UNOFFICIAL,
@@ -170,6 +195,23 @@ object ReceiptEngine {
             }
         }
         return recalculateTotals(receipt.copy(lines = updated))
+    }
+
+    /** A money line with savings, basis and payoff text taken from the price under [key]. */
+    private fun repriced(
+        line: ReceiptLine,
+        key: String?,
+        prices: Map<String, PriceEntry>,
+        currency: String,
+    ): ReceiptLine {
+        val quote = computeSavingsDetail(key?.let { prices[it] }, currency)
+        return line.copy(
+            priceKey = key,
+            yearlySavings = quote?.amount,
+            basisText = quote?.planBasis ?: "Unverified for $currency",
+            isOneTime = quote?.isOneTime == true,
+            payoffText = quote?.let { formatSavingsBadge(it.amount, currency, it.isOneTime) } ?: "SAVINGS VARY",
+        )
     }
 
     fun finalizeReceipt(draft: ReceiptResult): ReceiptResult {
@@ -269,62 +311,6 @@ object ReceiptEngine {
         detectedBrowserLabel = null,
     )
 
-    private val TRACKER_SDK_COUNTS: Map<String, Int> = mapOf(
-        "truecaller" to 11,
-        "wps_office" to 9,
-        "tiktok" to 7,
-        "facebook" to 6,
-        "reddit" to 6,
-        "snapchat" to 6,
-        "instagram" to 5,
-        "pinterest" to 5,
-        "twitter" to 5,
-        "spotify" to 5,
-        "yt_music" to 4,
-        "apple_music" to 4,
-        "audible" to 4,
-        "poweramp" to 2,
-        "edge" to 5,
-        "youtube" to 4,
-        "netflix" to 4,
-        "hotstar" to 4,
-        "sonyliv" to 5,
-        "zee5" to 5,
-        "chrome" to 4,
-        "samsung" to 4,
-        "chatgpt" to 4,
-        "claude" to 3,
-        "gemini" to 4,
-        "canva" to 4,
-        "duolingo" to 4,
-        "photomath" to 4,
-        "lightroom" to 4,
-        "camscanner" to 4,
-        "ticktick" to 4,
-        "strava" to 4,
-        "hevy" to 3,
-        "ynab" to 4,
-        "moon_reader" to 2,
-        "tasker" to 2,
-        "macrodroid" to 3,
-        "gmail" to 3,
-        "google_photos" to 3,
-        "google_maps" to 3,
-        "google_drive" to 3,
-        "whatsapp" to 3,
-        "discord" to 3,
-        "prime_video" to 3,
-        "solid_explorer" to 3,
-        "fx_explorer" to 3,
-        "file_manager" to 3,
-        "smart_launcher" to 2,
-        "nova_launcher" to 3,
-        "niagara" to 2,
-        "crunchyroll" to 4,
-        "twitch" to 4,
-        "xodo" to 3,
-    )
-
     private fun buildInternal(
         quiz: QuizInput,
         appsById: Map<String, HandsetAppItem>,
@@ -398,7 +384,6 @@ object ReceiptEngine {
                     isOneTime = isOneTime,
                     app = primary,
                     options = opts,
-                    trackersAvoided = TRACKER_SDK_COUNTS[triggerKey] ?: 3,
                 ),
             )
         }
@@ -786,7 +771,6 @@ object ReceiptEngine {
         }
         val pool = diagnoses[diagKey].orEmpty()
         val seed = "${quiz.brand}|${quiz.browser}|${quiz.selectedApps.sorted().joinToString(",")}|$alreadyUpgradedCount"
-        val totalTrackers = lines.sumOf { it.trackersAvoided }
         val diag = if (pool.isNotEmpty()) pool[abs(seed.hashCode()) % pool.size] else "Time to reclaim your phone."
 
         return ReceiptResult(
@@ -798,7 +782,6 @@ object ReceiptEngine {
             diagnosis = diag,
             detectedBrand = quiz.brand,
             detectedBrowserLabel = detectedBrowserLabel,
-            totalTrackersAvoided = totalTrackers,
             detectedSafeBloatCount = 0,
             alreadyUpgradedCount = alreadyUpgradedCount,
         )
@@ -829,12 +812,6 @@ object ReceiptEngine {
             } else {
                 "AD-FREE"
             }
-            val trackerKey = key
-                ?: TRACKER_SDK_COUNTS.keys.firstOrNull { k ->
-                    app.replacesLabel.contains(k.replace("_", " "), ignoreCase = true) ||
-                        app.id.contains(k.replace("_", "-"), ignoreCase = true)
-                }
-            val trackers = trackerKey?.let { TRACKER_SDK_COUNTS[it] } ?: 3
             ReceiptLine(
                 triggerKey = app.id,
                 appId = app.id,
@@ -849,7 +826,6 @@ object ReceiptEngine {
                 isUnofficial = app.trustTier == TrustTier.UNOFFICIAL,
                 isOneTime = computed?.isOneTime == true,
                 app = app,
-                trackersAvoided = trackers,
             )
         }
 
@@ -857,7 +833,6 @@ object ReceiptEngine {
             val yr = line.yearlySavings ?: 0.0
             if (includeUnofficial || !line.isUnofficial) yr else 0.0
         }
-        val totalTrackers = lines.sumOf { it.trackersAvoided }
         val hasUnofficial = lines.any { it.isUnofficial }
         val diagKey = when {
             moneyCount >= 3 -> "3plus_subs"
@@ -877,7 +852,6 @@ object ReceiptEngine {
             includeUnofficialInTotal = includeUnofficial,
             diagnosis = diag,
             detectedBrand = null,
-            totalTrackersAvoided = totalTrackers,
         )
     }
 
@@ -885,6 +859,7 @@ object ReceiptEngine {
         if (app.id in setOf("disney-plus-revanced", "prime-video-revanced", "crunchyroll-revanced", "twitch-revanced")) {
             return null
         }
+        CatalogRepository.DYNAMIC_SAVINGS_KEYS[app.id]?.let { return it }
         val hay = "${app.id} ${app.replacesLabel} ${app.packageName}".lowercase(Locale.ROOT)
         return when {
             "youtube" in hay && "music" !in hay -> "youtube"
@@ -917,6 +892,13 @@ object ReceiptEngine {
             "sd-maid" in hay -> "sd_maid"
             "tasker" in hay -> "tasker"
             "macrodroid" in hay -> "macrodroid"
+            "soundcloud" in hay -> "soundcloud"
+            "protonvpn" in hay || "proton-vpn" in hay -> "proton_vpn"
+            "picsart" in hay -> "picsart"
+            "inshot" in hay -> "inshot"
+            "capcut" in hay -> "capcut"
+            "todoist" in hay -> "todoist"
+            "poweramp" in hay -> "poweramp"
             else -> null
         }
     }

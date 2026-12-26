@@ -12,15 +12,34 @@ import kotlinx.serialization.Serializable
  */
 enum class AppThemeStyle(val id: String) {
     LIQUID_GLASS("liquid_glass"),
-    NORMAL("normal"),
+    FROSTED("frosted"),
+    OPAQUE("opaque"),
     MATERIAL("material"),
     ;
 
-    val usesGlassBlur: Boolean get() = this == LIQUID_GLASS
+    val isGlass: Boolean get() = this != MATERIAL
+
+    /** Blurs what is behind the bars. */
+    val usesGlassBlur: Boolean get() = this == LIQUID_GLASS || this == FROSTED
+
+    /** Bends what is behind the glass, the costliest effect. */
+    val usesLens: Boolean get() = this == LIQUID_GLASS
 
     companion object {
         fun fromId(id: String?): AppThemeStyle =
             entries.firstOrNull { it.id == id } ?: LIQUID_GLASS
+    }
+}
+
+/** Light or dark, or whatever the phone is set to. */
+enum class AppAppearance(val id: String, val label: String) {
+    SYSTEM("system", "Auto"),
+    LIGHT("light", "Light"),
+    DARK("dark", "Dark"),
+    ;
+
+    companion object {
+        fun fromId(id: String?): AppAppearance = entries.firstOrNull { it.id == id } ?: DARK
     }
 }
 
@@ -223,9 +242,19 @@ data class CatalogAppRecord(
     val author: String = "",
     val screenshots: List<String> = emptyList(),
     val officialSite: String = "",
+    val addedAt: String = "",
+    val updatedAt: String = "",
 )
 
 // Overlay and local asset models
+
+/** Tracker SDK count from a published Exodus Privacy report, keyed by package name in trackers.json. */
+@Serializable
+data class TrackerReport(
+    val count: Int,
+    val version: String,
+    val source: String,
+)
 
 @Serializable
 data class HandsetOverlay(
@@ -317,6 +346,11 @@ data class HandsetAppItem(
     val cartridgeName: String? = null,
     val isCurated: Boolean = false,
     val isRecommended: Boolean = false,
+    /** yyyy-MM-dd from the catalog, or empty. */
+    val addedAt: String = "",
+    val updatedAt: String = "",
+    /** Upvotes from accounts, as of the last catalog build. */
+    val votes: Int = 0,
 ) {
     val searchBlob: String by lazy(LazyThreadSafetyMode.NONE) {
         "$name $author $summary $packageName $replacesLabel ${SearchMatcher.semanticTagsFor(this)}".lowercase()
@@ -332,6 +366,8 @@ data class ResolvedReleaseAsset(
     val abiMatch: String,
     val hostLabel: String,
     val fallbackDownloadUrl: String = "",
+    /** Picked from the older releases, so a failed download must not be swapped for the newest. */
+    val older: Boolean = false,
 )
 
 @Immutable
@@ -390,8 +426,7 @@ object MorpheCatalog {
             name.contains("Piko", ignoreCase = true) ||
             name.contains("Patch", ignoreCase = true) ||
             name.contains("Revance", ignoreCase = true) ||
-            repoSlug.contains("Morphe-Automated-Build-Scripts", ignoreCase = true) ||
-            repoSlug.contains("handset-builds", ignoreCase = true)
+            repoSlug.equals("nullcpy/rvb", ignoreCase = true)
 
     fun isRunnableReleaseBuild(app: HandsetAppItem): Boolean =
         app.id !in CORE_COMPANION_IDS &&

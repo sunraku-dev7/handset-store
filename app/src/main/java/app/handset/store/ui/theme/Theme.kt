@@ -1,5 +1,16 @@
 package app.handset.store.ui.theme
 
+import android.view.Window
+import androidx.activity.compose.LocalActivity
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.material3.dynamicLightColorScheme
+import androidx.compose.runtime.SideEffect
+import androidx.core.view.WindowCompat
+import app.handset.store.data.model.AppAppearance
+import android.os.Build
+import androidx.compose.material3.dynamicDarkColorScheme
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.animation.core.snap
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
@@ -25,15 +36,16 @@ import app.handset.store.data.model.LanguageCatalog
 val LocalStrings = staticCompositionLocalOf { HandsetStrings() }
 val LocalAppThemeStyle = staticCompositionLocalOf { AppThemeStyle.LIQUID_GLASS }
 
-private val ChassisDarkScheme = darkColorScheme(
+private fun glassScheme(light: Boolean) = (if (light) lightColorScheme() else darkColorScheme()).copy(
     primary = HandsetColors.SignalOrange,
     onPrimary = HandsetColors.BgChassis,
     primaryContainer = HandsetColors.SignalOrangeDim,
     onPrimaryContainer = HandsetColors.SignalOrange,
     secondary = HandsetColors.TrustVerified,
     onSecondary = HandsetColors.BgChassis,
-    secondaryContainer = HandsetColors.TrustVerifiedDim,
-    onSecondaryContainer = HandsetColors.TrustVerified,
+    // Tonal buttons and chips: neutral, not the green that means verified.
+    secondaryContainer = HandsetColors.BgElevated,
+    onSecondaryContainer = HandsetColors.InkPrimary,
     tertiary = HandsetColors.TrustUnofficial,
     onTertiary = HandsetColors.BgChassis,
     tertiaryContainer = HandsetColors.TrustUnofficialDim,
@@ -64,8 +76,9 @@ private val MaterialDarkScheme = darkColorScheme(
     onPrimaryContainer = Color(0xFFD3E3FD),
     secondary = Color(0xFF6DD58C),
     onSecondary = Color(0xFF0A3818),
-    secondaryContainer = Color(0xFF0F5223),
-    onSecondaryContainer = Color(0xFFC4EED0),
+    // The navigation bar pill uses this: blue, to match the tabs.
+    secondaryContainer = Color(0xFF0842A0),
+    onSecondaryContainer = Color(0xFFD3E3FD),
     tertiary = Color(0xFFFFB951),
     onTertiary = Color(0xFF452B00),
     background = Color(0xFF111318),
@@ -124,6 +137,7 @@ fun HandsetTheme(
     reducedMotion: Boolean = false,
     languageTag: String = "",
     themeStyle: AppThemeStyle = AppThemeStyle.LIQUID_GLASS,
+    appearance: AppAppearance = AppAppearance.DARK,
     content: @Composable () -> Unit,
 ) {
     val motion = remember(reducedMotion) {
@@ -133,7 +147,27 @@ fun HandsetTheme(
     val dir = remember(languageTag) {
         if (LanguageCatalog.isRtl(languageTag)) LayoutDirection.Rtl else LayoutDirection.Ltr
     }
-    val scheme = if (themeStyle == AppThemeStyle.MATERIAL) MaterialDarkScheme else ChassisDarkScheme
+    val material = themeStyle == AppThemeStyle.MATERIAL
+    val context = LocalContext.current
+    val light = when (appearance) {
+        AppAppearance.SYSTEM -> !isSystemInDarkTheme()
+        AppAppearance.LIGHT -> true
+        AppAppearance.DARK -> false
+    }
+    val scheme = remember(material, light, context) {
+        when {
+            !material -> {
+                HandsetColors.useGlass(light)
+                glassScheme(light)
+            }
+            // Material 3 dynamic color: the palette comes from the wallpaper on Android 12 and up.
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ->
+                if (light) dynamicLightColorScheme(context) else dynamicDarkColorScheme(context)
+            else -> if (light) lightColorScheme() else MaterialDarkScheme
+        }
+    }
+    if (material) HandsetColors.useMaterial(scheme, light) else HandsetColors.useGlass(light)
+    LocalActivity.current?.window?.let { SystemBarIcons(it, light) }
     CompositionLocalProvider(
         LocalStrings provides strings,
         LocalLayoutDirection provides dir,
@@ -142,9 +176,20 @@ fun HandsetTheme(
         MaterialExpressiveTheme(
             colorScheme = scheme,
             motionScheme = motion,
-            shapes = HardwareShapes,
-            typography = HardwareTypography,
+            shapes = if (material) Shapes() else HardwareShapes,
+            typography = if (material) Typography() else HardwareTypography,
             content = content,
         )
+    }
+}
+
+/** Dark status and navigation icons on a light background, light ones on dark. */
+@Composable
+fun SystemBarIcons(window: Window, light: Boolean = HandsetColors.isLight) {
+    SideEffect {
+        WindowCompat.getInsetsController(window, window.decorView).apply {
+            isAppearanceLightStatusBars = light
+            isAppearanceLightNavigationBars = light
+        }
     }
 }

@@ -1,5 +1,29 @@
 package app.handset.store.ui.screens
 
+import androidx.compose.material.icons.rounded.Notifications
+import androidx.compose.material3.TextButton
+import androidx.compose.material.icons.rounded.Recommend
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.material.icons.rounded.Handyman
+import androidx.compose.material.icons.rounded.PlayCircle
+import androidx.compose.material.icons.rounded.WorkOutline
+import androidx.compose.material.icons.rounded.Groups
+import androidx.compose.material.icons.rounded.School
+import androidx.compose.material.icons.rounded.ImportContacts
+import androidx.compose.material.icons.rounded.LiveTv
+import androidx.compose.material.icons.rounded.AutoStories
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.ui.graphics.graphicsLayer
+import app.handset.store.ui.components.pressSink
+import app.handset.store.ui.components.reveal
+import app.handset.store.ui.components.LocalReducedMotion
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.NewReleases
+import androidx.compose.material.icons.rounded.SortByAlpha
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.fadeIn
@@ -38,7 +62,10 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Apps
+import app.handset.store.ui.components.IosGroupedNavigationRow
+import app.handset.store.ui.components.SortMenu
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Build
@@ -109,9 +136,10 @@ import app.handset.store.ui.components.IosGroupedCard
 import app.handset.store.ui.components.IosLiquidGlassCircleButton
 import app.handset.store.ui.components.IosProgressiveStatusBarBlur
 import app.handset.store.ui.components.LargeScreenHeader
+import androidx.compose.material.icons.rounded.SystemUpdate
+import app.handset.store.ui.components.IosSegmentedControl
 import app.handset.store.ui.components.LiquidGlassSearchPill
 import app.handset.store.ui.components.LocalDockVisible
-import app.handset.store.ui.components.LocalHazeState
 import app.handset.store.ui.components.LocalLaunchApp
 import app.handset.store.ui.components.LocalScreenBackdrop
 import app.handset.store.ui.components.MorpheTabIcon
@@ -144,7 +172,9 @@ fun HomeScreen(
     onOpenPlan: () -> Unit,
     onRefreshCatalog: () -> Unit,
     onOpenSettings: () -> Unit = {},
-    onOpenReceipt: () -> Unit = {},
+    onOpenUpdates: () -> Unit = {},
+    onSubmitApp: () -> Unit = {},
+    onOpenAnnouncements: () -> Unit = {},
 ) {
     val str = LocalStrings.current
     val sounds = LocalHandsetSounds.current
@@ -159,6 +189,8 @@ fun HomeScreen(
     val density = LocalDensity.current
     ScrollTickEffect(mainListState)
 
+    var homeTab by rememberSaveable { mutableIntStateOf(0) }
+
     val activeFilter = remember(activeFilterId) {
         when (activeFilterId) {
             "FOSS" -> "FOSS"
@@ -170,7 +202,7 @@ fun HomeScreen(
     val categoryPills = remember(str.allFilter, str.openSourceFilter, str.morpheFilter) {
         buildList {
             add(IosCategoryPillSpec<Any?>(null, str.allFilter, Icons.Rounded.Apps))
-            add(IosCategoryPillSpec<Any?>("FOSS", str.openSourceFilter, Icons.Rounded.VerifiedUser))
+            add(IosCategoryPillSpec<Any?>("FOSS", str.openSourceFilter, Icons.Rounded.Code))
             add(IosCategoryPillSpec<Any?>("MORPHE", str.morpheFilter, MorpheTabIcon))
             StoreCategory.entries.forEach { cat ->
                 add(IosCategoryPillSpec<Any?>(cat, cat.label, categoryIconFor(cat)))
@@ -217,7 +249,7 @@ fun HomeScreen(
         state.allApps.filter { MorpheCatalog.isRunnableReleaseBuild(it) }.take(12)
     }
 
-    val filtered = remember(state.allApps, state.installedPackageNames, activeFilter, searchQuery, sortMode) {
+    val filtered = remember(state.allApps, state.installedPackageNames, activeFilter, searchQuery, sortMode, homeTab) {
         val q = searchQuery.trim()
         val matching = state.allApps.filter { app ->
             val filterOk = q.isNotEmpty() || when (activeFilter) {
@@ -227,14 +259,27 @@ fun HomeScreen(
                 is StoreCategory -> app.category == activeFilter
                 else -> true
             }
-            val queryOk = SearchMatcher.matches(app, q)
+            val isReseam = app.repoSlug.startsWith("reseam/", true) || app.id.endsWith("-reseam")
+            // Home search and directory offer the Morphe builds only; Reseam lives under Stores -> Reseam.
+            val queryOk = SearchMatcher.matches(app, q) && !isReseam
             filterOk && queryOk
         }
-        SearchMatcher.sortApps(matching, sortMode, q, state.installedPackageNames)
+        val sorted = SearchMatcher.sortApps(matching, sortMode, q, state.installedPackageNames)
+        // A search keeps its own relevance order on every tab. So does an order the user picked.
+        // Otherwise submitted and other apps lead the directory and Morphe builds follow them.
+        when {
+            q.isNotEmpty() -> sorted
+            homeTab == 2 -> sorted.sortedBy { it.name.lowercase() }
+            homeTab == 1 && sortMode != 0 -> sorted
+            homeTab == 0 -> sorted.sortedWith(
+                compareBy<HandsetAppItem> { MorpheCatalog.isStoreMorpheFilterMatch(it) }
+                    .thenByDescending { it.addedAt }
+                    .thenByDescending { it.updatedAt },
+            )
+            else -> sorted.sortedBy { MorpheCatalog.isStoreMorpheFilterMatch(it) }
+        }
     }
 
-    var pageLimit by remember(activeFilterId, searchQuery, sortMode) { mutableIntStateOf(60) }
-    val visibleDirectory = remember(filtered, pageLimit) { filtered.take(pageLimit) }
 
     val ptrState = rememberPullToRefreshState()
     var isManualRefreshing by remember { mutableStateOf(false) }
@@ -256,7 +301,7 @@ fun HomeScreen(
     }
 
     val homeListBackdrop = rememberLayerBackdrop()
-    val screenHaze = LocalHazeState.current ?: rememberHazeState()
+    val screenHaze = rememberHazeState()
 
     PullToRefreshBox(
         isRefreshing = isManualRefreshing,
@@ -298,35 +343,32 @@ fun HomeScreen(
                 // 1. Single Apple-Store Style Header
                 item("header") {
                     LargeScreenHeader(
-                        title = str.tabStore,
+                        title = "Home",
                         actions = {
-                            if (state.leftoverApkCount > 0) {
-                                IosLiquidGlassCircleButton(
-                                    onClick = onCleanApks,
-                                    size = 38.dp,
-                                    badgeCount = state.leftoverApkCount,
-                                    contentDescription = "Clean APKs",
-                                ) {
+                            IosAppActionPill(
+                                label = "Submit app",
+                                variant = ActionPillVariant.PRIMARY_BLUE,
+                                onClick = onSubmitApp,
+                            )
+                            IosLiquidGlassCircleButton(
+                                onClick = onOpenAnnouncements,
+                                size = 38.dp,
+                                contentDescription = if (state.unreadAnnouncements > 0) "Announcements, new" else "Announcements",
+                            ) {
+                                Box {
                                     Icon(
-                                        imageVector = Icons.Rounded.CleaningServices,
+                                        imageVector = Icons.Rounded.Notifications,
                                         contentDescription = null,
-                                        tint = Color.White,
-                                        modifier = Modifier.size(18.dp),
+                                        tint = HandsetColors.AccentBlue,
+                                        modifier = Modifier.size(19.dp),
                                     )
-                                }
-                            }
-                            if (state.planTotalCount > 0) {
-                                IosLiquidGlassCircleButton(
-                                    onClick = onOpenReceipt,
-                                    size = 38.dp,
-                                    contentDescription = str.printReceipt,
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.ReceiptLong,
-                                        contentDescription = null,
-                                        tint = Color.White,
-                                        modifier = Modifier.size(18.dp),
-                                    )
+                                    if (state.unreadAnnouncements > 0) {
+                                        Box(
+                                            Modifier.align(Alignment.TopEnd).size(10.dp)
+                                                .clip(CircleShape).background(HandsetColors.DangerLocked)
+                                                .border(1.5.dp, HandsetColors.BgElevated, CircleShape),
+                                        )
+                                    }
                                 }
                             }
                             IosLiquidGlassCircleButton(
@@ -335,7 +377,7 @@ fun HomeScreen(
                                 contentDescription = "Settings",
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.Tune,
+                                    imageVector = Icons.Rounded.Settings,
                                     contentDescription = null,
                                     tint = HandsetColors.AccentBlue,
                                     modifier = Modifier.size(19.dp),
@@ -345,33 +387,17 @@ fun HomeScreen(
                     )
                 }
 
-                // 2. Translucent Category Pills Strip (38.dp CircleShape)
-                item("category_pills") {
-                    IosCategoryPillRow(
-                        items = categoryPills,
-                        selected = activeFilter,
-                        onSelect = { sel ->
-                            activeFilterId = when (sel) {
-                                null -> null
-                                is String -> sel
-                                is StoreCategory -> sel.name
-                                else -> null
-                            }
-                        },
-                    )
-                    Spacer(Modifier.height(12.dp))
-                }
-
                 // 3. Inline Search Pill
                 item("inline_search") {
                     Column(modifier = Modifier.padding(horizontal = 20.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
                         Row(
                             modifier = Modifier
-                                .fillMaxWidth()
+                                .weight(1f)
                                 .height(42.dp)
                                 .clip(CircleShape)
-                                .background(Color.White.copy(alpha = 0.10f))
-                                .border(0.5.dp, Color.White.copy(alpha = 0.12f), CircleShape)
+                                .background(HandsetColors.BgElevated)
+                                .border(0.5.dp, HandsetColors.BorderHairline, CircleShape)
                                 .padding(horizontal = 15.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -386,7 +412,7 @@ fun HomeScreen(
                                 value = searchQuery,
                                 onValueChange = { searchQuery = it },
                                 singleLine = true,
-                                textStyle = HandsetType.Body.copy(fontSize = 15.sp, color = Color.White),
+                                textStyle = HandsetType.Body.copy(fontSize = 15.sp, color = HandsetColors.InkPrimary),
                                 cursorBrush = SolidColor(HandsetColors.AccentBlue),
                                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                                 keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
@@ -424,43 +450,71 @@ fun HomeScreen(
                                 )
                             }
                         }
-                        if (searchQuery.isNotEmpty()) {
-                            Spacer(Modifier.height(10.dp))
-                            val sortName = when (sortMode) {
-                                1 -> str.sortAZ
-                                2 -> str.sortZA
-                                3 -> str.sortVerifiedFirst
-                                4 -> str.sortInstalledFirst
-                                else -> str.sortRecommended
-                            }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
+                            val updateCount = state.installedMatches.count { it.hasUpdate && !it.isPendingBuild }
+                            IosLiquidGlassCircleButton(
+                                onClick = onOpenUpdates,
+                                modifier = Modifier.padding(start = 10.dp),
+                                size = 42.dp,
+                                badgeCount = updateCount,
+                                contentDescription = if (updateCount > 0) "${str.tabUpdates}, $updateCount available" else str.tabUpdates,
                             ) {
-                                Text(
-                                    text = "${filtered.size} ${str.resultsLabel}",
-                                    fontSize = 13.sp,
-                                    color = HandsetColors.InkSecondary,
-                                )
-                                Text(
-                                    text = "${str.sortLabel}: $sortName",
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = HandsetColors.AccentBlue,
-                                    modifier = Modifier.clickable {
-                                        sounds?.tap()
-                                        sortMode = (sortMode + 1) % 5
-                                    },
+                                Icon(
+                                    Icons.Rounded.SystemUpdate,
+                                    contentDescription = null,
+                                    tint = HandsetColors.AccentBlue,
+                                    modifier = Modifier.size(19.dp),
                                 )
                             }
                         }
                     }
-                    Spacer(Modifier.height(16.dp))
+                    Spacer(Modifier.height(12.dp))
+                }
+
+                if (state.leftoverApkCount > 0) item("shortcuts") {
+                    IosGroupedCard(modifier = Modifier.padding(horizontal = 20.dp)) {
+                        IosGroupedNavigationRow(
+                            title = str.clearDownloadedApks,
+                            valueText = "${state.leftoverApkCount}",
+                            icon = Icons.Rounded.CleaningServices,
+                            iconBg = HandsetColors.TrustUnofficial,
+                            showChevron = false,
+                            showDivider = false,
+                            onClick = onCleanApks,
+                        )
+                    }
+                    Spacer(Modifier.height(12.dp))
+                }
+
+                item("home_tabs") {
+                    IosSegmentedControl(
+                        options = listOf("New", "For you", "A–Z"),
+                        icons = listOf(Icons.Rounded.NewReleases, Icons.Rounded.Recommend, Icons.Rounded.SortByAlpha),
+                        selectedIndex = homeTab,
+                        onSelect = { homeTab = it },
+                        modifier = Modifier.padding(horizontal = 20.dp),
+                    )
+                    Spacer(Modifier.height(12.dp))
+                }
+
+                // 2. Translucent Category Pills Strip (38.dp CircleShape)
+                item("category_pills") {
+                    IosCategoryPillRow(
+                        items = categoryPills,
+                        selected = activeFilter,
+                        onSelect = { sel ->
+                            activeFilterId = when (sel) {
+                                null -> null
+                                is String -> sel
+                                is StoreCategory -> sel.name
+                                else -> null
+                            }
+                        },
+                    )
+                    Spacer(Modifier.height(12.dp))
                 }
 
                 // 4. Spotlight Hero Pager + Grouped Popular + 3-Row Shelves (when not actively filtering)
-                if (searchQuery.isEmpty() && activeFilter == null) {
+                if (homeTab == 1 && searchQuery.isEmpty() && activeFilter == null) {
                     if (state.allApps.isEmpty()) {
                         item("loading_skel") {
                             StoreSkeleton()
@@ -469,10 +523,11 @@ fun HomeScreen(
                         if (featuredApps.isNotEmpty()) {
                             item("hero_carousel") {
                                 StoreSpotlightCarousel(
+                                    modifier = Modifier.reveal(2),
                                     apps = featuredApps,
                                     installedPackages = state.installedPackageNames,
                                     downloadStates = state.downloadStates,
-                                    onOpenDetail = { onOpenDetail(it, "featured") },
+                                    onOpenDetail = { onOpenDetail(it, "hero") },
                                     onInstall = onInstall,
                                     onCancel = onCancelDownload,
                                 )
@@ -488,7 +543,7 @@ fun HomeScreen(
                                     apps = popularUpgrades,
                                     installedPackages = state.installedPackageNames,
                                     downloadStates = state.downloadStates,
-                                    onOpenDetail = { onOpenDetail(it, "popular") },
+                                    onOpenDetail = { onOpenDetail(it, "pop") },
                                     onInstall = onInstall,
                                     onCancel = onCancelDownload,
                                 )
@@ -500,10 +555,11 @@ fun HomeScreen(
                             item("device_picks_shelf") {
                                 StoreThreeRowShelfSection(
                                     title = str.pickedForYouTitle,
+                                    origin = "picks",
                                     apps = devicePicks,
                                     installedPackages = state.installedPackageNames,
                                     downloadStates = state.downloadStates,
-                                    onOpenDetail = { onOpenDetail(it, "device_picks") },
+                                    onOpenDetail = { onOpenDetail(it, "picks") },
                                     onInstall = onInstall,
                                     onCancel = onCancelDownload,
                                 )
@@ -539,7 +595,7 @@ fun HomeScreen(
                                             } else {
                                                 "Check which installed apps have open alternatives"
                                             },
-                                            color = Color.White,
+                                            color = HandsetColors.InkPrimary,
                                             fontSize = 16.sp,
                                             fontWeight = FontWeight.SemiBold,
                                             maxLines = 2,
@@ -561,10 +617,11 @@ fun HomeScreen(
                             item("foss_shelf") {
                                 StoreThreeRowShelfSection(
                                     title = str.openSourceEssentialsTitle,
+                                    origin = "foss",
                                     apps = fossShelfApps,
                                     installedPackages = state.installedPackageNames,
                                     downloadStates = state.downloadStates,
-                                    onOpenDetail = { onOpenDetail(it, "foss_shelf") },
+                                    onOpenDetail = { onOpenDetail(it, "foss") },
                                     onInstall = onInstall,
                                     onCancel = onCancelDownload,
                                 )
@@ -576,10 +633,11 @@ fun HomeScreen(
                             item("morphe_shelf") {
                                 StoreThreeRowShelfSection(
                                     title = str.patchedBuildsTitle,
+                                    origin = "patched",
                                     apps = morpheShelfApps,
                                     installedPackages = state.installedPackageNames,
                                     downloadStates = state.downloadStates,
-                                    onOpenDetail = { onOpenDetail(it, "morphe_shelf") },
+                                    onOpenDetail = { onOpenDetail(it, "patched") },
                                     onInstall = onInstall,
                                     onCancel = onCancelDownload,
                                 )
@@ -591,14 +649,13 @@ fun HomeScreen(
 
                 // 5. Full Catalog Directory
                 item("directory_header") {
-                    Column {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 20.dp, vertical = 6.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = when (activeFilter) {
                                     "FOSS" -> str.openSourceFilter
@@ -609,23 +666,26 @@ fun HomeScreen(
                                 fontSize = 22.sp,
                                 fontWeight = FontWeight.Bold,
                                 letterSpacing = (-0.4).sp,
-                                color = Color.White,
+                                color = HandsetColors.InkPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                             Text(
-                                text = "${filtered.size}",
-                                fontSize = 14.sp,
+                                text = "${filtered.size} ${str.resultsLabel}",
+                                fontSize = 13.sp,
                                 color = HandsetColors.InkSecondary,
                             )
                         }
-                        AppSortChipStrip(
-                            sortMode = sortMode,
-                            onSelectSort = { sortMode = it },
-                        )
+                        // New and A–Z set their own order, so the menu only shows where it applies.
+                        if (homeTab == 1 || searchQuery.isNotBlank()) {
+                            Spacer(Modifier.width(12.dp))
+                            SortMenu(sortMode = sortMode, onSelect = { sortMode = it })
+                        }
                     }
                     Spacer(Modifier.height(4.dp))
                 }
 
-                if (visibleDirectory.isEmpty() && state.allApps.isNotEmpty()) {
+                if (filtered.isEmpty() && state.allApps.isNotEmpty()) {
                     item("empty_search") {
                         IosGroupedCard(modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) {
                             Column(
@@ -634,7 +694,7 @@ fun HomeScreen(
                                     .padding(22.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
                             ) {
-                                Text("No Matching Apps", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                                Text("No Matching Apps", color = HandsetColors.InkPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
                                 Spacer(Modifier.height(4.dp))
                                 Text(
                                     "Try another search query or reset filters.",
@@ -650,39 +710,29 @@ fun HomeScreen(
                                         activeFilterId = null
                                     },
                                 )
+                                Spacer(Modifier.height(8.dp))
+                                IosAppActionPill(
+                                    label = "Submit an app",
+                                    variant = ActionPillVariant.SECONDARY_GRAY,
+                                    onClick = onSubmitApp,
+                                )
                             }
                         }
                     }
                 } else {
-                    itemsIndexed(visibleDirectory, key = { _, it -> "dir:${it.id}" }, contentType = { _, _ -> "dir_row" }) { idx, app ->
+                    itemsIndexed(filtered, key = { _, it -> "dir:${it.id}" }, contentType = { _, _ -> "dir_row" }) { idx, app ->
                         val isInstalled = app.packageName.isNotBlank() && app.packageName in state.installedPackageNames
                         val dl = state.downloadStates[app.id] ?: AppInstallProgress.Idle
                         CleanAppStoreRow(
+                            modifier = Modifier.reveal(idx),
                             app = app,
                             isInstalled = isInstalled,
                             progress = dl,
-                            showDivider = idx < visibleDirectory.lastIndex,
-                            onClick = { onOpenDetail(app, "directory") },
+                            showDivider = idx < filtered.lastIndex,
+                            onClick = { onOpenDetail(app, "dir") },
                             onInstall = { onInstall(app) },
                             onCancel = { onCancelDownload(app.id) },
                         )
-                    }
-
-                    if (filtered.size > pageLimit) {
-                        item("load_more") {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 20.dp, vertical = 16.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                IosAppActionPill(
-                                    label = "Show More (${filtered.size - pageLimit} left)",
-                                    variant = ActionPillVariant.SECONDARY_GRAY,
-                                    onClick = { pageLimit += 60 },
-                                )
-                            }
-                        }
                     }
                 }
             }
@@ -743,7 +793,7 @@ fun HomeScreen(
                     size = 40.dp,
                     contentDescription = "Scroll to top",
                 ) {
-                    Text("↑", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                    Text("↑", color = HandsetColors.InkPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                 }
             }
         }
@@ -759,8 +809,9 @@ private fun StoreSpotlightCarousel(
     onOpenDetail: (HandsetAppItem) -> Unit,
     onInstall: (HandsetAppItem) -> Unit,
     onCancel: (String) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
-    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+    BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
         val pageW = (maxWidth - 40.dp) * 0.92f
         val pagerState = rememberPagerState(pageCount = { apps.size })
         HorizontalPager(
@@ -779,10 +830,18 @@ private fun StoreSpotlightCarousel(
             val bottomTone = remember(cardAccent) { androidx.compose.ui.graphics.lerp(cardAccent, Color(0xFF0A0C12), 0.72f) }
             val shotUrl = app.screenshots.firstOrNull()
 
+            val calm = LocalReducedMotion.current
+            val away = { if (calm) 0f else ((pagerState.currentPage - idx) + pagerState.currentPageOffsetFraction).coerceIn(-1f, 1f) }
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(296.dp)
+                    .graphicsLayer {
+                        val distance = kotlin.math.abs(away())
+                        scaleX = 1f - 0.08f * distance
+                        scaleY = 1f - 0.08f * distance
+                        alpha = 1f - 0.35f * distance
+                    }
                     .clip(RoundedCornerShape(20.dp))
                     .background(bottomTone)
                     .border(0.5.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(20.dp))
@@ -802,7 +861,11 @@ private fun StoreSpotlightCarousel(
                             contentDescription = null,
                             contentScale = ContentScale.Crop,
                             alpha = 0.50f,
-                            modifier = Modifier.fillMaxSize(),
+                            modifier = Modifier.fillMaxSize().graphicsLayer {
+                                scaleX = 1.18f
+                                scaleY = 1.18f
+                                translationX = away() * size.width * 0.08f
+                            },
                         )
                     } else {
                         Box(
@@ -949,7 +1012,7 @@ private fun StoreGroupedSpotlightList(
             Spacer(Modifier.height(3.dp))
             Text(
                 text = title,
-                color = Color.White,
+                color = HandsetColors.InkPrimary,
                 fontSize = 23.sp,
                 fontWeight = FontWeight.Bold,
                 letterSpacing = (-0.4).sp,
@@ -968,7 +1031,7 @@ private fun StoreGroupedSpotlightList(
                             if (idx < apps.lastIndex) {
                                 val startX = 62.dp.toPx()
                                 drawLine(
-                                    color = Color.White.copy(alpha = 0.10f),
+                                    color = HandsetColors.InkPrimary.copy(alpha = 0.10f),
                                     start = Offset(startX, size.height + 8.dp.toPx()),
                                     end = Offset(size.width, size.height + 8.dp.toPx()),
                                     strokeWidth = 0.5.dp.toPx(),
@@ -982,7 +1045,7 @@ private fun StoreGroupedSpotlightList(
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = app.name.removeSuffix("*"),
-                            color = Color.White,
+                            color = HandsetColors.InkPrimary,
                             fontSize = 15.5.sp,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
@@ -1015,6 +1078,7 @@ private fun StoreGroupedSpotlightList(
 @Composable
 private fun StoreThreeRowShelfSection(
     title: String,
+    origin: String,
     apps: List<HandsetAppItem>,
     installedPackages: Set<String>,
     downloadStates: Map<String, AppInstallProgress>,
@@ -1024,17 +1088,10 @@ private fun StoreThreeRowShelfSection(
 ) {
     val columns = remember(apps) { apps.chunked(3) }
     Column(modifier = Modifier.fillMaxWidth()) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp)
-                .height(0.5.dp)
-                .background(Color.White.copy(alpha = 0.10f)),
-        )
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(8.dp))
         Text(
             text = title,
-            color = Color.White,
+            color = HandsetColors.InkPrimary,
             fontSize = 22.sp,
             fontWeight = FontWeight.Bold,
             letterSpacing = (-0.4).sp,
@@ -1062,6 +1119,7 @@ private fun StoreThreeRowShelfSection(
                             app = app,
                             isInstalled = isInstalled,
                             progress = dl,
+                            origin = origin,
                             showDivider = rowIdx < colApps.lastIndex,
                             horizontalPad = 0.dp,
                             onClick = { onOpenDetail(app) },
@@ -1076,21 +1134,26 @@ private fun StoreThreeRowShelfSection(
 }
 
 @Composable
-private fun CleanAppStoreRow(
+internal fun CleanAppStoreRow(
     app: HandsetAppItem,
     isInstalled: Boolean,
     progress: AppInstallProgress,
     showDivider: Boolean,
     horizontalPad: androidx.compose.ui.unit.Dp = 20.dp,
+    /** Must match the origin passed to openDetail, or the icon does not animate across. */
+    origin: String = "dir",
     onClick: () -> Unit,
     onInstall: () -> Unit,
     onCancel: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val sounds = LocalHandsetSounds.current
+    val source = remember { MutableInteractionSource() }
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
-            .clickable {
+            .pressSink(source)
+            .clickable(interactionSource = source, indication = LocalIndication.current) {
                 sounds?.tap()
                 onClick()
             }
@@ -1099,7 +1162,7 @@ private fun CleanAppStoreRow(
                 if (showDivider) {
                     val startX = 72.dp.toPx()
                     drawLine(
-                        color = Color.White.copy(alpha = 0.10f),
+                        color = HandsetColors.InkPrimary.copy(alpha = 0.10f),
                         start = Offset(startX, size.height + 9.dp.toPx()),
                         end = Offset(size.width, size.height + 9.dp.toPx()),
                         strokeWidth = 0.5.dp.toPx(),
@@ -1108,12 +1171,12 @@ private fun CleanAppStoreRow(
             },
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        AppIconWell(app = app, sizeDp = 58, sharedKey = "dir:${app.id}", progress = progress)
+        AppIconWell(app = app, sizeDp = 58, sharedKey = "$origin:${app.id}", progress = progress)
         Spacer(Modifier.width(14.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = app.name.removeSuffix("*"),
-                color = Color.White,
+                color = HandsetColors.InkPrimary,
                 fontSize = 16.sp,
                 lineHeight = 20.sp,
                 fontWeight = FontWeight.Medium,
@@ -1142,21 +1205,21 @@ private fun CleanAppStoreRow(
     }
 }
 
-private fun categoryIconFor(cat: StoreCategory): ImageVector = when (cat) {
-    StoreCategory.UTILITY -> Icons.Rounded.Build
-    StoreCategory.MEDIA -> Icons.Rounded.PlayCircleOutline
-    StoreCategory.PRODUCTIVITY -> Icons.Rounded.TaskAlt
+internal fun categoryIconFor(cat: StoreCategory): ImageVector = when (cat) {
+    StoreCategory.UTILITY -> Icons.Rounded.Handyman
+    StoreCategory.MEDIA -> Icons.Rounded.PlayCircle
+    StoreCategory.PRODUCTIVITY -> Icons.Rounded.WorkOutline
     StoreCategory.MUSIC -> Icons.Rounded.MusicNote
     StoreCategory.PRIVACY -> Icons.Rounded.Lock
-    StoreCategory.SOCIAL -> Icons.Rounded.AutoAwesome
+    StoreCategory.SOCIAL -> Icons.Rounded.Groups
     StoreCategory.BROWSERS -> Icons.Rounded.Language
     StoreCategory.CUSTOMIZATION -> Icons.Rounded.Palette
     StoreCategory.DEVELOPMENT -> Icons.Rounded.Code
-    StoreCategory.EDUCATION -> Icons.Rounded.MenuBook
+    StoreCategory.EDUCATION -> Icons.Rounded.School
     StoreCategory.HEALTH -> Icons.Rounded.FavoriteBorder
-    StoreCategory.READING -> Icons.Rounded.MenuBook
-    StoreCategory.ANIME -> Icons.Rounded.PlayCircleOutline
-    StoreCategory.MANGA -> Icons.Rounded.MenuBook
+    StoreCategory.READING -> Icons.Rounded.ImportContacts
+    StoreCategory.ANIME -> Icons.Rounded.LiveTv
+    StoreCategory.MANGA -> Icons.Rounded.AutoStories
 }
 
 private fun categoryWashColor(app: HandsetAppItem): Color = when {
@@ -1255,60 +1318,4 @@ fun StoreActionPill(
         },
         onCancel = onCancel,
     )
-}
-
-@Composable
-fun AppSortChipStrip(
-    sortMode: Int,
-    onSelectSort: (Int) -> Unit,
-    extraTrailingChips: (@Composable () -> Unit)? = null,
-) {
-    val str = LocalStrings.current
-    val sounds = LocalHandsetSounds.current
-    val sortOptions = remember(str) {
-        listOf(
-            0 to str.sortRecommended,
-            1 to str.sortAZ,
-            2 to str.sortZA,
-            3 to str.sortVerifiedFirst,
-            4 to str.sortInstalledFirst,
-        )
-    }
-    LazyRow(
-        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        items(sortOptions, key = { it.first }) { (modeId, label) ->
-            val selected = sortMode == modeId
-            Box(
-                modifier = Modifier
-                    .height(32.dp)
-                    .clip(CircleShape)
-                    .background(if (selected) HandsetColors.AccentBlue else Color.White.copy(alpha = 0.08f))
-                    .border(
-                        0.5.dp,
-                        if (selected) Color.White.copy(alpha = 0.25f) else Color.White.copy(alpha = 0.12f),
-                        CircleShape,
-                    )
-                    .clickable {
-                        sounds?.tap()
-                        onSelectSort(modeId)
-                    }
-                    .padding(horizontal = 13.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = label,
-                    fontSize = 12.5.sp,
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                    color = if (selected) Color.White else HandsetColors.InkSecondary,
-                )
-            }
-        }
-        if (extraTrailingChips != null) {
-            item("extra_sort_chip") {
-                extraTrailingChips()
-            }
-        }
-    }
 }

@@ -1,5 +1,30 @@
 package app.handset.store.ui.screens
 
+import app.handset.store.ui.components.ThemePreview
+import app.handset.store.ui.components.themeChoices
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.material.icons.rounded.BrightnessAuto
+import androidx.compose.material.icons.rounded.LightMode
+import androidx.compose.material.icons.rounded.DarkMode
+import app.handset.store.data.model.AppAppearance
+import app.handset.store.ui.components.IosSegmentedControl
+import app.handset.store.ui.theme.SoundStyle
+import app.handset.store.ui.components.HandsetAlertDialog
+import app.handset.store.ui.components.glass.LiquidSlider
+import android.content.Intent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.material3.Slider
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.material.icons.rounded.UploadFile
+import androidx.compose.material.icons.rounded.SettingsBackupRestore
+import androidx.compose.material.icons.rounded.CloudDownload
+import androidx.compose.material.icons.rounded.Extension
+import androidx.compose.material.icons.rounded.PhoneAndroid
+import app.handset.store.data.local.CartridgeEntity
+import app.handset.store.ui.components.IosAppActionPill
+import app.handset.store.ui.components.ActionPillVariant
+import app.handset.store.ui.theme.HandsetDimens
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
@@ -28,6 +53,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Campaign
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
@@ -41,7 +67,6 @@ import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Speed
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -78,16 +103,32 @@ import app.handset.store.ui.theme.LocalStrings
 
 private enum class SettingsSubRoute {
     MAIN,
+    APPEARANCE,
+    SOUND,
+    INSTALL,
+    DATA,
+    ABOUT,
     LANGUAGE,
     CURRENCY,
     THEME,
     ABI,
+    FEEDS,
+    ;
+
+    /** Where Back goes. */
+    val parent: SettingsSubRoute
+        get() = when (this) {
+            LANGUAGE, CURRENCY, THEME -> APPEARANCE
+            ABI -> INSTALL
+            FEEDS -> DATA
+            else -> MAIN
+        }
+
+    val depth: Int get() = if (this == MAIN) 0 else 1 + parent.depth
 }
 
 private fun themeLabelFor(style: AppThemeStyle, str: HandsetStrings): String = when (style) {
-    AppThemeStyle.LIQUID_GLASS -> str.themeLiquidGlass
-    AppThemeStyle.NORMAL -> str.themeNormal
-    AppThemeStyle.MATERIAL -> str.themeMaterial
+    else -> themeChoices(str).first { it.first == style }.second
 }
 
 @Composable
@@ -106,22 +147,53 @@ fun SettingsModalSheet(
     onCleanApks: () -> Unit,
     onSetVtKey: (String) -> Unit,
     onOpenFeedback: (() -> Unit)? = null,
+    onOpenAnnouncements: (() -> Unit)? = null,
     onOpenGuide: (() -> Unit)? = null,
+    onSetSoundVolume: (Float) -> Unit = {},
+    onToggleSoundRespectSilent: () -> Unit = {},
+    onToggleSoundScrollTicks: () -> Unit = {},
+    onSelectSoundStyle: (SoundStyle) -> Unit = {},
+    onSelectAppearance: (AppAppearance) -> Unit = {},
+    onRefreshCatalog: () -> Unit = {},
+    onOpenQuiz: () -> Unit = {},
+    onExportBackupJson: () -> String = { "" },
+    onImportBackupJson: (String) -> Unit = {},
+    onAddCartridge: (String) -> Unit = {},
+    onToggleCartridge: (CartridgeEntity) -> Unit = {},
+    onRemoveCartridge: (CartridgeEntity) -> Unit = {},
 ) {
+    val context = LocalContext.current
+    val pickBackup = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        val text = runCatching {
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                // A backup is a few kilobytes. Stop before a wrong file fills memory.
+                input.bufferedReader().readTextUpTo(1_000_000)
+            }
+        }.getOrNull()
+        onImportBackupJson(text.orEmpty())
+    }
+    var cartridgeUrl by remember { mutableStateOf("") }
     val str = LocalStrings.current
-    var subRoute by remember(visible) { mutableStateOf(SettingsSubRoute.MAIN) }
+    var subRoute by rememberSaveable(visible) { mutableStateOf(SettingsSubRoute.MAIN) }
     var showVtDialog by remember { mutableStateOf(false) }
 
     BackHandler(enabled = visible && subRoute != SettingsSubRoute.MAIN) {
-        subRoute = SettingsSubRoute.MAIN
+        subRoute = subRoute.parent
     }
 
     val title = when (subRoute) {
         SettingsSubRoute.MAIN -> str.settingsTitle
+        SettingsSubRoute.APPEARANCE -> str.appearanceLocaleSection
+        SettingsSubRoute.SOUND -> "Sound and motion"
+        SettingsSubRoute.INSTALL -> str.installerSafetySection
+        SettingsSubRoute.DATA -> "Backup and catalog"
+        SettingsSubRoute.ABOUT -> "Help and about"
         SettingsSubRoute.LANGUAGE -> str.languageLabel
         SettingsSubRoute.CURRENCY -> str.currencyLabel
         SettingsSubRoute.THEME -> str.themeLabel
         SettingsSubRoute.ABI -> str.abiPreferenceLabel
+        SettingsSubRoute.FEEDS -> str.mountJsonFeed
     }
 
     IosExpandableSheetOverlay(
@@ -134,7 +206,7 @@ fun SettingsModalSheet(
         leadingAction = if (subRoute != SettingsSubRoute.MAIN) {
             { backdrop ->
                 IosLiquidGlassCircleButton(
-                    onClick = { subRoute = SettingsSubRoute.MAIN },
+                    onClick = { subRoute = subRoute.parent },
                     backdrop = backdrop,
                     size = 38.dp,
                     contentDescription = str.backLabel,
@@ -142,7 +214,7 @@ fun SettingsModalSheet(
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                         contentDescription = null,
-                        tint = Color.White,
+                        tint = HandsetColors.InkPrimary,
                         modifier = Modifier.size(19.dp),
                     )
                 }
@@ -152,7 +224,7 @@ fun SettingsModalSheet(
         AnimatedContent(
             targetState = subRoute,
             transitionSpec = {
-                val forward = targetState != SettingsSubRoute.MAIN
+                val forward = targetState.depth > initialState.depth
                 if (forward) {
                     (slideInHorizontally { it / 3 } + fadeIn()) togetherWith (slideOutHorizontally { -it / 4 } + fadeOut())
                 } else {
@@ -163,13 +235,59 @@ fun SettingsModalSheet(
         ) { route ->
             when (route) {
                 SettingsSubRoute.MAIN -> {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(top = topPad, bottom = bottomPad, start = 16.dp, end = 16.dp),
+                    ) {
+                        item("page") {
+                            IosGroupedCard {
+                                IosGroupedNavigationRow(
+                                    title = str.appearanceLocaleSection,
+                                    icon = Icons.Rounded.Palette,
+                                    iconBg = Color(0xFFBF5AF2),
+                                    onClick = { subRoute = SettingsSubRoute.APPEARANCE },
+                                )
+                                IosGroupedNavigationRow(
+                                    title = "Sound and motion",
+                                    valueText = if (state.soundEffects) "On" else "Off",
+                                    icon = Icons.Rounded.GraphicEq,
+                                    iconBg = Color(0xFFFF375F),
+                                    onClick = { subRoute = SettingsSubRoute.SOUND },
+                                )
+                                IosGroupedNavigationRow(
+                                    title = str.installerSafetySection,
+                                    valueText = null,
+                                    icon = Icons.Rounded.Memory,
+                                    iconBg = Color(0xFF30D158),
+                                    onClick = { subRoute = SettingsSubRoute.INSTALL },
+                                )
+                                IosGroupedNavigationRow(
+                                    title = "Backup and catalog",
+                                    valueText = null,
+                                    icon = Icons.Rounded.CloudDownload,
+                                    iconBg = HandsetColors.AccentBlue,
+                                    onClick = { subRoute = SettingsSubRoute.DATA },
+                                )
+                                IosGroupedNavigationRow(
+                                    title = "Help and about",
+                                    valueText = BuildConfig.VERSION_NAME,
+                                    icon = Icons.Rounded.ChatBubbleOutline,
+                                    iconBg = Color(0xFF8E8E93),
+                                    showDivider = false,
+                                    onClick = { subRoute = SettingsSubRoute.ABOUT },
+                                )
+                            }
+                        }
+                    }
+                }
+
+                SettingsSubRoute.APPEARANCE -> {
                     val currencyObj = remember(state.currency) { CurrencyCatalog.find(state.currency) }
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(top = topPad, bottom = bottomPad, start = 16.dp, end = 16.dp),
                     ) {
-                        item("sec_locale") {
-                            IosSectionTitle(str.appearanceLocaleSection)
+                        item("page") {
                             IosGroupedCard {
                                 IosGroupedNavigationRow(
                                     title = str.themeLabel,
@@ -190,8 +308,46 @@ fun SettingsModalSheet(
                                     valueText = "${currencyObj.code} (${currencyObj.symbol})",
                                     icon = Icons.Rounded.CurrencyExchange,
                                     iconBg = Color(0xFF30D158),
+                                    showDivider = false,
                                     onClick = { subRoute = SettingsSubRoute.CURRENCY },
                                 )
+                            }
+                        }
+                    }
+                }
+
+                SettingsSubRoute.SOUND -> {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(top = topPad, bottom = bottomPad, start = 16.dp, end = 16.dp),
+                    ) {
+                        item("styles") {
+                            IosGroupedCard {
+                                SoundStyle.entries.forEach { style ->
+                                    IosGroupedNavigationRow(
+                                        title = style.label,
+                                        showChevron = false,
+                                        showDivider = style != SoundStyle.entries.last(),
+                                        // The row shows either a value or a trailing view, so the hint sits beside the tick.
+                                        trailing = {
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                Text(style.detail, style = HandsetType.BodySmall, color = HandsetColors.InkSecondary, maxLines = 1)
+                                                Spacer(Modifier.width(8.dp))
+                                                if (state.soundStyle == style) {
+                                                    Icon(Icons.Rounded.Check, contentDescription = "Selected", tint = HandsetColors.AccentBlue)
+                                                } else {
+                                                    Spacer(Modifier.width(24.dp))
+                                                }
+                                            }
+                                        },
+                                        onClick = { onSelectSoundStyle(style) },
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(16.dp))
+                        }
+                        item("page") {
+                            IosGroupedCard {
                                 IosGroupedNavigationRow(
                                     title = str.uiSounds,
                                     icon = Icons.Rounded.GraphicEq,
@@ -204,6 +360,45 @@ fun SettingsModalSheet(
                                         )
                                     },
                                 )
+                                if (state.soundEffects) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 16.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(str.volumeLabel, style = HandsetType.BodySmall, color = HandsetColors.InkSecondary, modifier = Modifier.width(64.dp))
+                                        if (state.themeStyle == AppThemeStyle.MATERIAL) {
+                                            Slider(
+                                                value = state.soundVolume,
+                                                onValueChange = onSetSoundVolume,
+                                                valueRange = 0f..1f,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                        } else {
+                                            LiquidSlider(
+                                                value = state.soundVolume,
+                                                onValueChange = onSetSoundVolume,
+                                                valueRange = 0f..1f,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                        }
+                                    }
+                                    IosGroupedNavigationRow(
+                                        title = str.listScrollTicks,
+                                        showChevron = false,
+                                        trailing = {
+                                            IosLiquidSwitch(checked = state.soundScrollTicks, onCheckedChange = { onToggleSoundScrollTicks() })
+                                        },
+                                    )
+                                    IosGroupedNavigationRow(
+                                        title = str.respectSilentDnd,
+                                        showChevron = false,
+                                        trailing = {
+                                            IosLiquidSwitch(checked = state.soundRespectSilent, onCheckedChange = { onToggleSoundRespectSilent() })
+                                        },
+                                    )
+                                }
                                 IosGroupedNavigationRow(
                                     title = str.reduceMotion,
                                     icon = Icons.Rounded.Speed,
@@ -218,12 +413,17 @@ fun SettingsModalSheet(
                                     },
                                 )
                             }
-                            Spacer(Modifier.height(22.dp))
                         }
+                    }
+                }
 
-                        item("sec_installer") {
-                            val recommendedAbi = remember { AbiChoice.recommendedForDevice() }
-                            IosSectionTitle(str.installerSafetySection)
+                SettingsSubRoute.INSTALL -> {
+                    val recommendedAbi = remember { AbiChoice.recommendedForDevice() }
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(top = topPad, bottom = bottomPad, start = 16.dp, end = 16.dp),
+                    ) {
+                        item("page") {
                             IosGroupedCard {
                                 IosGroupedNavigationRow(
                                     title = str.abiPreferenceLabel,
@@ -277,11 +477,67 @@ fun SettingsModalSheet(
                                     onClick = onCleanApks,
                                 )
                             }
-                            Spacer(Modifier.height(22.dp))
                         }
+                    }
+                }
 
-                        item("sec_about") {
-                            IosSectionTitle(str.storeSection)
+                SettingsSubRoute.DATA -> {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(top = topPad, bottom = bottomPad, start = 16.dp, end = 16.dp),
+                    ) {
+                        item("page") {
+                            IosGroupedCard {
+                                IosGroupedNavigationRow(
+                                    title = str.exportBackupJson,
+                                    icon = Icons.Rounded.UploadFile,
+                                    onClick = {
+                                        val send = Intent(Intent.ACTION_SEND).apply {
+                                            type = "application/json"
+                                            putExtra(Intent.EXTRA_TEXT, onExportBackupJson())
+                                        }
+                                        context.startActivity(Intent.createChooser(send, str.exportBackupJson))
+                                    },
+                                )
+                                IosGroupedNavigationRow(
+                                    title = "Restore backup",
+                                    icon = Icons.Rounded.SettingsBackupRestore,
+                                    onClick = { pickBackup.launch(arrayOf("application/json", "text/*")) },
+                                )
+                                IosGroupedNavigationRow(
+                                    title = str.refreshCatalogIndex,
+                                    valueText = if (state.isSyncing) str.syncingLabel else null,
+                                    icon = Icons.Rounded.CloudDownload,
+                                    iconBg = HandsetColors.TrustVerified,
+                                    onClick = onRefreshCatalog,
+                                )
+                                IosGroupedNavigationRow(
+                                    title = str.mountJsonFeed,
+                                    valueText = if (state.cartridges.isNotEmpty()) "${state.cartridges.size}" else null,
+                                    icon = Icons.Rounded.Extension,
+                                    iconBg = HandsetColors.CatCustom,
+                                    onClick = { subRoute = SettingsSubRoute.FEEDS },
+                                )
+                                IosGroupedNavigationRow(
+                                    title = str.simulatePhoneAudit,
+                                    icon = Icons.Rounded.PhoneAndroid,
+                                    showDivider = false,
+                                    onClick = {
+                                        onDismiss()
+                                        onOpenQuiz()
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+
+                SettingsSubRoute.ABOUT -> {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(top = topPad, bottom = bottomPad, start = 16.dp, end = 16.dp),
+                    ) {
+                        item("page") {
                             IosGroupedCard {
                                 if (onOpenGuide != null) {
                                     IosGroupedNavigationRow(
@@ -302,6 +558,17 @@ fun SettingsModalSheet(
                                         onClick = {
                                             onDismiss()
                                             onOpenFeedback()
+                                        },
+                                    )
+                                }
+                                if (onOpenAnnouncements != null) {
+                                    IosGroupedNavigationRow(
+                                        title = "Announcements",
+                                        icon = Icons.Rounded.Campaign,
+                                        iconBg = HandsetColors.AccentBlue,
+                                        onClick = {
+                                            onDismiss()
+                                            onOpenAnnouncements()
                                         },
                                     )
                                 }
@@ -331,7 +598,7 @@ fun SettingsModalSheet(
                                         showDivider = idx < LanguageCatalog.SUPPORTED.lastIndex,
                                         onClick = {
                                             onSelectLanguage(opt.tag)
-                                            subRoute = SettingsSubRoute.MAIN
+                                            subRoute = SettingsSubRoute.APPEARANCE
                                         },
                                         trailing = {
                                             if (selected) {
@@ -373,8 +640,8 @@ fun SettingsModalSheet(
                                     .padding(bottom = 12.dp)
                                     .height(40.dp)
                                     .clip(CircleShape)
-                                    .background(Color(0xFF1C1C1E))
-                                    .border(0.5.dp, Color.White.copy(alpha = 0.12f), CircleShape)
+                                    .background(HandsetColors.BgSurface)
+                                    .border(0.5.dp, HandsetColors.InkPrimary.copy(alpha = 0.12f), CircleShape)
                                     .padding(horizontal = 14.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
@@ -384,7 +651,7 @@ fun SettingsModalSheet(
                                     value = currencyFilter,
                                     onValueChange = { currencyFilter = it },
                                     singleLine = true,
-                                    textStyle = HandsetType.BodySmall.copy(fontSize = 15.sp, color = Color.White),
+                                    textStyle = HandsetType.BodySmall.copy(fontSize = 15.sp, color = HandsetColors.InkPrimary),
                                     cursorBrush = SolidColor(HandsetColors.AccentBlue),
                                     modifier = Modifier.weight(1f),
                                     decorationBox = { inner ->
@@ -403,12 +670,12 @@ fun SettingsModalSheet(
                                 filtered.forEachIndexed { idx, opt ->
                                     val selected = opt.code.equals(state.currency, ignoreCase = true)
                                     IosGroupedNavigationRow(
-                                        title = "${opt.code} · ${opt.symbol} — ${opt.name}",
+                                        title = "${opt.code} · ${opt.symbol} · ${opt.name}",
                                         showChevron = false,
                                         showDivider = idx < filtered.lastIndex,
                                         onClick = {
                                             onSelectCurrency(opt.code)
-                                            subRoute = SettingsSubRoute.MAIN
+                                            subRoute = SettingsSubRoute.APPEARANCE
                                         },
                                         trailing = {
                                             if (selected) {
@@ -428,30 +695,39 @@ fun SettingsModalSheet(
                 }
 
                 SettingsSubRoute.THEME -> {
-                    val themeOptions = remember(str) {
-                        listOf(
-                            Triple(AppThemeStyle.LIQUID_GLASS, str.themeLiquidGlass, str.themeLiquidGlassDesc),
-                            Triple(AppThemeStyle.NORMAL, str.themeNormal, str.themeNormalDesc),
-                            Triple(AppThemeStyle.MATERIAL, str.themeMaterial, str.themeMaterialDesc),
-                        )
-                    }
+                    val themeOptions = remember(str) { themeChoices(str) }
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(top = topPad, bottom = bottomPad, start = 16.dp, end = 16.dp),
                     ) {
+                        item("appearance") {
+                            IosSegmentedControl(
+                                options = AppAppearance.entries.map { it.label },
+                                selectedIndex = state.appearance.ordinal,
+                                onSelect = { onSelectAppearance(AppAppearance.entries[it]) },
+                                icons = listOf(Icons.Rounded.BrightnessAuto, Icons.Rounded.LightMode, Icons.Rounded.DarkMode),
+                            )
+                            Spacer(Modifier.height(16.dp))
+                        }
+                        item("preview") {
+                            ThemePreview(state.themeStyle)
+                            Text(
+                                themeOptions.first { it.first == state.themeStyle }.third,
+                                style = HandsetType.BodySmall,
+                                color = HandsetColors.InkSecondary,
+                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
+                            )
+                        }
                         item("theme_card") {
                             IosGroupedCard {
                                 themeOptions.forEachIndexed { idx, (style, name, desc) ->
                                     val selected = state.themeStyle == style
                                     IosGroupedNavigationRow(
                                         title = name,
-                                        valueText = desc,
                                         showChevron = false,
                                         showDivider = idx < themeOptions.lastIndex,
-                                        onClick = {
-                                            onSelectThemeStyle(style)
-                                            subRoute = SettingsSubRoute.MAIN
-                                        },
+                                        // Stays on this page, so the preview shows the choice.
+                                        onClick = { onSelectThemeStyle(style) },
                                         trailing = {
                                             if (selected) {
                                                 Icon(
@@ -463,6 +739,74 @@ fun SettingsModalSheet(
                                             }
                                         },
                                     )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                SettingsSubRoute.FEEDS -> {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(top = topPad, bottom = bottomPad, start = 16.dp, end = 16.dp),
+                    ) {
+                        item("feed_add") {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(44.dp)
+                                        .clip(RoundedCornerShape(HandsetDimens.BadgeRadius))
+                                        .background(HandsetColors.BgSurface)
+                                        .padding(horizontal = 12.dp),
+                                    contentAlignment = Alignment.CenterStart,
+                                ) {
+                                    if (cartridgeUrl.isEmpty()) {
+                                        Text("https://example.org/apps.json", style = HandsetType.BodySmall, color = HandsetColors.InkTelemetry)
+                                    }
+                                    BasicTextField(
+                                        value = cartridgeUrl,
+                                        onValueChange = { cartridgeUrl = it },
+                                        singleLine = true,
+                                        textStyle = HandsetType.MonoData.copy(color = HandsetColors.InkPrimary),
+                                        cursorBrush = SolidColor(HandsetColors.AccentBlue),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                }
+                                IosAppActionPill(
+                                    label = str.addLabel,
+                                    variant = ActionPillVariant.PRIMARY_BLUE,
+                                    enabled = cartridgeUrl.startsWith("https://"),
+                                    onClick = {
+                                        if (cartridgeUrl.startsWith("https://")) {
+                                            onAddCartridge(cartridgeUrl)
+                                            cartridgeUrl = ""
+                                        }
+                                    },
+                                )
+                            }
+                            Spacer(Modifier.height(16.dp))
+                        }
+                        if (state.cartridges.isNotEmpty()) {
+                            item("feed_list") {
+                                IosGroupedCard {
+                                    state.cartridges.forEachIndexed { index, feed ->
+                                        IosGroupedNavigationRow(
+                                            title = "${feed.title} (${feed.appCount})",
+                                            showChevron = false,
+                                            showDivider = index < state.cartridges.lastIndex,
+                                            trailing = {
+                                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                                    IosLiquidSwitch(checked = feed.enabled, onCheckedChange = { onToggleCartridge(feed) })
+                                                    IosAppActionPill(label = "✕", variant = ActionPillVariant.MUTED, onClick = { onRemoveCartridge(feed) })
+                                                }
+                                            },
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -498,7 +842,7 @@ fun SettingsModalSheet(
                                         showDivider = idx < AbiChoice.entries.lastIndex,
                                         onClick = {
                                             onSelectAbiPreference(abi)
-                                            subRoute = SettingsSubRoute.MAIN
+                                            subRoute = SettingsSubRoute.INSTALL
                                         },
                                         trailing = {
                                             if (selected) {
@@ -522,11 +866,11 @@ fun SettingsModalSheet(
 
     if (showVtDialog) {
         var keyDraft by remember(showVtDialog) { mutableStateOf(state.virusTotalApiKey) }
-        AlertDialog(
+        HandsetAlertDialog(
             onDismissRequest = { showVtDialog = false },
-            containerColor = Color(0xFF1C1C1E),
+            containerColor = HandsetColors.BgSurface,
             shape = RoundedCornerShape(22.dp),
-            title = { Text(str.virusTotalApiKey, color = Color.White, fontWeight = FontWeight.Bold) },
+            title = { Text(str.virusTotalApiKey, color = HandsetColors.InkPrimary, fontWeight = FontWeight.Bold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
@@ -539,7 +883,7 @@ fun SettingsModalSheet(
                             .fillMaxWidth()
                             .height(42.dp)
                             .clip(RoundedCornerShape(12.dp))
-                            .background(Color(0xFF2C2C2E))
+                            .background(HandsetColors.BgElevated)
                             .padding(horizontal = 12.dp),
                         contentAlignment = Alignment.CenterStart,
                     ) {
@@ -550,7 +894,7 @@ fun SettingsModalSheet(
                             value = keyDraft,
                             onValueChange = { keyDraft = it },
                             singleLine = true,
-                            textStyle = HandsetType.MonoData.copy(color = Color.White),
+                            textStyle = HandsetType.MonoData.copy(color = HandsetColors.InkPrimary),
                             cursorBrush = SolidColor(HandsetColors.AccentBlue),
                             modifier = Modifier.fillMaxWidth(),
                         )
@@ -572,4 +916,15 @@ fun SettingsModalSheet(
             },
         )
     }
+}
+
+private fun java.io.Reader.readTextUpTo(limit: Int): String {
+    val buffer = CharArray(8 * 1024)
+    val text = StringBuilder()
+    while (text.length <= limit) {
+        val read = read(buffer)
+        if (read < 0) return text.toString()
+        text.appendRange(buffer, 0, read)
+    }
+    error("File is too large")
 }

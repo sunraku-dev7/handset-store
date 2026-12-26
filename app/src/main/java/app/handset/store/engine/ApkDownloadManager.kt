@@ -1,6 +1,9 @@
 package app.handset.store.engine
 
 import android.content.Context
+import app.handset.store.data.radar.ApkMirror
+import android.net.Uri
+import android.content.Intent
 import app.handset.store.data.model.AbiChoice
 import app.handset.store.data.model.HandsetAppItem
 import app.handset.store.data.model.ResolvedReleaseAsset
@@ -10,6 +13,7 @@ import app.handset.store.data.network.HttpClientProvider
 import app.handset.store.data.repo.CatalogRepository
 import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -19,6 +23,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -77,6 +82,8 @@ class ApkDownloadManager(
     private var lastForegroundPushMs: Long = 0L
 
     init {
+        // Left behind when the app was closed in the middle of a parallel download.
+        apksDir().listFiles()?.filter { it.name.endsWith(".seg") }?.forEach { it.delete() }
         refreshLeftoverApkCount()
         scope.launch {
             DownloadServiceControlBus.stopAll.collect {
@@ -217,6 +224,29 @@ class ApkDownloadManager(
         }
     }
 
+    /** Confirms finished installs after the user comes back from another screen. */
+    fun checkPendingInstalls(userReturned: Boolean) {
+        scope.launch {
+            // The installer can still be writing the package when our activity resumes.
+            if (userReturned) delay(1500)
+            val unfinished = InstallWatcher.check(context)
+            if (!userReturned) return@launch
+            unfinished.forEach { item ->
+                if (_states.value[item.appId] != AppInstallProgress.Installing) return@forEach
+                installWatchdogs.remove(item.appId)?.cancel()
+                val cached = findCachedApk(item.appId)
+                setState(
+                    item.appId,
+                    if (cached != null) {
+                        AppInstallProgress.ReadyToInstall(versionTag = "", filePath = cached.absolutePath)
+                    } else {
+                        AppInstallProgress.Idle
+                    },
+                )
+            }
+        }
+    }
+
     fun cancelDownload(appId: String) {
         installWatchdogs.remove(appId)?.cancel()
         activeJobs.remove(appId)?.cancel()
@@ -288,7 +318,7 @@ class ApkDownloadManager(
             expectedVersion = expectedVersion.ifBlank { app.version },
             expectedAbi = repo.abiPreference.id,
         ) ?: findCachedApk(app.id) ?: return false
-        return AppInstallManager.installWithSystemInstaller(context, file)
+        return AppInstallManager.installWithSystemInstaller(context, file, app.id)
     }
 
     fun startDownloadAndInstall(
@@ -299,7 +329,18 @@ class ApkDownloadManager(
         preferSystemUi: Boolean = false,
         preResolved: ResolvedReleaseAsset? = null,
     ) {
-        activeJobs.remove(app.id)?.cancel()
+        // A second tap while the first is still working would write the same file twice.
+        if (activeJobs[app.id]?.isActive == true) return
+        // APKMirror blocks direct downloads, so the person picks the file on its page.
+        if (ApkMirror.isApkMirror(app.downloadUrl)) {
+            val page = Intent(Intent.ACTION_VIEW, Uri.parse(app.downloadUrl)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            val opened = runCatching { context.startActivity(page) }.isSuccess
+            setState(
+                app.id,
+                if (opened) AppInstallProgress.Idle else AppInstallProgress.Failed("No browser to open APKMirror"),
+            )
+            return
+        }
         if (app.packageName.isNotBlank()) {
             pkgToAppId[app.packageName] = app.id
         }
@@ -308,7 +349,7 @@ class ApkDownloadManager(
         val targetVer = expectedVersion.ifBlank { preResolved?.versionTag.orEmpty() }.ifBlank { app.version }
         setState(app.id, AppInstallProgress.Resolving)
 
-        val job = scope.launch {
+        val job = scope.launch(start = CoroutineStart.LAZY) {
             var partFile: File? = null
             try {
                 val cachedFile = if (!forceRedownload && preResolved == null) {
@@ -380,7 +421,8 @@ class ApkDownloadManager(
 
                         if (!triedFallback) {
                             // Self-heal stale 404/403 URLs (common when Tier 3 or catalog.json tag was rotated upstream)
-                            val canHeal = preResolved != null || !preferFreshRelease || primaryErr is HttpDownloadStatusException
+                            val canHeal = !resolved.older &&
+                                (preResolved != null || !preferFreshRelease || primaryErr is HttpDownloadStatusException)
                             if (!canHeal) throw primaryErr
 
                             setState(app.id, AppInstallProgress.Resolving)
@@ -421,11 +463,10 @@ class ApkDownloadManager(
                     coroutineContext.ensureActive()
                     setState(app.id, AppInstallProgress.VerifyingSignature)
                     syncForegroundNotification(force = true)
-                    if (app.trustTier == TrustTier.VERIFIED_SOURCE && app.signingFingerprint.isNotBlank()) {
-                        val sig = SignatureVerifier.verify(context, completedPart, app.signingFingerprint)
-                        if (sig.actualSha256 == "UNREADABLE") {
-                            error("APK signature could not be read; aborted for safety.")
-                        }
+                    if (app.signingFingerprint.isNotBlank() &&
+                        !SignatureVerifier.verify(context, completedPart, app.signingFingerprint).matchesExpected
+                    ) {
+                        error("This file is not signed by the developer of $cleanName, so it was not installed.")
                     }
 
                     // Remove older cached APK versions for this appId once the new file is complete & verified.
@@ -485,21 +526,26 @@ class ApkDownloadManager(
                 ).getOrThrow()
                 armInstallWatchdog(app.id)
             } catch (ce: CancellationException) {
-                partFile?.delete()
-                setState(app.id, AppInstallProgress.Idle)
+                // After Cancel the files and state are already reset, and may belong to a newer download.
+                if (activeJobs[app.id] === coroutineContext.job) {
+                    partFile?.delete()
+                    setState(app.id, AppInstallProgress.Idle)
+                }
                 throw ce
             } catch (t: Throwable) {
                 partFile?.delete()
                 setState(app.id, AppInstallProgress.Failed(t.message ?: "Download failed"))
             } finally {
-                activeJobs.remove(app.id)
-                activeFiles.remove(app.id)
-                activeAppNames.remove(app.id)
+                if (activeJobs.remove(app.id, coroutineContext.job)) {
+                    activeFiles.remove(app.id)
+                    activeAppNames.remove(app.id)
+                }
                 syncForegroundNotification(force = true)
                 refreshLeftoverApkCount()
             }
         }
         activeJobs[app.id] = job
+        job.start()
     }
 
     private class HttpDownloadStatusException(val statusCode: Int, message: String) : IllegalStateException(message)
@@ -619,9 +665,26 @@ class ApkDownloadManager(
         totalLength: Long,
         segments: Int,
         onProgress: (Long, Long) -> Unit,
-    ) = coroutineScope {
+    ) {
         dest.parentFile?.mkdirs()
-        if (dest.exists()) dest.delete()
+        // Written aside: a .part must only hold bytes received in order, or a resume would take
+        // the holes of an interrupted parallel download for a finished file.
+        val work = File("${dest.path}.seg")
+        try {
+            downloadSegments(url, work, totalLength, segments, onProgress)
+            check(work.renameTo(dest)) { "Could not save the download" }
+        } finally {
+            work.delete()
+        }
+    }
+
+    private suspend fun downloadSegments(
+        url: String,
+        dest: File,
+        totalLength: Long,
+        segments: Int,
+        onProgress: (Long, Long) -> Unit,
+    ) = coroutineScope {
         RandomAccessFile(dest, "rw").use { it.setLength(totalLength) }
 
         val chunkSize = totalLength / segments

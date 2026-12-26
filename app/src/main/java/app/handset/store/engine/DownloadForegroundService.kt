@@ -76,6 +76,12 @@ class DownloadForegroundService : Service() {
             startForeground(NOTIFY_ID_PROGRESS, notification)
         }
         isServiceForeground = true
+        starting = false
+        if (stopWhenStarted) {
+            stopWhenStarted = false
+            stopForegroundCompat()
+            stopSelf()
+        }
         return START_NOT_STICKY
     }
 
@@ -102,6 +108,8 @@ class DownloadForegroundService : Service() {
         const val EXTRA_TITLE = "extra_title"
         const val EXTRA_SUBTITLE = "extra_subtitle"
         const val EXTRA_PROGRESS_PCT = "extra_progress_pct"
+        /** The manifest alias of MainActivity that only this app can open. */
+        const val INSTALL_ENTRY = "app.handset.store.InstallEntry"
         const val EXTRA_INSTALL_APP_ID = "handset_install_app_id"
         const val EXTRA_INSTALL_APK_PATH = "handset_install_apk_path"
 
@@ -111,6 +119,14 @@ class DownloadForegroundService : Service() {
 
         @Volatile
         private var isServiceForeground: Boolean = false
+
+        // Android crashes the app if the service is stopped between startForegroundService and
+        // startForeground, which a download that fails at once would do.
+        @Volatile
+        private var starting = false
+
+        @Volatile
+        private var stopWhenStarted = false
 
         fun ensureChannels(context: Context) {
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
@@ -177,15 +193,21 @@ class DownloadForegroundService : Service() {
                 putExtra(EXTRA_SUBTITLE, subtitle)
                 putExtra(EXTRA_PROGRESS_PCT, pct)
             }
+            stopWhenStarted = false
+            starting = true
             runCatching {
                 ContextCompat.startForegroundService(context, intent)
-            }
+            }.onFailure { starting = false }
         }
 
         fun stop(context: Context) {
             isServiceForeground = false
-            runCatching {
-                context.stopService(Intent(context, DownloadForegroundService::class.java))
+            if (starting) {
+                stopWhenStarted = true
+            } else {
+                runCatching {
+                    context.stopService(Intent(context, DownloadForegroundService::class.java))
+                }
             }
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
             nm?.cancel(NOTIFY_ID_PROGRESS)
@@ -208,7 +230,7 @@ class DownloadForegroundService : Service() {
                 confirmIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 PendingIntent.getActivity(context, notifId, confirmIntent, immFlags)
             } else {
-                val tapIntent = Intent(context, MainActivity::class.java).apply {
+                val tapIntent = Intent().setClassName(context, INSTALL_ENTRY).apply {
                     flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
                     putExtra(EXTRA_INSTALL_APP_ID, appId)
                     if (apkPath.isNotBlank()) putExtra(EXTRA_INSTALL_APK_PATH, apkPath)

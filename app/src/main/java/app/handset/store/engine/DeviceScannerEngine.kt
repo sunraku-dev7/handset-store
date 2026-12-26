@@ -88,6 +88,63 @@ object DeviceScannerEngine {
         "edge" to setOf("com.brave.browser", "org.cromite.cromite", "org.mozilla.firefox", "org.ironfoxoss.ironfox"),
     )
 
+    /** The app each receipt trigger stands for, as installed on the phone. */
+    val ORIGINAL_PACKAGES: Map<String, String> = mapOf(
+        "youtube" to "com.google.android.youtube",
+        "yt_music" to "com.google.android.apps.youtube.music",
+        "spotify" to "com.spotify.music",
+        "apple_music" to "com.apple.android.music",
+        "audible" to "com.audible.application",
+        "poweramp" to "com.maxmpz.audioplayer",
+        "jiosaavn" to "com.jio.media.jiobeats",
+        "netflix" to "com.netflix.mediaclient",
+        "prime_video" to "com.amazon.avod.thirdpartyclient",
+        "hotstar" to "in.startv.hotstar",
+        "sonyliv" to "com.sonyliv",
+        "zee5" to "com.graymatrix.did",
+        "crunchyroll" to "com.crunchyroll.crunchyroid",
+        "twitch" to "tv.twitch.android.app",
+        "chatgpt" to "com.openai.chatgpt",
+        "claude" to "com.anthropic.claude",
+        "gemini" to "com.google.android.apps.bard",
+        "canva" to "com.canva.editor",
+        "adobe_scan" to "com.adobe.scan.android",
+        "wps_office" to "cn.wps.moffice_eng",
+        "truecaller" to "com.truecaller",
+        "smart_launcher" to "ginlemon.flowerfree",
+        "nova_launcher" to "com.teslacoilsw.launcher",
+        "niagara" to "bitpit.launcher",
+        "duolingo" to "com.duolingo",
+        "photomath" to "com.microblink.photomath",
+        "lightroom" to "com.adobe.lrmobile",
+        "strava" to "com.strava",
+        "hevy" to "com.hevy",
+        "camscanner" to "com.intsig.camscanner",
+        "ticktick" to "com.ticktick.task",
+        "xodo" to "com.xodo.pdf.reader",
+        "solid_explorer" to "pl.solidexplorer2",
+        "fx_explorer" to "nextapp.fx",
+        "file_manager" to "ru.zdevs.zarchiver.pro",
+        "ynab" to "com.youneedabudget.evergreen.app",
+        "tasker" to "net.dinglisch.android.taskerm",
+        "macrodroid" to "com.arlosoft.macrodroid",
+        "google_photos" to "com.google.android.apps.photos",
+        "gmail" to "com.google.android.gm",
+        "google_maps" to "com.google.android.apps.maps",
+        "google_drive" to "com.google.android.apps.docs",
+        "instagram" to "com.instagram.android",
+        "facebook" to "com.facebook.katana",
+        "reddit" to "com.reddit.frontpage",
+        "pinterest" to "com.pinterest",
+        "twitter" to "com.twitter.android",
+        "tiktok" to "com.zhiliaoapp.musically",
+        "discord" to "com.discord",
+        "whatsapp" to "com.whatsapp",
+        "chrome" to "com.android.chrome",
+        "samsung" to "com.sec.android.app.sbrowser",
+        "edge" to "com.microsoft.emmx",
+    )
+
     fun detectBrandKey(): String {
         val mfg = "${Build.MANUFACTURER} ${Build.BRAND}".lowercase(Locale.ROOT)
         return when {
@@ -281,9 +338,17 @@ object DeviceScannerEngine {
             clean == "latest"
     }
 
+    private val preRelease = Regex("""-(alpha|beta|rc|dev|pre|preview|nightly|snapshot|canary)""", RegexOption.IGNORE_CASE)
+
+    private fun isBuildNumber(number: List<Long>, other: List<Long>): Boolean =
+        number.size == 1 && other.size > 1 && number[0] >= 100 && number[0] > other[0] * 2
+
     private fun parseNumericParts(version: String): List<Long>? {
         val trimmed = version.trim()
         if (trimmed.isEmpty()) return null
+        Regex("""(20\d\d)-(\d\d)-(\d\d)""").find(trimmed)?.let { date ->
+            return date.groupValues.drop(1).map { it.toLong() }
+        }
         val dotted = Regex("""(\d+(?:\.\d+)+)""").find(trimmed)?.groupValues?.get(1)
         if (dotted != null) {
             return dotted.split('.').mapNotNull { it.toLongOrNull() }.takeIf { it.isNotEmpty() }
@@ -306,6 +371,10 @@ object DeviceScannerEngine {
         val latestNums = parseNumericParts(normLatest)
         val instNums = parseNumericParts(normInst)
         if (latestNums != null && instNums != null) {
+            // A build number or date (580, 260804) cannot be compared with a dotted version.
+            if (isBuildNumber(latestNums, instNums) || isBuildNumber(instNums, latestNums)) return false to false
+            // Do not move a stable install to a pre-release.
+            if (preRelease.containsMatchIn(normLatest) && !preRelease.containsMatchIn(normInst)) return false to false
             val maxLen = maxOf(latestNums.size, instNums.size)
             for (i in 0 until maxLen) {
                 val a = latestNums.getOrElse(i) { 0L }
@@ -313,8 +382,9 @@ object DeviceScannerEngine {
                 if (a != b) return (a > b) to false
             }
             // Equal numeric prefix (e.g. "2.7.0" vs "2.7.0-dev.7" where release drops suffix)
-            val instHasPre = normInst.contains('-')
-            val latestHasPre = normLatest.contains('-')
+            // "-foss" and similar flavor names are not pre-releases.
+            val instHasPre = preRelease.containsMatchIn(normInst)
+            val latestHasPre = preRelease.containsMatchIn(normLatest)
             return (instHasPre && !latestHasPre) to false
         }
 

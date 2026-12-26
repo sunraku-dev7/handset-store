@@ -1,5 +1,6 @@
 package app.handset.store.ui.screens
 
+import app.handset.store.ui.components.HandsetAlertDialog
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -22,13 +23,15 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.FileOpen
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Tune
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.SwipeToDismissBox
@@ -61,6 +64,9 @@ import app.handset.store.data.local.RadarRepoEntity
 import app.handset.store.data.model.HandsetAppItem
 import app.handset.store.data.radar.RadarDiscoveryPreset
 import app.handset.store.engine.AppInstallProgress
+import androidx.compose.foundation.lazy.LazyListScope
+import app.handset.store.ui.components.ActionTileGrid
+import app.handset.store.ui.components.TileAction
 import app.handset.store.ui.HandsetUiState
 import app.handset.store.ui.components.ActionPillVariant
 import app.handset.store.ui.components.AppIconWell
@@ -71,7 +77,6 @@ import app.handset.store.ui.components.IosLiquidGlassCircleButton
 import app.handset.store.ui.components.IosLiquidSwitch
 import app.handset.store.ui.components.IosProgressiveStatusBarBlur
 import app.handset.store.ui.components.LargeScreenHeader
-import app.handset.store.ui.components.LocalHazeState
 import app.handset.store.ui.components.StorePtrIndicator
 import app.handset.store.ui.theme.HandsetColors
 import app.handset.store.ui.theme.HandsetType
@@ -95,11 +100,15 @@ fun RadarScreen(
     onInstall: (HandsetAppItem) -> Unit,
     onCancelDownload: (String) -> Unit,
     onOpenSettings: () -> Unit = {},
+    onInstallFile: (android.net.Uri) -> Unit = {},
 ) {
     val sounds = LocalHandsetSounds.current
     val str = LocalStrings.current
     val listState = rememberLazyListState()
     ScrollTickEffect(listState)
+    val pickFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) onInstallFile(uri)
+    }
     var showAddDialog by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
 
@@ -114,7 +123,7 @@ fun RadarScreen(
     val showStatusBlur by remember(listState) {
         derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 12 }
     }
-    val screenHaze = LocalHazeState.current ?: rememberHazeState()
+    val screenHaze = rememberHazeState()
     val ptrState = rememberPullToRefreshState()
 
     PullToRefreshBox(
@@ -123,7 +132,7 @@ fun RadarScreen(
         state = ptrState,
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black),
+            .background(HandsetColors.BgChassis),
         indicator = {
             StorePtrIndicator(
                 state = ptrState,
@@ -133,85 +142,12 @@ fun RadarScreen(
         },
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
-            LazyColumn(
-                state = listState,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .hazeSource(screenHaze),
-                contentPadding = PaddingValues(bottom = 128.dp),
-            ) {
-                item("radar_header") {
-                    LargeScreenHeader(
-                        title = str.tabRadar,
-                        subtitle = "${state.radarEntries.size} ${str.radarTrackedSuffix}",
-                        actions = {
-                            if (state.radarEntries.isNotEmpty()) {
-                                IosLiquidGlassCircleButton(
-                                    onClick = onRefreshRadar,
-                                    size = 38.dp,
-                                    contentDescription = "Refresh Radar",
-                                ) {
-                                    Icon(Icons.Rounded.Refresh, contentDescription = null, tint = Color.White, modifier = Modifier.size(19.dp))
-                                }
-                            }
-                            IosLiquidGlassCircleButton(
-                                onClick = { showAddDialog = true },
-                                size = 38.dp,
-                                contentDescription = "Add Repo",
-                            ) {
-                                Icon(Icons.Rounded.Add, contentDescription = null, tint = HandsetColors.AccentBlue, modifier = Modifier.size(21.dp))
-                            }
-                            IosLiquidGlassCircleButton(
-                                onClick = onOpenSettings,
-                                size = 38.dp,
-                                contentDescription = "Settings",
-                            ) {
-                                Icon(Icons.Rounded.Tune, contentDescription = null, tint = Color.White, modifier = Modifier.size(19.dp))
-                            }
-                        },
-                    )
-                }
-
-                if (state.radarEntries.isNotEmpty()) {
-                    item("radar_search") {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 20.dp, vertical = 4.dp)
-                                .height(42.dp)
-                                .clip(CircleShape)
-                                .background(Color.White.copy(alpha = 0.10f))
-                                .border(0.5.dp, Color.White.copy(alpha = 0.12f), CircleShape)
-                                .padding(horizontal = 15.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(Icons.Rounded.Search, contentDescription = null, tint = HandsetColors.InkSecondary, modifier = Modifier.size(19.dp))
-                            Spacer(Modifier.width(9.dp))
-                            BasicTextField(
-                                value = searchQuery,
-                                onValueChange = { searchQuery = it },
-                                singleLine = true,
-                                textStyle = HandsetType.Body.copy(fontSize = 15.sp, color = Color.White),
-                                cursorBrush = SolidColor(HandsetColors.AccentBlue),
-                                modifier = Modifier.fillMaxWidth(),
-                                decorationBox = { inner ->
-                                    Box(contentAlignment = Alignment.CenterStart) {
-                                        if (searchQuery.isEmpty()) {
-                                            Text(str.radarFilterHint, color = HandsetColors.InkSecondary, fontSize = 15.sp)
-                                        }
-                                        inner()
-                                    }
-                                },
-                            )
-                        }
-                        Spacer(Modifier.height(14.dp))
-                    }
-                }
-
+            // Suggestions lead only while nothing is followed yet.
+            val discover: LazyListScope.() -> Unit = {
                 item("radar_discover") {
                     Text(
                         text = "Discover Repositories",
-                        color = Color.White,
+                        color = HandsetColors.InkPrimary,
                         fontSize = 22.sp,
                         fontWeight = FontWeight.Bold,
                         letterSpacing = (-0.4).sp,
@@ -239,7 +175,7 @@ fun RadarScreen(
                                     ) {
                                         Text(
                                             text = preset.name,
-                                            color = Color.White,
+                                            color = HandsetColors.InkPrimary,
                                             fontSize = 16.sp,
                                             fontWeight = FontWeight.SemiBold,
                                             maxLines = 1,
@@ -270,6 +206,65 @@ fun RadarScreen(
                     }
                     Spacer(Modifier.height(16.dp))
                 }
+            }
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .hazeSource(screenHaze),
+                contentPadding = PaddingValues(bottom = 128.dp),
+            ) {
+                item("radar_actions") {
+                    ActionTileGrid(
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+                        actions = buildList {
+                            add(TileAction("Add repo", Icons.Rounded.Add, active = true) { showAddDialog = true })
+                            add(TileAction("Install a file", Icons.Rounded.FileOpen) { pickFile.launch(arrayOf("*/*")) })
+                            if (state.radarEntries.isNotEmpty()) {
+                                add(TileAction("Refresh", Icons.Rounded.Refresh, onClick = onRefreshRadar))
+                            }
+                        },
+                    )
+                    Spacer(Modifier.height(8.dp))
+                }
+
+                if (state.radarEntries.isNotEmpty()) {
+                    item("radar_search") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp, vertical = 4.dp)
+                                .height(42.dp)
+                                .clip(CircleShape)
+                                .background(HandsetColors.InkPrimary.copy(alpha = 0.10f))
+                                .border(0.5.dp, HandsetColors.InkPrimary.copy(alpha = 0.12f), CircleShape)
+                                .padding(horizontal = 15.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(Icons.Rounded.Search, contentDescription = null, tint = HandsetColors.InkSecondary, modifier = Modifier.size(19.dp))
+                            Spacer(Modifier.width(9.dp))
+                            BasicTextField(
+                                value = searchQuery,
+                                onValueChange = { searchQuery = it },
+                                singleLine = true,
+                                textStyle = HandsetType.Body.copy(fontSize = 15.sp, color = HandsetColors.InkPrimary),
+                                cursorBrush = SolidColor(HandsetColors.AccentBlue),
+                                modifier = Modifier.fillMaxWidth(),
+                                decorationBox = { inner ->
+                                    Box(contentAlignment = Alignment.CenterStart) {
+                                        if (searchQuery.isEmpty()) {
+                                            Text(str.radarFilterHint, color = HandsetColors.InkSecondary, fontSize = 15.sp)
+                                        }
+                                        inner()
+                                    }
+                                },
+                            )
+                        }
+                        Spacer(Modifier.height(14.dp))
+                    }
+                }
+
+                if (state.radarEntries.isEmpty()) discover()
 
                 item("radar_feeds_hdr") {
                     Row(
@@ -281,7 +276,7 @@ fun RadarScreen(
                     ) {
                         Text(
                             text = "Tracked Feeds",
-                            color = Color.White,
+                            color = HandsetColors.InkPrimary,
                             fontSize = 22.sp,
                             fontWeight = FontWeight.Bold,
                             letterSpacing = (-0.4).sp,
@@ -296,22 +291,16 @@ fun RadarScreen(
                             Column(modifier = Modifier.padding(20.dp)) {
                                 Text(
                                     text = if (state.radarEntries.isEmpty()) "Radar is empty" else "No matching repos",
-                                    color = Color.White,
+                                    color = HandsetColors.InkPrimary,
                                     fontSize = 17.sp,
                                     fontWeight = FontWeight.Bold,
                                 )
                                 Spacer(Modifier.height(4.dp))
                                 Text(
-                                    text = "Tap + above or track a preset repository to follow GitHub, GitLab, Codeberg, or F-Droid releases directly.",
+                                    text = "Tap Add repo above or track a preset repository to follow GitHub, GitLab, Codeberg, or F-Droid releases directly.",
                                     color = HandsetColors.InkSecondary,
                                     fontSize = 14.sp,
                                     lineHeight = 20.sp,
-                                )
-                                Spacer(Modifier.height(14.dp))
-                                IosAppActionPill(
-                                    label = "Add Repository",
-                                    variant = ActionPillVariant.PRIMARY_BLUE,
-                                    onClick = { showAddDialog = true },
                                 )
                             }
                         }
@@ -352,7 +341,7 @@ fun RadarScreen(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .background(Color.Black)
+                                    .background(HandsetColors.BgChassis)
                                     .clickable {
                                         sounds?.tap()
                                         onOpenDetail(app, "radar")
@@ -361,7 +350,7 @@ fun RadarScreen(
                                     .drawBehind {
                                         if (idx < filtered.lastIndex) {
                                             drawLine(
-                                                color = Color.White.copy(alpha = 0.10f),
+                                                color = HandsetColors.InkPrimary.copy(alpha = 0.10f),
                                                 start = Offset(70.dp.toPx(), size.height + 10.dp.toPx()),
                                                 end = Offset(size.width, size.height + 10.dp.toPx()),
                                                 strokeWidth = 0.5.dp.toPx(),
@@ -375,7 +364,7 @@ fun RadarScreen(
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = entry.name,
-                                        color = Color.White,
+                                        color = HandsetColors.InkPrimary,
                                         fontSize = 16.sp,
                                         fontWeight = FontWeight.Medium,
                                         maxLines = 1,
@@ -393,13 +382,22 @@ fun RadarScreen(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
-                                    Text(
-                                        text = if (entry.includePreReleases) str.radarSwitchToStable else str.radarTrackPreReleases,
-                                        color = HandsetColors.AccentBlue,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        modifier = Modifier.clickable { onTogglePreRelease(entry) },
-                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                                        Text(
+                                            text = if (entry.includePreReleases) str.radarSwitchToStable else str.radarTrackPreReleases,
+                                            color = HandsetColors.AccentBlue,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            modifier = Modifier.clickable { onTogglePreRelease(entry) }.padding(vertical = 6.dp),
+                                        )
+                                        Text(
+                                            text = "Untrack",
+                                            color = HandsetColors.DangerLocked,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            modifier = Modifier.clickable { onRemoveRepo(entry.id) }.padding(vertical = 6.dp),
+                                        )
+                                    }
                                 }
                                 Spacer(Modifier.width(10.dp))
                                 StoreActionPill(
@@ -414,6 +412,8 @@ fun RadarScreen(
                         }
                     }
                 }
+
+                if (state.radarEntries.isNotEmpty()) discover()
             }
 
             if (showStatusBlur) {
@@ -431,11 +431,11 @@ fun RadarScreen(
         var customPkg by remember { mutableStateOf("") }
         var includePre by remember { mutableStateOf(false) }
 
-        AlertDialog(
+        HandsetAlertDialog(
             onDismissRequest = { showAddDialog = false },
-            containerColor = Color(0xFF1C1C1E),
+            containerColor = HandsetColors.BgSurface,
             shape = RoundedCornerShape(22.dp),
-            title = { Text("Add Repository", color = Color.White, fontWeight = FontWeight.Bold) },
+            title = { Text("Add Repository", color = HandsetColors.InkPrimary, fontWeight = FontWeight.Bold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
@@ -443,7 +443,7 @@ fun RadarScreen(
                         color = HandsetColors.InkSecondary,
                         fontSize = 13.5.sp,
                     )
-                    RadarField(repoUrl, { repoUrl = it }, "owner/repo or https://github.com/...")
+                    RadarField(repoUrl, { repoUrl = it }, "owner/repo, repo link, APKMirror page or package ID")
                     RadarField(customName, { customName = it }, "Display name (optional)")
                     RadarField(customPkg, { customPkg = it }, "Android package ID (optional)")
                     IosGroupedNavigationRow(
@@ -487,7 +487,7 @@ private fun RadarField(
             .fillMaxWidth()
             .height(42.dp)
             .clip(RoundedCornerShape(12.dp))
-            .background(Color(0xFF2C2C2E))
+            .background(HandsetColors.BgElevated)
             .padding(horizontal = 12.dp),
         contentAlignment = Alignment.CenterStart,
     ) {
@@ -498,7 +498,7 @@ private fun RadarField(
             value = value,
             onValueChange = onValueChange,
             singleLine = true,
-            textStyle = HandsetType.BodySmall.copy(fontSize = 14.sp, color = Color.White),
+            textStyle = HandsetType.BodySmall.copy(fontSize = 14.sp, color = HandsetColors.InkPrimary),
             cursorBrush = SolidColor(HandsetColors.AccentBlue),
             modifier = Modifier.fillMaxWidth(),
         )

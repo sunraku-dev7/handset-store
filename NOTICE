@@ -20,6 +20,25 @@ Device bloatware package classification
     Uses community safety data from Universal Android Debloater Next Generation (UAD-ng).
     https://github.com/Universal-Debloater-Alliance/universal-android-debloater-next-generation
 
+Liquid Glass controls
+    The switch, slider and button press effects are adapted from the catalog app of
+    AndroidLiquidGlass. Copyright 2025 Kyant, Apache License 2.0.
+    https://github.com/Kyant0/AndroidLiquidGlass
+
+Shizuku app list
+    The Shizuku section is built from awesome-shizuku by timschneeb and contributors,
+    licensed CC BY-SA 3.0. assets/shizuku.json is shared under the same license.
+    https://github.com/timschneeb/awesome-shizuku
+    https://creativecommons.org/licenses/by-sa/3.0/
+
+Shizuku icon
+    The Shizuku tab uses Shizuku's system icon to refer to Shizuku.
+    https://github.com/RikkaApps/Shizuku, Apache License 2.0
+
+Tracker counts
+    Numbers on app pages and receipts come from published Exodus Privacy reports.
+    https://reports.exodus-privacy.eu.org
+
 Upstream releases and community builds
     Handset Store resolves and downloads APKs directly from upstream GitHub, GitLab,
     Codeberg, and F-Droid releases without modifying or rehosting third-party binaries.

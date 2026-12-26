@@ -299,8 +299,8 @@ object ReceiptCanvasExporter {
             textAlign = Paint.Align.RIGHT
         }
         if (receipt.totalTrackersAvoided > 0) {
-            c.drawText("TRACKERS BLOCKED", paperX + padX, y, basisPaint.apply { textSize = 24f })
-            c.drawText("${receipt.totalTrackersAvoided}+ SDKs", paperX + paperW - padX, y, trackerAmtPaint)
+            c.drawText("TRACKERS IN OLD APPS", paperX + padX, y, basisPaint.apply { textSize = 24f })
+            c.drawText("${receipt.totalTrackersAvoided} SDKs", paperX + paperW - padX, y, trackerAmtPaint)
             basisPaint.textSize = 20f
             y += 42f
         }

@@ -1,11 +1,13 @@
 package app.handset.store.data.local
 
+import app.handset.store.data.repo.CatalogRepository
 import android.content.Context
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import androidx.room.Dao
 import androidx.room.Database
@@ -34,12 +36,16 @@ object PrefKeys {
     val SOUND_VOLUME = floatPreferencesKey("sound_volume")
     val SOUND_RESPECT_SILENT = booleanPreferencesKey("sound_respect_silent")
     val SOUND_SCROLL_TICKS = booleanPreferencesKey("sound_scroll_ticks")
+    val SOUND_STYLE = stringPreferencesKey("sound_style")
+    val APPEARANCE = stringPreferencesKey("appearance")
     val USE_SHIZUKU = booleanPreferencesKey("use_shizuku")
     val UNOFFICIAL_ACK = booleanPreferencesKey("unofficial_ack")
     val INCLUDE_UNOFFICIAL_IN_TOTAL = booleanPreferencesKey("include_unofficial_total")
     val VIRUSTOTAL_API_KEY = stringPreferencesKey("virustotal_api_key")
     val MORPHE_REPO_SLUG = stringPreferencesKey("morphe_repo_slug")
     val LAUNCH_COUNT = intPreferencesKey("launch_count")
+    val HANDLED_PROMPTS = stringSetPreferencesKey("handled_prompts")
+        val VOTED_POLLS = stringSetPreferencesKey("voted_polls")
     val FEEDBACK_HANDLED_ID = stringPreferencesKey("feedback_handled_id")
     val APP_LANGUAGE = stringPreferencesKey("app_language")
     val ONBOARDED_SETUP = booleanPreferencesKey("onboarded_setup")
@@ -74,7 +80,7 @@ class UserPreferences(private val context: Context) {
     }
 
     val soundVolumeFlow: Flow<Float> = context.dataStore.data.map { prefs ->
-        (prefs[PrefKeys.SOUND_VOLUME] ?: 0.72f).coerceIn(0f, 1f)
+        (prefs[PrefKeys.SOUND_VOLUME] ?: 1f).coerceIn(0f, 1f)
     }
 
     val soundRespectSilentFlow: Flow<Boolean> = context.dataStore.data.map { prefs ->
@@ -95,8 +101,8 @@ class UserPreferences(private val context: Context) {
 
     val morpheRepoSlugFlow: Flow<String> = context.dataStore.data.map { prefs ->
         val raw = prefs[PrefKeys.MORPHE_REPO_SLUG]?.trim().orEmpty()
-        if (raw.isBlank() || raw.equals("sunrakudev7/handset-builds", ignoreCase = true)) {
-            "X-Abhishek-X/Morphe-Automated-Build-Scripts"
+        if (raw.isBlank() || raw.lowercase() in CatalogRepository.RETIRED_BUILD_REPOS) {
+            CatalogRepository.DEFAULT_MORPHE_BUILDS_REPO
         } else {
             raw
         }
@@ -175,6 +181,18 @@ class UserPreferences(private val context: Context) {
         context.dataStore.edit { it[PrefKeys.SOUND_RESPECT_SILENT] = respect }
     }
 
+    val soundStyleFlow: Flow<String> = context.dataStore.data.map { it[PrefKeys.SOUND_STYLE].orEmpty() }
+
+    val appearanceFlow: Flow<String> = context.dataStore.data.map { it[PrefKeys.APPEARANCE].orEmpty() }
+
+    suspend fun setAppearance(id: String) {
+        context.dataStore.edit { it[PrefKeys.APPEARANCE] = id }
+    }
+
+    suspend fun setSoundStyle(id: String) {
+        context.dataStore.edit { it[PrefKeys.SOUND_STYLE] = id }
+    }
+
     suspend fun setSoundScrollTicks(enabled: Boolean) {
         context.dataStore.edit { it[PrefKeys.SOUND_SCROLL_TICKS] = enabled }
     }
@@ -192,7 +210,7 @@ class UserPreferences(private val context: Context) {
             .removePrefix("https://github.com/")
             .removePrefix("http://github.com/")
             .trim('/')
-            .ifBlank { "X-Abhishek-X/Morphe-Automated-Build-Scripts" }
+            .ifBlank { CatalogRepository.DEFAULT_MORPHE_BUILDS_REPO }
         context.dataStore.edit { it[PrefKeys.MORPHE_REPO_SLUG] = clean }
     }
 
@@ -210,6 +228,20 @@ class UserPreferences(private val context: Context) {
 
     suspend fun markFeedbackHandled(promptId: String) {
         context.dataStore.edit { it[PrefKeys.FEEDBACK_HANDLED_ID] = promptId }
+        markPromptHandled(promptId)
+    }
+
+    suspend fun handledPromptIds(): Set<String> =
+        context.dataStore.data.first()[PrefKeys.HANDLED_PROMPTS].orEmpty()
+
+    suspend fun votedPollIds(): Set<String> = context.dataStore.data.first()[PrefKeys.VOTED_POLLS].orEmpty()
+
+    suspend fun markPollVoted(promptId: String) {
+        context.dataStore.edit { it[PrefKeys.VOTED_POLLS] = it[PrefKeys.VOTED_POLLS].orEmpty() + promptId }
+    }
+
+    suspend fun markPromptHandled(promptId: String) {
+        context.dataStore.edit { it[PrefKeys.HANDLED_PROMPTS] = it[PrefKeys.HANDLED_PROMPTS].orEmpty() + promptId }
     }
 
     val tutorialSeenFlow: Flow<Boolean> = context.dataStore.data.map { prefs ->
@@ -324,36 +356,10 @@ interface HandsetDao {
     @Query("DELETE FROM cached_apps WHERE cartridgeName IS NULL")
     suspend fun clearPrimaryCatalogApps()
 
-    @Query(
-        """
-        DELETE FROM plan_items WHERE appId = 'netflix-mod' OR appId IN (
-            SELECT id FROM cached_apps WHERE
-                lower(repo) LIKE '%grininja%' OR
-                lower(repo) LIKE '%community-builds%' OR
-                lower(downloadUrl) LIKE '%grininja%' OR
-                lower(downloadUrl) LIKE '%community-builds%'
-        )
-        """,
-    )
-    suspend fun removeLegacyPlanItems()
-
-    @Query(
-        """
-        DELETE FROM cached_apps WHERE
-            lower(repo) LIKE '%grininja%' OR
-            lower(repo) LIKE '%community-builds%' OR
-            lower(downloadUrl) LIKE '%grininja%' OR
-            lower(downloadUrl) LIKE '%community-builds%'
-        """,
-    )
-    suspend fun purgeLegacyUpstreamRows()
-
     @Transaction
     suspend fun replacePrimaryCatalog(items: List<CachedAppEntity>) {
-        removeLegacyPlanItems()
         clearPrimaryCatalogApps()
         upsertApps(items)
-        purgeLegacyUpstreamRows()
     }
 
     @Query("DELETE FROM cached_apps WHERE cartridgeName = :cartridge")

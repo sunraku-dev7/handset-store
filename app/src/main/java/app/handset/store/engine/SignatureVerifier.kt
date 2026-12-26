@@ -42,16 +42,17 @@ object SignatureVerifier {
         }.getOrNull()
     }
 
+    /** The whole SHA-256 has to be equal, colons and case aside. */
+    fun matches(actual: String, expected: String): Boolean =
+        actual.replace(":", "").equals(expected.trim().replace(":", ""), ignoreCase = true)
+
     fun verify(context: Context, apkFile: File, expectedFingerprint: String): VerificationResult {
         val actual = extractApkSha256(context, apkFile) ?: "UNREADABLE"
         val cleanExpected = expectedFingerprint.trim().uppercase()
         if (cleanExpected.isBlank()) {
             return VerificationResult(actualSha256 = actual, matchesExpected = true, hasExpectedPin = false)
         }
-        // Prefix or full SHA-256 match
-        val cleanActual = actual.replace(":", "")
-        val cleanExpHex = cleanExpected.replace(":", "")
-        val matches = cleanActual.startsWith(cleanExpHex) || cleanExpHex.startsWith(cleanActual)
+        val matches = matches(actual, cleanExpected)
         return VerificationResult(actualSha256 = actual, matchesExpected = matches, hasExpectedPin = true)
     }
 }

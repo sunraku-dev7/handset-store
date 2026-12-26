@@ -151,8 +151,8 @@ fun ScanConfiguratorOverlay(
                             modifier = Modifier.weight(1f),
                         )
                         StatTile(
-                            label = "TRACKERS AVOIDED",
-                            value = "${draft.totalTrackersAvoided}+ SDKs",
+                            label = "TRACKERS FOUND",
+                            value = "${draft.totalTrackersAvoided} SDKs",
                             accent = HandsetColors.TrustVerified,
                             modifier = Modifier.weight(1f),
                         )
@@ -297,11 +297,11 @@ private fun ConfiguratorRowCard(
                 modifier = Modifier
                     .size(36.dp)
                     .clip(RoundedCornerShape(9.dp))
-                    .background(if (iconUrl != null) Color.White.copy(alpha = 0.94f) else HandsetColors.BgElevated),
+                    .background(if (iconUrl != null) Color.Transparent else HandsetColors.BgElevated),
                 contentAlignment = Alignment.Center,
             ) {
                 if (iconUrl != null) {
-                    FastRemoteIcon(url = iconUrl, name = line.fromLabel, iconSize = 26.dp, cornerRadius = 6.dp)
+                    FastRemoteIcon(url = iconUrl, name = line.fromLabel, iconSize = 36.dp)
                 } else {
                     Text(line.fromLabel.take(1), style = HandsetType.CardTitle, color = HandsetColors.SignalOrange)
                 }
@@ -310,9 +310,10 @@ private fun ConfiguratorRowCard(
             Column(modifier = Modifier.weight(1f)) {
                 Text(line.fromLabel, style = HandsetType.CardTitle.copy(fontSize = 15.sp), color = HandsetColors.InkPrimary)
                 val info = buildString {
-                    append("${line.trackersAvoided} trackers")
+                    if (line.trackerSource != null) append("${line.trackersAvoided} trackers")
                     if (line.type == ReceiptLineType.MONEY && line.payoffText.isNotBlank()) {
-                        append(" · ${line.payoffText}")
+                        if (isNotEmpty()) append(" · ")
+                        append(line.payoffText)
                     }
                 }
                 Text(
@@ -362,16 +363,13 @@ private fun ConfiguratorRowCard(
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(28.dp)
-                                .clip(RoundedCornerShape(7.dp))
-                                .background(HandsetColors.BgElevated),
+                                .size(28.dp),
                             contentAlignment = Alignment.Center,
                         ) {
                             FastRemoteIcon(
                                 url = opt.app.iconUrl,
                                 name = opt.label,
-                                iconSize = 22.dp,
-                                cornerRadius = 5.dp,
+                                iconSize = 28.dp,
                             )
                         }
                         Spacer(Modifier.width(10.dp))

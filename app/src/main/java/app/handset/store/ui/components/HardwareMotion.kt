@@ -1,5 +1,16 @@
 package app.handset.store.ui.components
 
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.foundation.interaction.InteractionSource
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.foundation.layout.RowScope
+import app.handset.store.data.model.AppThemeStyle
+import app.handset.store.ui.theme.LocalAppThemeStyle
+import app.handset.store.ui.components.glass.liquidPress
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.BoundsTransform
@@ -96,9 +107,6 @@ object HandsetMotion {
     fun <T> fastEffects(calm: Boolean = false): FiniteAnimationSpec<T> =
         if (calm) snap() else spring(dampingRatio = 1.0f, stiffness = 1100f)
 
-    fun <T> defaultEffects(calm: Boolean = false): FiniteAnimationSpec<T> =
-        if (calm) snap() else spring(dampingRatio = 1.0f, stiffness = 420f)
-
     @OptIn(ExperimentalSharedTransitionApi::class)
     val SharedBoundsTransform = BoundsTransform { _, _ ->
         spring(dampingRatio = 0.84f, stiffness = 460f)
@@ -161,7 +169,7 @@ fun <T> AnimatedOverlay(
 @Composable
 fun Modifier.reveal(index: Int = 0): Modifier {
     if (index > 7 || LocalReducedMotion.current) return this
-    var shown by remember { mutableStateOf(false) }
+    var shown by rememberSaveable { mutableStateOf(false) }
     if (shown) return this
     val progress = remember { Animatable(0f) }
     LaunchedEffect(Unit) {
@@ -178,63 +186,6 @@ fun Modifier.reveal(index: Int = 0): Modifier {
     }
 }
 
-/**
- * Scale-and-drop press modifier for cards and featured surfaces.
- */
-@Composable
-fun Modifier.hardwarePress(
-    shape: Shape = RoundedCornerShape(HandsetDimens.CardRadius),
-    scaleDown: Float = 0.955f,
-    pressDrop: Dp = 1.5.dp,
-    onLongClick: (() -> Unit)? = null,
-    onClick: () -> Unit,
-): Modifier {
-    val sounds = LocalHandsetSounds.current
-    val calm = LocalReducedMotion.current
-    val interactionSource = remember { MutableInteractionSource() }
-    val pressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (!calm && pressed) scaleDown else 1f,
-        animationSpec = HandsetMotion.fastSpatial(calm),
-        label = "keyScale",
-    )
-    val drop by animateDpAsState(
-        targetValue = if (!calm && pressed) pressDrop else 0.dp,
-        animationSpec = HandsetMotion.fastSpatial(calm),
-        label = "keyDrop",
-    )
-    return this
-        .graphicsLayer {
-            scaleX = scale
-            scaleY = scale
-            translationY = drop.toPx()
-        }
-        .clip(shape)
-        .combinedClickable(
-            interactionSource = interactionSource,
-            indication = null,
-            onLongClick = onLongClick,
-            onClick = {
-                sounds?.play(HandsetSoundEvent.CLICK)
-                onClick()
-            },
-        )
-}
-
-/**
- * Draws a 1.dp bottom divider inside the row modifier instead of adding extra divider items.
- */
-fun Modifier.bottomHairline(color: Color = HandsetColors.LedgerDivider): Modifier =
-    drawBehind {
-        val strokePx = 1.dp.toPx()
-        drawLine(
-            color = color,
-            start = Offset(0f, size.height - strokePx * 0.5f),
-            end = Offset(size.width, size.height - strokePx * 0.5f),
-            strokeWidth = strokePx,
-        )
-    }
-
 enum class HardwareKeyTone {
     PRIMARY_ORANGE,
     DARK_ACTIVE,
@@ -246,6 +197,7 @@ enum class HardwareKeyTone {
 /**
  * Rounded capsule action button.
  */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun HardwareKeyButton(
     label: String,
@@ -257,22 +209,41 @@ fun HardwareKeyButton(
     enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
+    if (LocalAppThemeStyle.current == AppThemeStyle.MATERIAL) {
+        val clickSounds = LocalHandsetSounds.current
+        val press = {
+            clickSounds?.play(HandsetSoundEvent.CLICK)
+            onClick()
+        }
+        val text: @Composable RowScope.() -> Unit = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+        val size = modifier.defaultMinSize(minHeight = maxOf(minHeight, 40.dp))
+        if (tone == HardwareKeyTone.PRIMARY_ORANGE) {
+            Button(onClick = press, shapes = ButtonDefaults.shapes(), enabled = enabled, modifier = size, content = text)
+        } else {
+            val scheme = MaterialTheme.colorScheme
+            FilledTonalButton(
+                onClick = press,
+                shapes = ButtonDefaults.shapes(),
+                enabled = enabled,
+                modifier = size,
+                colors = if (tone == HardwareKeyTone.DANGER) {
+                    ButtonDefaults.filledTonalButtonColors(containerColor = scheme.errorContainer, contentColor = scheme.onErrorContainer)
+                } else {
+                    ButtonDefaults.filledTonalButtonColors()
+                },
+                content = text,
+            )
+        }
+        return
+    }
     val sounds = LocalHandsetSounds.current
     val calm = LocalReducedMotion.current
-    val interactionSource = remember { MutableInteractionSource() }
-    val pressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (!calm && enabled && pressed) 0.94f else 1f,
-        animationSpec = spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = 0.72f),
-        label = "pillScale",
-    )
-
     val shape = CircleShape
     val (bg, border, textColor) = when (tone) {
         HardwareKeyTone.PRIMARY_ORANGE -> Triple(
             if (enabled) HandsetColors.SignalOrange else HandsetColors.BgElevated,
             Color.White.copy(alpha = if (enabled) 0.22f else 0.06f),
-            if (enabled) Color.White else HandsetColors.InkTelemetry,
+            if (enabled) HandsetColors.OnAccent else HandsetColors.InkTelemetry,
         )
         HardwareKeyTone.DARK_ACTIVE -> Triple(
             HandsetColors.BgElevated,
@@ -299,19 +270,13 @@ fun HardwareKeyButton(
     Box(
         modifier = modifier
             .defaultMinSize(minHeight = minHeight)
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            }
+            .liquidPress(enabled)
             .clip(shape)
             .background(bg)
             .border(0.5.dp, border, shape)
             .then(
                 if (enabled) {
-                    Modifier.clickable(
-                        interactionSource = interactionSource,
-                        indication = null,
-                    ) {
+                    Modifier.clickable(interactionSource = null, indication = null) {
                         sounds?.play(HandsetSoundEvent.CLICK)
                         onClick()
                     }
@@ -389,82 +354,6 @@ fun HardwareSectionHeader(
 }
 
 /**
- * Soft subtle gradient card glow for spotlight cards.
- */
-@Composable
-fun DotMatrixSurface(
-    modifier: Modifier = Modifier,
-    content: @Composable BoxScope.() -> Unit,
-) {
-    Box(
-        modifier = modifier.drawWithCache {
-            val glow = Brush.radialGradient(
-                colors = listOf(Color(0x280A84FF), Color.Transparent),
-                center = Offset(size.width * 0.15f, 0f),
-                radius = size.maxDimension.coerceAtLeast(1f) * 0.9f,
-            )
-            onDrawBehind {
-                drawRect(glow)
-            }
-        },
-        content = content,
-    )
-}
-
-/**
- * Translucent floating category capsule strip.
- */
-@Composable
-fun <T> UnderlineTabRail(
-    items: List<T>,
-    selected: T,
-    labelOf: (T) -> String,
-    onSelect: (T) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val sounds = LocalHandsetSounds.current
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        items.forEach { item ->
-            val isSelected = item == selected
-            val bg = if (isSelected) HandsetColors.SignalOrange else Color.White.copy(alpha = 0.09f)
-            val border = if (isSelected) Color.White.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.12f)
-            val fg = if (isSelected) Color.White else HandsetColors.InkPrimary
-            Box(
-                modifier = Modifier
-                    .height(36.dp)
-                    .clip(CircleShape)
-                    .background(bg)
-                    .border(0.5.dp, border, CircleShape)
-                    .clickable {
-                        sounds?.play(HandsetSoundEvent.DIAL_TICK)
-                        onSelect(item)
-                    }
-                    .padding(horizontal = 15.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = labelOf(item),
-                    style = HandsetType.BodySmall.copy(
-                        fontSize = 13.5.sp,
-                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                    ),
-                    color = fg,
-                    maxLines = 1,
-                    softWrap = false,
-                )
-            }
-        }
-    }
-}
-
-/**
  * Inset hairline separator matching iOS grouped list cards.
  */
 @Composable
@@ -475,4 +364,19 @@ fun LedgerHairline(modifier: Modifier = Modifier) {
             .height(0.5.dp)
             .background(HandsetColors.LedgerDivider),
     )
+}
+
+/** The row or card gives a little under the finger and springs back. Pass the same source to its clickable. */
+@Composable
+fun Modifier.pressSink(source: InteractionSource, down: Float = 0.96f): Modifier {
+    val pressed by source.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed && !LocalReducedMotion.current) down else 1f,
+        animationSpec = spring(dampingRatio = 0.55f, stiffness = 500f),
+        label = "pressSink",
+    )
+    return graphicsLayer {
+        scaleX = scale
+        scaleY = scale
+    }
 }

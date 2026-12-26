@@ -1,5 +1,39 @@
 package app.handset.store.ui.components
 
+import app.handset.store.ui.components.glass.LiquidTabBar
+import com.kyant.backdrop.backdrops.rememberCanvasBackdrop
+import androidx.compose.material3.ButtonGroupDefaults
+import androidx.compose.material3.CircularWavyProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.LoadingIndicator
+import androidx.compose.material3.MaterialShapes
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.ToggleButton
+import androidx.compose.material3.toShape
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
+import androidx.compose.material3.LocalTextStyle
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.foundation.layout.RowScope
+import app.handset.store.ui.components.glass.LiquidToggle
+import app.handset.store.ui.components.glass.glassRim
+import app.handset.store.ui.components.glass.liquidPress
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Tab
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.ui.unit.IntOffset
+import app.handset.store.ui.theme.HandsetDimens
 import android.graphics.RuntimeShader
 import android.os.Build
 import android.os.SystemClock
@@ -175,11 +209,13 @@ import kotlin.math.sqrt
 import kotlin.math.tanh
 
 val LocalScreenBackdrop = compositionLocalOf<LayerBackdrop?> { null }
-val LocalHazeState = compositionLocalOf<HazeState?> { null }
 
 /**
  * Progressive status-bar blur using Haze vertical gradient mask.
  */
+/** True for screens drawn below a fixed header, where nothing scrolls under the status bar. */
+val LocalUnderSectionHeader = compositionLocalOf { false }
+
 @Composable
 fun IosProgressiveStatusBarBlur(
     hazeState: HazeState?,
@@ -187,11 +223,12 @@ fun IosProgressiveStatusBarBlur(
     extraHeightBelowStatusBar: Dp = 44.dp,
     blurRadius: Dp = 20.dp,
 ) {
+    if (LocalUnderSectionHeader.current) return
     val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val bandHeight = statusTop + extraHeightBelowStatusBar
     val themeStyle = LocalAppThemeStyle.current
     if (hazeState == null || !themeStyle.usesGlassBlur) {
-        val barColor = if (themeStyle == AppThemeStyle.MATERIAL) Color(0xFF111318) else Color.Black
+        val barColor = HandsetColors.BgChassis
         Box(
             modifier = modifier
                 .fillMaxWidth()
@@ -239,6 +276,7 @@ fun IosProgressiveStatusBarBlur(
  * Interactive Liquid Glass circular button with Kyant0 Backdrop refraction,
  * spring scale expansion, rubber-band drag displacement, and sound/haptic feedback.
  */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun IosLiquidGlassCircleButton(
     onClick: () -> Unit,
@@ -249,6 +287,22 @@ fun IosLiquidGlassCircleButton(
     contentDescription: String = "",
     content: @Composable BoxScope.() -> Unit,
 ) {
+    if (LocalAppThemeStyle.current == AppThemeStyle.MATERIAL) {
+        val clickSounds = LocalHandsetSounds.current
+        BadgedBox(badge = { if (badgeCount > 0) Badge { Text(badgeCount.coerceAtMost(99).toString()) } }, modifier = modifier) {
+            FilledTonalIconButton(
+                shapes = IconButtonDefaults.shapes(),
+                onClick = {
+                    clickSounds?.tap()
+                    onClick()
+                },
+                modifier = Modifier.size(size).semantics {
+                    if (contentDescription.isNotBlank()) this.contentDescription = contentDescription
+                },
+            ) { Box(contentAlignment = Alignment.Center, content = content) }
+        }
+        return
+    }
     val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
     val sounds = LocalHandsetSounds.current
@@ -268,7 +322,7 @@ fun IosLiquidGlassCircleButton(
     val maxClickDragPx = with(density) { 44.dp.toPx() }
     val sizePx = with(density) { size.toPx() }
 
-    val surfaceTint = Color(0xFF1C1C1E).copy(alpha = 0.42f)
+    val surfaceTint = HandsetColors.BgSurface.copy(alpha = 0.42f)
     val rimBrush = remember {
         Brush.verticalGradient(
             listOf(
@@ -290,7 +344,7 @@ fun IosLiquidGlassCircleButton(
                         blur(14.dp.toPx())
                         val safeH = 11.dp.toPx().coerceAtMost(this.size.minDimension * 0.34f)
                         val safeA = 20.dp.toPx()
-                        if (safeH >= 0.75f && safeA >= 0.75f) {
+                        if (themeStyle.usesLens && safeH >= 0.75f && safeA >= 0.75f) {
                             lens(
                                 refractionHeight = safeH,
                                 refractionAmount = safeA,
@@ -321,7 +375,7 @@ fun IosLiquidGlassCircleButton(
             Modifier
                 .fillMaxSize()
                 .clip(CircleShape)
-                .background(Color(0xD8222225))
+                .background(if (themeStyle == AppThemeStyle.OPAQUE) HandsetColors.BgElevated else HandsetColors.GlassFill)
                 .border(0.75.dp, rimBrush, CircleShape)
         }
 
@@ -464,7 +518,7 @@ fun IosLiquidGlassCircleButton(
 }
 
 /* ========================================================================== *
- * True 6-Tab Optical Liquid Glass Floating Navigation Bar
+ * Tab bar entries (the glass bar itself is in glass/LiquidTabs.kt)
  * ========================================================================== */
 
 @Immutable
@@ -474,649 +528,6 @@ data class GlassNavTabSpec<T>(
     val icon: ImageVector,
     val badgeCount: Int = 0,
 )
-
-private val NAV_CONTAINER_HEIGHT = 86.dp
-private val NAV_BAR_HEIGHT = 58.dp
-private val NAV_HORIZONTAL_INSET = 12.dp
-private val NAV_INNER_HORIZONTAL_PADDING = 4.dp
-private val NAV_IDLE_CAPSULE_HEIGHT = NAV_BAR_HEIGHT - 8.dp
-private val NAV_DROPLET_HEIGHT = 68.dp
-
-private fun navLerp(a: Float, b: Float, t: Float): Float = a + (b - a) * t
-
-private fun softLimitNav(value: Float, limit: Float, scale: Float): Float {
-    if (limit <= 0f || scale <= 0f) return 0f
-    val n = value / scale
-    return limit * (n / (1f + abs(n)))
-}
-
-private fun nearestNavIndex(x: Float, centers: FloatArray): Int {
-    var best = 0
-    var bestD = Float.MAX_VALUE
-    for (i in centers.indices) {
-        val d = abs(x - centers[i])
-        if (d < bestD) {
-            bestD = d
-            best = i
-        }
-    }
-    return best
-}
-
-private fun continuousNavIndex(centerX: Float, centers: FloatArray, allMeasured: Boolean, fallback: Int): Float {
-    val count = centers.size
-    if (!allMeasured || count == 0) return fallback.toFloat()
-    val first = centers[0]
-    val last = centers[count - 1]
-    val asc = last >= first
-    if (asc) {
-        if (centerX <= first) return 0f
-        if (centerX >= last) return (count - 1).toFloat()
-    } else {
-        if (centerX >= first) return 0f
-        if (centerX <= last) return (count - 1).toFloat()
-    }
-    for (i in 0 until count - 1) {
-        val c0 = centers[i]
-        val c1 = centers[i + 1]
-        if (c0 == c1) continue
-        val segMin = minOf(c0, c1)
-        val segMax = maxOf(c0, c1)
-        if (centerX in segMin..segMax) {
-            return (i + (centerX - c0) / (c1 - c0)).coerceIn(0f, (count - 1).toFloat())
-        }
-    }
-    return fallback.toFloat()
-}
-
-private class SixTabGlassPhysics(
-    tabCount: Int,
-    private val scope: CoroutineScope,
-) {
-    val centerXState = mutableFloatStateOf(0f)
-    val expandState = mutableFloatStateOf(0f)
-    val velNormState = mutableFloatStateOf(0f)
-    val jellyXState = mutableFloatStateOf(0f)
-    val jellyYState = mutableFloatStateOf(0f)
-    val tabCenters = FloatArray(tabCount)
-    val tabWidths = FloatArray(tabCount)
-
-    var allMeasured = false
-    var hasSnappedInitial = false
-    var barWidthPx = 0f
-    var activeIndex = 0
-    var isPointerDown = false
-    var isGlidingToInitialTouch = false
-    var hasMovedDuringGesture = false
-    var isFlightActive = false
-    var targetCenterX = 0f
-    var targetJellyX = 0f
-    var targetJellyY = 0f
-
-    private var velX = 0f
-    private var expandVel = 0f
-    private var jellyVelX = 0f
-    private var jellyVelY = 0f
-    private var filteredVelNorm = 0f
-    private var tickerJob: Job? = null
-
-    fun snapInitialIfReady() {
-        if (!allMeasured || hasSnappedInitial) return
-        val c = tabCenters[activeIndex]
-        centerXState.floatValue = c
-        targetCenterX = c
-        expandState.floatValue = 0f
-        velX = 0f
-        expandVel = 0f
-        jellyXState.floatValue = 0f
-        jellyYState.floatValue = 0f
-        velNormState.floatValue = 0f
-        hasSnappedInitial = true
-    }
-
-    fun onExternalActiveChanged(newIndex: Int) {
-        activeIndex = newIndex
-        if (!allMeasured) return
-        if (!hasSnappedInitial) {
-            snapInitialIfReady()
-            return
-        }
-        val dest = tabCenters[newIndex]
-        if (!isPointerDown && abs(centerXState.floatValue - dest) > 3f) {
-            targetCenterX = dest
-            isFlightActive = abs(dest - centerXState.floatValue) > 10f
-            wake()
-        }
-    }
-
-    fun onDown(rawX: Float, startedSlot: Int) {
-        if (!allMeasured) return
-        val minC = minOf(tabCenters.first(), tabCenters.last())
-        val maxC = maxOf(tabCenters.first(), tabCenters.last())
-        val clamped = rawX.coerceIn(minC, maxC)
-        val touched = nearestNavIndex(clamped, tabCenters)
-        isPointerDown = true
-        hasMovedDuringGesture = false
-        isGlidingToInitialTouch = touched != startedSlot
-        isFlightActive = false
-        targetCenterX = clamped
-        targetJellyX = 0f
-        targetJellyY = 0f
-        wake()
-    }
-
-    fun onPointerMove(rawX: Float, dragDyTotal: Float, maxJx: Float, maxJy: Float, vScale: Float) {
-        if (!allMeasured) return
-        val minC = minOf(tabCenters.first(), tabCenters.last())
-        val maxC = maxOf(tabCenters.first(), tabCenters.last())
-        val clamped = rawX.coerceIn(minC, maxC)
-        hasMovedDuringGesture = true
-        targetCenterX = clamped
-        if (abs(centerXState.floatValue - clamped) <= 14f) {
-            isGlidingToInitialTouch = false
-        }
-        val w = barWidthPx.coerceAtLeast(1f)
-        targetJellyX = softLimitNav(rawX - w * 0.5f, maxJx, w * 0.45f)
-        targetJellyY = softLimitNav(dragDyTotal, maxJy, vScale)
-        wake()
-    }
-
-    fun onUpOrCancel(commitSlot: Int) {
-        isPointerDown = false
-        isGlidingToInitialTouch = false
-        targetJellyX = 0f
-        targetJellyY = 0f
-        if (!allMeasured) return
-        val dest = tabCenters[commitSlot]
-        targetCenterX = dest
-        isFlightActive = abs(dest - centerXState.floatValue) > 10f
-        wake()
-    }
-
-    private fun wake() {
-        if (tickerJob?.isActive == true) return
-        tickerJob = scope.launch {
-            var lastNanos = -1L
-            while (isActive) {
-                var cont = false
-                withFrameNanos { frameNanos ->
-                    val rawDt = if (lastNanos < 0L) 1f / 120f else (frameNanos - lastNanos) / 1_000_000_000f
-                    lastNanos = frameNanos
-                    cont = stepPhysics(rawDt.coerceIn(0.001f, 0.032f))
-                }
-                if (!cont) break
-            }
-        }
-    }
-
-    private fun stepPhysics(dt: Float): Boolean {
-        val omega = if (isPointerDown) 27f else 22f
-        val xErr = centerXState.floatValue - targetCenterX
-        val nextX = centerXState.floatValue + velX * dt
-        val nextVx = (velX - omega * omega * xErr * dt) * kotlin.math.exp(-2f * omega * dt)
-        val dampedX = nextX + (targetCenterX - nextX) * (1f - kotlin.math.exp(-omega * dt * 0.25f))
-        centerXState.floatValue = dampedX
-        velX = nextVx
-
-        val rawNorm = (velX / 2200f).coerceIn(-1f, 1f)
-        filteredVelNorm += (rawNorm - filteredVelNorm) * (1f - kotlin.math.exp(-24f * dt))
-        velNormState.floatValue = filteredVelNorm
-
-        val expTarget = if (isPointerDown || isFlightActive) 1f else 0f
-        val expOmega = if (expTarget > expandState.floatValue) 30f else 17f
-        val expErr = expandState.floatValue - expTarget
-        expandState.floatValue = (expandState.floatValue + expandVel * dt).coerceIn(0f, 1.04f)
-        expandVel = (expandVel - expOmega * expOmega * expErr * dt) * kotlin.math.exp(-2f * expOmega * dt)
-        if (isFlightActive && abs(centerXState.floatValue - targetCenterX) < 16f && abs(velX) < 140f) {
-            isFlightActive = false
-        }
-
-        val jOmega = if (isPointerDown) 28f else 20f
-        val jErrX = jellyXState.floatValue - targetJellyX
-        jellyXState.floatValue += jellyVelX * dt
-        jellyVelX = (jellyVelX - jOmega * jOmega * jErrX * dt) * kotlin.math.exp(-2f * jOmega * dt)
-        val jErrY = jellyYState.floatValue - targetJellyY
-        jellyYState.floatValue += jellyVelY * dt
-        jellyVelY = (jellyVelY - jOmega * jOmega * jErrY * dt) * kotlin.math.exp(-2f * jOmega * dt)
-
-        val moving = abs(centerXState.floatValue - targetCenterX) > 0.35f ||
-            abs(velX) > 2f ||
-            abs(expandState.floatValue - expTarget) > 0.002f ||
-            abs(expandVel) > 0.01f ||
-            abs(jellyXState.floatValue - targetJellyX) > 0.25f ||
-            abs(jellyYState.floatValue - targetJellyY) > 0.25f
-        if (!moving) {
-            centerXState.floatValue = targetCenterX
-            expandState.floatValue = expTarget
-            velX = 0f
-            expandVel = 0f
-            velNormState.floatValue = 0f
-            jellyXState.floatValue = targetJellyX
-            jellyYState.floatValue = targetJellyY
-        }
-        return moving || isPointerDown || isFlightActive
-    }
-}
-
-@Composable
-fun <T> IosLiquidGlassNavBar(
-    tabs: List<GlassNavTabSpec<T>>,
-    selected: T,
-    onSelect: (T) -> Unit,
-    screenBackdrop: Backdrop?,
-    modifier: Modifier = Modifier,
-) {
-    val count = tabs.size
-    if (count == 0) return
-    val activeIndex = tabs.indexOfFirst { it.value == selected }.coerceAtLeast(0)
-    val scope = rememberCoroutineScope()
-    val density = LocalDensity.current
-    val sounds = LocalHandsetSounds.current
-    val haptic = LocalHapticFeedback.current
-    val physics = remember(count) { SixTabGlassPhysics(count, scope) }
-    val currentOnSelect by rememberUpdatedState(onSelect)
-    val currentTabs by rememberUpdatedState(tabs)
-
-    val tabsBackdrop = rememberLayerBackdrop()
-    var barWidthPx by remember { mutableFloatStateOf(0f) }
-    var slotWidthPx by remember { mutableFloatStateOf(0f) }
-    var allMeasured by remember { mutableStateOf(false) }
-
-    LaunchedEffect(activeIndex) {
-        physics.onExternalActiveChanged(activeIndex)
-    }
-
-    val idleWidthPx = slotWidthPx.coerceAtLeast(1f)
-    val activeWidthPx = (slotWidthPx * 1.18f).coerceAtLeast(1f)
-    val idleWidth = with(density) { idleWidthPx.toDp() }
-    val idleHeightPx = with(density) { NAV_IDLE_CAPSULE_HEIGHT.toPx() }
-    val activeHeightPx = with(density) { NAV_DROPLET_HEIGHT.toPx() }
-    val innerPadPx = with(density) { NAV_INNER_HORIZONTAL_PADDING.toPx() }
-    val maxJellyXPx = with(density) { 8.dp.toPx() }
-    val maxJellyYPx = with(density) { 3.dp.toPx() }
-    val verticalJellyScalePx = with(density) { 96.dp.toPx() }
-
-    val themeStyle = LocalAppThemeStyle.current
-    val useGlass = themeStyle.usesGlassBlur
-    val glassSurfaceColor = when (themeStyle) {
-        AppThemeStyle.LIQUID_GLASS -> Color(0xFF141416).copy(alpha = 0.64f)
-        AppThemeStyle.NORMAL -> Color(0xF2151518)
-        AppThemeStyle.MATERIAL -> Color(0xF51E2027)
-    }
-    val idlePillTint = if (themeStyle == AppThemeStyle.MATERIAL) Color(0xFF33353C) else Color.White.copy(alpha = 0.14f)
-    val activeTint = if (themeStyle == AppThemeStyle.MATERIAL) MaterialTheme.colorScheme.primary else HandsetColors.AccentBlue
-    val inactiveTint = Color.White.copy(alpha = 0.86f)
-
-    val expandActive = physics.expandState.floatValue > 0.002f
-
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(NAV_CONTAINER_HEIGHT),
-        contentAlignment = Alignment.Center,
-    ) {
-        // Layer 1: Backdrop-blurred glass capsule + resting pill + crisp tab labels
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .then(
-                    if (useGlass && allMeasured && expandActive) {
-                        Modifier.layerBackdrop(tabsBackdrop)
-                    } else {
-                        Modifier
-                    },
-                ),
-            contentAlignment = Alignment.Center,
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = NAV_HORIZONTAL_INSET)
-                    .height(NAV_BAR_HEIGHT)
-                    .onSizeChanged { barWidthPx = it.width.toFloat(); physics.barWidthPx = it.width.toFloat() }
-                    .graphicsLayer {
-                        val expand = physics.expandState.floatValue.coerceIn(0f, 1f)
-                        translationX = physics.jellyXState.floatValue * expand
-                        translationY = physics.jellyYState.floatValue * expand
-                    },
-            ) {
-                if (useGlass && screenBackdrop != null) {
-                    Box(
-                        Modifier
-                            .fillMaxSize()
-                            .drawBackdrop(
-                                backdrop = screenBackdrop,
-                                shape = { CircleShape },
-                                effects = {
-                                    vibrancy()
-                                    blur(20.dp.toPx())
-                                    val safeH = 14.dp.toPx().coerceAtMost(size.minDimension * 0.34f)
-                                    val safeA = 24.dp.toPx()
-                                    if (safeH >= 0.75f && safeA >= 0.75f) {
-                                        lens(
-                                            refractionHeight = safeH,
-                                            refractionAmount = safeA,
-                                            depthEffect = true,
-                                            chromaticAberration = true,
-                                        )
-                                    }
-                                },
-                                highlight = { null },
-                                shadow = {
-                                    Shadow(
-                                        radius = 16.dp,
-                                        offset = DpOffset(0.dp, 6.dp),
-                                        color = Color.Black.copy(alpha = 0.42f),
-                                    )
-                                },
-                                onDrawSurface = {
-                                    drawRect(glassSurfaceColor)
-                                    drawRect(
-                                        Brush.verticalGradient(
-                                            listOf(
-                                                Color.White.copy(alpha = 0.08f),
-                                                Color.Transparent,
-                                            ),
-                                        ),
-                                    )
-                                },
-                            ),
-                    )
-                } else {
-                    Box(
-                        Modifier
-                            .fillMaxSize()
-                            .clip(CircleShape)
-                            .background(glassSurfaceColor)
-                            .border(
-                                width = 0.6.dp,
-                                color = if (themeStyle == AppThemeStyle.MATERIAL) Color.White.copy(alpha = 0.10f) else Color.White.copy(alpha = 0.16f),
-                                shape = CircleShape,
-                            ),
-                    )
-                }
-            }
-
-            if (allMeasured) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = NAV_HORIZONTAL_INSET)
-                        .height(NAV_BAR_HEIGHT)
-                        .graphicsLayer {
-                            val expand = physics.expandState.floatValue.coerceIn(0f, 1f)
-                            translationX = physics.jellyXState.floatValue * expand
-                            translationY = physics.jellyYState.floatValue * expand
-                        },
-                    contentAlignment = AbsoluteAlignment.CenterLeft,
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .width(idleWidth)
-                            .height(NAV_IDLE_CAPSULE_HEIGHT)
-                            .graphicsLayer {
-                                val cx = physics.centerXState.floatValue
-                                val expand = physics.expandState.floatValue.coerceIn(0f, 1f)
-                                val vNorm = abs(physics.velNormState.floatValue)
-                                translationX = cx - idleWidthPx * 0.5f
-                                scaleX = 1f + vNorm * 0.06f
-                                alpha = (1f - expand * 3f).coerceIn(0f, 1f)
-                            }
-                            .drawBehind {
-                                val r = (size.minDimension * 0.5f - 1.5f).coerceAtLeast(0f)
-                                drawRoundRect(color = idlePillTint, cornerRadius = CornerRadius(r, r))
-                            },
-                    )
-                }
-            }
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = NAV_HORIZONTAL_INSET)
-                    .height(NAV_BAR_HEIGHT)
-                    .graphicsLayer {
-                        val expand = physics.expandState.floatValue.coerceIn(0f, 1f)
-                        translationX = physics.jellyXState.floatValue * expand
-                        translationY = physics.jellyYState.floatValue * expand
-                    }
-                    .pointerInput(count) {
-                        awaitEachGesture {
-                            val down = awaitFirstDown(requireUnconsumed = false)
-                            val minC = if (physics.allMeasured) minOf(physics.tabCenters.first(), physics.tabCenters.last()) else 0f
-                            val maxC = if (physics.allMeasured) maxOf(physics.tabCenters.first(), physics.tabCenters.last()) else size.width.toFloat()
-                            physics.onDown(down.position.x, physics.activeIndex)
-
-                            var prevX = down.position.x
-                            var prevY = down.position.y
-                            var cumDy = 0f
-                            var lastX = down.position.x.coerceIn(minC, maxC)
-                            var ok = true
-                            try {
-                                while (true) {
-                                    val event = awaitPointerEvent(PointerEventPass.Main)
-                                    val ch = event.changes.firstOrNull { it.id == down.id }
-                                        ?: event.changes.firstOrNull()
-                                        ?: break
-                                    if (ch.changedToUpIgnoreConsumed() || !ch.pressed) {
-                                        lastX = ch.position.x.coerceIn(minC, maxC)
-                                        break
-                                    }
-                                    val dx = ch.position.x - prevX
-                                    val dy = ch.position.y - prevY
-                                    prevX = ch.position.x
-                                    prevY = ch.position.y
-                                    cumDy += dy
-                                    lastX = ch.position.x.coerceIn(minC, maxC)
-                                    if (physics.hasMovedDuringGesture || abs(dx) > 0.25f || abs(dy) > 0.25f) {
-                                        ch.consume()
-                                        physics.onPointerMove(ch.position.x, cumDy, maxJellyXPx, maxJellyYPx, verticalJellyScalePx)
-                                    }
-                                }
-                            } catch (ce: CancellationException) {
-                                ok = false
-                                throw ce
-                            } finally {
-                                val finalSlot = if (physics.allMeasured) {
-                                    nearestNavIndex(if (ok) lastX else physics.centerXState.floatValue, physics.tabCenters)
-                                } else physics.activeIndex
-                                physics.onUpOrCancel(finalSlot)
-                                if (ok) {
-                                    val nextTab = currentTabs[finalSlot]
-                                    if (nextTab.value != currentTabs[physics.activeIndex].value) {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    }
-                                    sounds?.play(HandsetSoundEvent.DOCK_SWITCH)
-                                    currentOnSelect(nextTab.value)
-                                }
-                            }
-                        }
-                    }
-                    .padding(horizontal = NAV_INNER_HORIZONTAL_PADDING),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                tabs.forEachIndexed { slotIndex, tab ->
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight()
-                            .onGloballyPositioned { coords ->
-                                val w = coords.size.width.toFloat()
-                                val center = coords.positionInParent().x + innerPadPx + w * 0.5f
-                                physics.tabCenters[slotIndex] = center
-                                physics.tabWidths[slotIndex] = w
-                                val ready = (0 until count).all { physics.tabWidths[it] > 0f } && barWidthPx > 0f
-                                if (ready) {
-                                    physics.allMeasured = true
-                                    slotWidthPx = physics.tabWidths[0]
-                                    if (!allMeasured) allMeasured = true
-                                    physics.snapInitialIfReady()
-                                    if (!physics.isPointerDown && !physics.isFlightActive) {
-                                        physics.targetCenterX = physics.tabCenters[physics.activeIndex]
-                                        physics.centerXState.floatValue = physics.targetCenterX
-                                    }
-                                }
-                            }
-                            .graphicsLayer {
-                                val cur = continuousNavIndex(
-                                    physics.centerXState.floatValue,
-                                    physics.tabCenters,
-                                    physics.allMeasured,
-                                    activeIndex,
-                                )
-                                val w = (1f - abs(slotIndex - cur)).coerceIn(0f, 1f)
-                                val s = navLerp(1f, 1.07f, w * physics.expandState.floatValue.coerceIn(0f, 1f))
-                                scaleX = s
-                                scaleY = s
-                            },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        val isAct = slotIndex == activeIndex
-                        Box(contentAlignment = Alignment.TopEnd) {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.Center,
-                                modifier = Modifier.padding(horizontal = 2.dp),
-                            ) {
-                                Icon(
-                                    imageVector = tab.icon,
-                                    contentDescription = tab.label,
-                                    tint = if (isAct) activeTint else inactiveTint,
-                                    modifier = Modifier.size(19.dp),
-                                )
-                                Spacer(Modifier.height(2.dp))
-                                Text(
-                                    text = tab.label,
-                                    color = if (isAct) activeTint else inactiveTint,
-                                    fontSize = 9.5.sp,
-                                    lineHeight = 11.sp,
-                                    fontWeight = if (isAct) FontWeight.SemiBold else FontWeight.Medium,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    overflow = TextOverflow.Ellipsis,
-                                    textAlign = TextAlign.Center,
-                                )
-                            }
-                            if (tab.badgeCount > 0) {
-                                Box(
-                                    modifier = Modifier
-                                        .offset(x = 5.dp, y = (-2).dp)
-                                        .defaultMinSize(minWidth = 15.dp, minHeight = 15.dp)
-                                        .clip(CircleShape)
-                                        .background(Color(0xFFFF3B30))
-                                        .border(1.dp, Color(0xFF141416), CircleShape)
-                                        .padding(horizontal = 4.dp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Text(
-                                        text = if (tab.badgeCount > 99) "99" else tab.badgeCount.toString(),
-                                        color = Color.White,
-                                        fontSize = 9.sp,
-                                        lineHeight = 11.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // Specular outer glass rim
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = NAV_HORIZONTAL_INSET)
-                .height(NAV_BAR_HEIGHT)
-                .graphicsLayer {
-                    val expand = physics.expandState.floatValue.coerceIn(0f, 1f)
-                    translationX = physics.jellyXState.floatValue * expand
-                    translationY = physics.jellyYState.floatValue * expand
-                }
-                .border(
-                    width = 0.75.dp,
-                    brush = Brush.verticalGradient(
-                        listOf(
-                            Color.White.copy(alpha = 0.56f),
-                            Color.White.copy(alpha = 0.16f),
-                        ),
-                    ),
-                    shape = CircleShape,
-                ),
-        )
-
-        // Layer 2: Continuous refractive optical droplet sliding along the finger
-        if (useGlass && allMeasured && expandActive) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = NAV_HORIZONTAL_INSET)
-                    .graphicsLayer {
-                        val expand = physics.expandState.floatValue.coerceIn(0f, 1f)
-                        translationX = physics.jellyXState.floatValue * expand
-                        translationY = physics.jellyYState.floatValue * expand
-                    },
-                contentAlignment = AbsoluteAlignment.CenterLeft,
-            ) {
-                Box(
-                    modifier = Modifier
-                        .layout { measurable, _ ->
-                            val e = physics.expandState.floatValue.coerceIn(0f, 1f)
-                            val v = abs(physics.velNormState.floatValue)
-                            val w = (navLerp(idleWidthPx, activeWidthPx, e) * (1f + v * 0.14f * e)).roundToInt().coerceAtLeast(1)
-                            val h = (navLerp(idleHeightPx, activeHeightPx, e) * (1f - v * 0.06f * e)).roundToInt().coerceAtLeast(1)
-                            val placeable = measurable.measure(Constraints.fixed(w, h))
-                            layout(w, h) { placeable.place(0, 0) }
-                        }
-                        .graphicsLayer {
-                            clip = false
-                            val cx = physics.centerXState.floatValue
-                            val e = physics.expandState.floatValue.coerceIn(0f, 1f)
-                            val v = abs(physics.velNormState.floatValue)
-                            val w = navLerp(idleWidthPx, activeWidthPx, e) * (1f + v * 0.14f * e)
-                            translationX = cx - w * 0.5f
-                        }
-                        .drawBackdrop(
-                            backdrop = tabsBackdrop,
-                            shape = { CircleShape },
-                            effects = {
-                                val e = physics.expandState.floatValue.coerceIn(0f, 1f)
-                                if (e > 0.02f) vibrancy()
-                                val safeH = (18.dp.toPx() * e).coerceAtMost(size.minDimension * 0.34f)
-                                val safeA = (28.dp.toPx() * e).coerceAtMost(size.minDimension * 0.48f)
-                                if (safeH >= 0.75f && safeA >= 0.75f) {
-                                    lens(
-                                        refractionHeight = safeH,
-                                        refractionAmount = safeA,
-                                        depthEffect = true,
-                                        chromaticAberration = true,
-                                    )
-                                }
-                            },
-                            highlight = {
-                                val e = physics.expandState.floatValue.coerceIn(0f, 1f)
-                                if (e > 0.02f) {
-                                    Highlight(width = 0.75.dp, alpha = (0.9f * e).coerceIn(0f, 1f), style = HighlightStyle.Default)
-                                } else null
-                            },
-                            shadow = {
-                                val e = physics.expandState.floatValue.coerceIn(0f, 1f)
-                                if (e > 0.02f) {
-                                    Shadow(radius = 10.dp, offset = DpOffset(0.dp, 3.dp), color = Color.Black.copy(alpha = 0.2f * e))
-                                } else null
-                            },
-                            onDrawSurface = {
-                                val e = physics.expandState.floatValue.coerceIn(0f, 1f)
-                                drawRect(Color.White.copy(alpha = 0.06f * e))
-                            },
-                        ),
-                )
-            }
-        }
-    }
-}
 
 /* ========================================================================== *
  * Sticky Liquid Glass Search Pill
@@ -1129,12 +540,32 @@ fun LiquidGlassSearchPill(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    if (LocalAppThemeStyle.current == AppThemeStyle.MATERIAL) {
+        Surface(
+            onClick = onClick,
+            modifier = modifier.fillMaxWidth().height(52.dp),
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        ) {
+            Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Rounded.Search, contentDescription = null)
+                Spacer(Modifier.width(16.dp))
+                Text(
+                    placeholder,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        return
+    }
     val themeStyle = LocalAppThemeStyle.current
     val useGlass = themeStyle.usesGlassBlur
     val bgTint = when (themeStyle) {
-        AppThemeStyle.LIQUID_GLASS -> Color(0xFF1C1C1E).copy(alpha = 0.62f)
-        AppThemeStyle.NORMAL -> Color(0xEB1C1C1E)
-        AppThemeStyle.MATERIAL -> Color(0xFF23252D)
+        AppThemeStyle.LIQUID_GLASS, AppThemeStyle.FROSTED -> HandsetColors.BgSurface.copy(alpha = 0.62f)
+        AppThemeStyle.OPAQUE, AppThemeStyle.MATERIAL -> HandsetColors.BgElevated
     }
     val rim = Brush.verticalGradient(
         listOf(Color.White.copy(alpha = 0.26f), Color.White.copy(alpha = 0.06f)),
@@ -1148,7 +579,7 @@ fun LiquidGlassSearchPill(
                 blur(16.dp.toPx())
                 val safeH = 10.dp.toPx().coerceAtMost(size.minDimension * 0.34f)
                 val safeA = 18.dp.toPx()
-                if (safeH >= 0.75f && safeA >= 0.75f) {
+                if (themeStyle.usesLens && safeH >= 0.75f && safeA >= 0.75f) {
                     lens(safeH, safeA, depthEffect = true, chromaticAberration = false)
                 }
             },
@@ -1159,7 +590,7 @@ fun LiquidGlassSearchPill(
     } else {
         Modifier
             .clip(CircleShape)
-            .background(Color(0xEB1C1C1E))
+            .background(if (themeStyle == AppThemeStyle.OPAQUE) HandsetColors.BgElevated else HandsetColors.DockBg)
             .border(0.6.dp, rim, CircleShape)
     }
 
@@ -1203,54 +634,24 @@ fun IosLiquidSwitch(
 ) {
     val sounds = LocalHandsetSounds.current
     val haptic = LocalHapticFeedback.current
-    val progress by animateFloatAsState(
-        targetValue = if (checked) 1f else 0f,
-        animationSpec = spring(dampingRatio = 0.72f, stiffness = 460f),
-        label = "iosSwitch",
-    )
-    var pressed by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(
-        targetValue = if (pressed) 1.08f else 1f,
-        animationSpec = spring(dampingRatio = 0.65f, stiffness = 480f),
-        label = "iosSwitchScale",
-    )
-
-    Box(
-        modifier = modifier
-            .size(width = 58.dp, height = 30.dp)
-            .graphicsLayer { scaleX = scale; scaleY = scale }
-            .clip(CircleShape)
-            .background(
-                androidx.compose.ui.graphics.lerp(
-                    Color(0xFF39393D),
-                    Color(0xFF30D158),
-                    progress,
-                ),
-            )
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                role = Role.Switch,
-            ) {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                sounds?.tap()
-                onCheckedChange(!checked)
-            }
-            .padding(2.5.dp),
-        contentAlignment = Alignment.CenterStart,
-    ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val thumbW = 33.dp.toPx()
-            val thumbH = size.height
-            val maxX = (size.width - thumbW).coerceAtLeast(0f)
-            val x = maxX * progress
-            drawRoundRect(
-                color = Color.White,
-                topLeft = Offset(x, 0f),
-                size = Size(thumbW, thumbH),
-                cornerRadius = CornerRadius(thumbH * 0.5f, thumbH * 0.5f),
-            )
-        }
+    val change = { on: Boolean ->
+        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        sounds?.tap()
+        onCheckedChange(on)
+    }
+    if (LocalAppThemeStyle.current == AppThemeStyle.MATERIAL) {
+        Switch(
+            checked = checked,
+            onCheckedChange = change,
+            modifier = modifier,
+            thumbContent = if (checked) {
+                { Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(SwitchDefaults.IconSize)) }
+            } else {
+                null
+            },
+        )
+    } else {
+        LiquidToggle(checked = checked, onCheckedChange = change, modifier = modifier)
     }
 }
 
@@ -1280,15 +681,27 @@ fun <T> IosCategoryPillRow(
     ) {
         items(items, key = { it.label }) { item ->
             val isSelected = item.value == selected
-            val bg = if (isSelected) HandsetColors.AccentBlue else Color.White.copy(alpha = 0.10f)
-            val border = if (isSelected) Color.White.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.14f)
-            val fg = Color.White
+            if (LocalAppThemeStyle.current == AppThemeStyle.MATERIAL) {
+                FilterChip(
+                    selected = isSelected,
+                    onClick = {
+                        sounds?.tap()
+                        onSelect(item.value)
+                    },
+                    label = { Text(item.label) },
+                    leadingIcon = { Icon(item.icon, contentDescription = null, modifier = Modifier.size(FilterChipDefaults.IconSize)) },
+                )
+                return@items
+            }
+            val bg = if (isSelected) HandsetColors.AccentBlue else HandsetColors.InkPrimary.copy(alpha = 0.10f)
+            val fg = if (isSelected) HandsetColors.OnAccent else HandsetColors.InkPrimary
             Row(
                 modifier = Modifier
                     .height(38.dp)
+                    .liquidPress()
                     .clip(CircleShape)
                     .background(bg)
-                    .border(0.5.dp, border, CircleShape)
+                    .glassRim(CircleShape)
                     .clickable {
                         sounds?.tap()
                         onSelect(item.value)
@@ -1316,46 +729,60 @@ fun <T> IosCategoryPillRow(
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun IosSegmentedControl(
     options: List<String>,
     selectedIndex: Int,
     onSelect: (Int) -> Unit,
+    icons: List<ImageVector>,
     modifier: Modifier = Modifier,
 ) {
     val sounds = LocalHandsetSounds.current
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(38.dp)
-            .clip(CircleShape)
-            .background(Color(0xFF1C1C1E))
-            .border(0.5.dp, Color.White.copy(alpha = 0.10f), CircleShape)
-            .padding(3.dp),
-    ) {
-        Row(modifier = Modifier.fillMaxSize()) {
-            options.forEachIndexed { idx, label ->
-                val active = idx == selectedIndex
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                        .clip(CircleShape)
-                        .background(if (active) Color(0xFF2C2C2E) else Color.Transparent)
-                        .clickable {
-                            sounds?.tap()
-                            onSelect(idx)
-                        },
-                    contentAlignment = Alignment.Center,
+    val select = { index: Int ->
+        sounds?.tap()
+        onSelect(index)
+    }
+    val selected = selectedIndex.coerceIn(0, options.lastIndex)
+    when (LocalAppThemeStyle.current) {
+        // The same control as the main tab bar.
+        // The same glass bar as the main tabs, over a soft glow so the droplet has something to bend.
+        AppThemeStyle.LIQUID_GLASS, AppThemeStyle.FROSTED, AppThemeStyle.OPAQUE -> {
+            val base = HandsetColors.BgSurface
+            val glow = HandsetColors.AccentBlue.copy(alpha = 0.16f)
+            LiquidTabBar(
+                tabs = options.mapIndexed { i, label -> GlassNavTabSpec(i, label, icons[i]) },
+                selected = selected,
+                onSelect = select,
+                backdrop = rememberCanvasBackdrop {
+                    drawRect(base)
+                    drawRect(Brush.horizontalGradient(listOf(Color.Transparent, glow, Color.Transparent)))
+                },
+                modifier = modifier.fillMaxWidth(),
+            )
+        }
+        // Material 3 Expressive connected button group: the chosen button rounds out as it is picked.
+        AppThemeStyle.MATERIAL -> Row(
+            modifier = modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
+        ) {
+            options.forEachIndexed { index, label ->
+                ToggleButton(
+                    checked = index == selected,
+                    onCheckedChange = { select(index) },
+                    modifier = Modifier.weight(1f).height(56.dp).semantics { role = Role.Tab },
+                    shapes = when (index) {
+                        0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
+                        options.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
+                        else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
+                    },
+                    contentPadding = PaddingValues(horizontal = 2.dp),
                 ) {
-                    Text(
-                        text = label,
-                        color = if (active) Color.White else HandsetColors.InkSecondary,
-                        fontSize = 13.5.sp,
-                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Icon(icons[index], contentDescription = null, modifier = Modifier.size(20.dp))
+                        Spacer(Modifier.height(3.dp))
+                        Text(label, style = HandsetType.TileLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
                 }
             }
         }
@@ -1372,15 +799,15 @@ fun IosGroupedCard(
     cornerRadius: Dp = 22.dp,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    val shape = RoundedCornerShape(cornerRadius)
-    val themeStyle = LocalAppThemeStyle.current
-    val bgColor = if (themeStyle == AppThemeStyle.MATERIAL) Color(0xFF1E2027) else Color(0xFF1C1C1E)
+    val material = LocalAppThemeStyle.current == AppThemeStyle.MATERIAL
+    val shape = if (material) MaterialTheme.shapes.large else RoundedCornerShape(cornerRadius)
     Column(
         modifier = modifier
             .fillMaxWidth()
+            .reveal(1)
             .clip(shape)
-            .background(bgColor)
-            .border(0.5.dp, Color.White.copy(alpha = 0.08f), shape),
+            .background(HandsetColors.BgSurface)
+            .then(if (material) Modifier else Modifier.glassRim(shape)),
         content = content,
     )
 }
@@ -1390,6 +817,15 @@ fun IosSectionTitle(
     text: String,
     modifier: Modifier = Modifier,
 ) {
+    if (LocalAppThemeStyle.current == AppThemeStyle.MATERIAL) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = modifier.padding(horizontal = 24.dp, vertical = 8.dp),
+        )
+        return
+    }
     Text(
         text = text.uppercase(),
         color = HandsetColors.InkSecondary,
@@ -1398,6 +834,27 @@ fun IosSectionTitle(
         letterSpacing = 0.5.sp,
         modifier = modifier.padding(horizontal = 24.dp, vertical = 6.dp),
     )
+}
+
+/** A row icon on one of Material 3's shapes, in a tonal color picked from the row's name. */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun ShapedIcon(icon: ImageVector, key: String) {
+    val scheme = MaterialTheme.colorScheme
+    val pick = Math.floorMod(key.hashCode(), 3)
+    val shape = when (pick) {
+        0 -> MaterialShapes.Cookie9Sided
+        1 -> MaterialShapes.Clover4Leaf
+        else -> MaterialShapes.Sunny
+    }.toShape()
+    val (container, ink) = when (pick) {
+        0 -> scheme.primaryContainer to scheme.onPrimaryContainer
+        1 -> scheme.secondaryContainer to scheme.onSecondaryContainer
+        else -> scheme.tertiaryContainer to scheme.onTertiaryContainer
+    }
+    Box(Modifier.size(40.dp).clip(shape).background(container), contentAlignment = Alignment.Center) {
+        Icon(icon, contentDescription = null, tint = ink, modifier = Modifier.size(20.dp))
+    }
 }
 
 @Composable
@@ -1413,8 +870,34 @@ fun IosGroupedNavigationRow(
     showDivider: Boolean = true,
     onClick: (() -> Unit)? = null,
     trailing: (@Composable () -> Unit)? = null,
+    leading: (@Composable () -> Unit)? = null,
 ) {
     val sounds = LocalHandsetSounds.current
+    if (LocalAppThemeStyle.current == AppThemeStyle.MATERIAL) {
+        Column(modifier.fillMaxWidth()) {
+            ListItem(
+                headlineContent = { Text(title, color = titleColor, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                modifier = if (onClick != null) {
+                    Modifier.clickable {
+                        sounds?.tap()
+                        onClick()
+                    }
+                } else {
+                    Modifier
+                },
+                leadingContent = leading ?: icon?.let { { ShapedIcon(it, title) } },
+                trailingContent = trailing ?: {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (!valueText.isNullOrBlank()) Text(valueText, color = valueColor, maxLines = 1)
+                        if (showChevron) Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = null)
+                    }
+                },
+                colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+            )
+            if (showDivider) HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+        }
+        return
+    }
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -1433,7 +916,10 @@ fun IosGroupedNavigationRow(
                 .padding(horizontal = 16.dp, vertical = 13.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (icon != null) {
+            if (leading != null) {
+                leading()
+                Spacer(Modifier.width(12.dp))
+            } else if (icon != null) {
                 Box(
                     modifier = Modifier
                         .size(29.dp)
@@ -1489,7 +975,7 @@ fun IosGroupedNavigationRow(
                     .fillMaxWidth()
                     .padding(start = if (icon != null) 57.dp else 16.dp)
                     .height(0.5.dp)
-                    .background(Color.White.copy(alpha = 0.09f)),
+                    .background(HandsetColors.InkPrimary.copy(alpha = 0.09f)),
             )
         }
     }
@@ -1507,6 +993,7 @@ enum class ActionPillVariant {
     MUTED,
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun IosAppActionPill(
     label: String,
@@ -1518,18 +1005,28 @@ fun IosAppActionPill(
     onCancel: (() -> Unit)? = null,
 ) {
     val sounds = LocalHandsetSounds.current
-    val interactionSource = remember { MutableInteractionSource() }
-    val pressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (pressed && enabled) 0.94f else 1f,
-        animationSpec = spring(dampingRatio = 0.72f, stiffness = 480f),
-        label = "actionPillScale",
-    )
-
     val isDownloading = progress is AppInstallProgress.Downloading
     val isConnectingOrVerifying = progress is AppInstallProgress.VerifyingSignature || progress is AppInstallProgress.Installing
 
     if ((isDownloading || isConnectingOrVerifying) && onCancel != null) {
+        if (LocalAppThemeStyle.current == AppThemeStyle.MATERIAL) {
+            Box(
+                modifier = modifier.size(40.dp).clip(CircleShape).clickable(enabled = isDownloading) {
+                    sounds?.tap()
+                    onCancel()
+                },
+                contentAlignment = Alignment.Center,
+            ) {
+                if (progress is AppInstallProgress.Downloading) {
+                    val sweep by animateFloatAsState(progress.fraction.coerceIn(0.02f, 1f), label = "wavyRing")
+                    CircularWavyProgressIndicator(progress = { sweep }, modifier = Modifier.size(36.dp))
+                    Box(Modifier.size(9.dp).clip(RoundedCornerShape(2.dp)).background(MaterialTheme.colorScheme.primary))
+                } else {
+                    LoadingIndicator(Modifier.size(36.dp))
+                }
+            }
+            return
+        }
         val ringBlue = if (variant == ActionPillVariant.HERO_TRANSLUCENT) Color.White else HandsetColors.AccentBlue
         val track = ringBlue.copy(alpha = 0.25f)
         val frac = when (progress) {
@@ -1583,25 +1080,48 @@ fun IosAppActionPill(
     }
 
     val (bg, textColor) = when (variant) {
-        ActionPillVariant.PRIMARY_BLUE -> HandsetColors.AccentBlue to Color.White
-        ActionPillVariant.SECONDARY_GRAY -> Color(0xFF2C2C2E) to HandsetColors.AccentBlue
+        ActionPillVariant.PRIMARY_BLUE -> HandsetColors.AccentBlue to HandsetColors.OnAccent
+        ActionPillVariant.SECONDARY_GRAY -> HandsetColors.BgElevated to HandsetColors.AccentBlue
         ActionPillVariant.HERO_TRANSLUCENT -> Color.White.copy(alpha = 0.24f) to Color.White
         ActionPillVariant.DONE_GREEN -> Color(0xFF30D158).copy(alpha = 0.16f) to Color(0xFF30D158)
-        ActionPillVariant.MUTED -> Color(0xFF2C2C2E) to HandsetColors.InkSecondary
+        ActionPillVariant.MUTED -> HandsetColors.BgElevated to HandsetColors.InkSecondary
+    }
+
+    if (LocalAppThemeStyle.current == AppThemeStyle.MATERIAL) {
+        val press = {
+            sounds?.tap()
+            onClick()
+        }
+        val size = modifier.defaultMinSize(minWidth = 72.dp).height(36.dp)
+        val inside = PaddingValues(horizontal = 16.dp)
+        val text: @Composable RowScope.() -> Unit = { Text(label, maxLines = 1, softWrap = false) }
+        when (variant) {
+            ActionPillVariant.PRIMARY_BLUE ->
+                Button(onClick = press, shapes = ButtonDefaults.shapes(), enabled = enabled, modifier = size, contentPadding = inside, content = text)
+            ActionPillVariant.HERO_TRANSLUCENT -> FilledTonalButton(
+                onClick = press,
+                shapes = ButtonDefaults.shapes(),
+                enabled = enabled,
+                modifier = size,
+                contentPadding = inside,
+                colors = ButtonDefaults.filledTonalButtonColors(containerColor = bg, contentColor = textColor),
+                content = text,
+            )
+            else -> FilledTonalButton(onClick = press, shapes = ButtonDefaults.shapes(), enabled = enabled, modifier = size, contentPadding = inside, content = text)
+        }
+        return
     }
 
     Box(
         modifier = modifier
             .defaultMinSize(minWidth = 68.dp, minHeight = 30.dp)
-            .graphicsLayer { scaleX = scale; scaleY = scale }
+            .liquidPress(enabled)
             .clip(CircleShape)
             .background(bg)
+            .glassRim(CircleShape)
             .then(
                 if (enabled) {
-                    Modifier.clickable(
-                        interactionSource = interactionSource,
-                        indication = null,
-                    ) {
+                    Modifier.clickable(interactionSource = null, indication = null) {
                         sounds?.tap()
                         onClick()
                     }
@@ -1775,7 +1295,8 @@ fun IosExpandableSheetOverlay(
         val sheetBackdrop = rememberLayerBackdrop()
         val themeStyle = LocalAppThemeStyle.current
         val useGlass = themeStyle.usesGlassBlur
-        val sheetBg = if (themeStyle == AppThemeStyle.MATERIAL) Color(0xFF14161C) else Color(0xFF0A0A0C)
+        val material = themeStyle == AppThemeStyle.MATERIAL
+        val sheetBg = if (material) MaterialTheme.colorScheme.surfaceContainerLow else HandsetColors.BgSheet
 
         Box(
             modifier = Modifier
@@ -1820,7 +1341,7 @@ fun IosExpandableSheetOverlay(
                         .align(Alignment.TopCenter)
                         .size(width = 36.dp, height = 4.dp)
                         .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.28f)),
+                        .background(if (material) HandsetColors.InkSecondary.copy(alpha = 0.4f) else HandsetColors.InkPrimary.copy(alpha = 0.28f)),
                 )
                 Row(
                     modifier = Modifier
@@ -1837,13 +1358,12 @@ fun IosExpandableSheetOverlay(
                     }
                     Text(
                         text = title,
-                        color = Color.White,
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Bold,
-                        textAlign = TextAlign.Center,
+                        color = HandsetColors.InkPrimary,
+                        style = if (material) MaterialTheme.typography.titleLarge else LocalTextStyle.current.copy(fontSize = 18.sp, fontWeight = FontWeight.Bold),
+                        textAlign = if (material) TextAlign.Start else TextAlign.Center,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.weight(1f).padding(horizontal = 12.dp),
                     )
                     IosLiquidGlassCircleButton(
                         onClick = onDismiss,
@@ -1851,7 +1371,7 @@ fun IosExpandableSheetOverlay(
                         size = 38.dp,
                         contentDescription = "Close",
                     ) {
-                        Icon(Icons.Rounded.Close, contentDescription = null, tint = Color.White, modifier = Modifier.size(19.dp))
+                        Icon(Icons.Rounded.Close, contentDescription = null, tint = HandsetColors.InkPrimary, modifier = Modifier.size(19.dp))
                     }
                 }
             }

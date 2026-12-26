@@ -11,3 +11,5 @@ catalog-pipeline/.cache/
 __pycache__/
 *.pyc
 .DS_Store
+worker/local.sqlite*
+worker/.wrangler/

@@ -228,7 +228,7 @@ fun ThermalReceiptOverlay(
                             val primary = "${ReceiptEngine.formatMoney(receipt.totalSavedYearly, receipt.currency)}$suffix"
                             if (usdEquiv > 0.0) "$primary (${ReceiptEngine.formatMoney(usdEquiv, "USD")}$suffix)" else primary
                         } else {
-                            "${receipt.totalTrackersAvoided}+ TRACKERS BLOCKED"
+                            "${receipt.totalTrackersAvoided} TRACKERS FOUND"
                         }
                         Row(
                             modifier = Modifier
@@ -286,7 +286,7 @@ fun ThermalReceiptOverlay(
                                 )
                                 val subParts = buildList {
                                     line.basisText?.let { add(it) }
-                                    if (line.trackersAvoided > 0) add("avoids ${line.trackersAvoided}+ trackers")
+                                    if (line.trackersAvoided > 0) add("${line.trackersAvoided} trackers in old app")
                                 }
                                 if (subParts.isNotEmpty()) {
                                     Text(
@@ -309,12 +309,12 @@ fun ThermalReceiptOverlay(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            text = "TRACKERS AVOIDED",
+                            text = "TRACKERS IN OLD APPS",
                             style = HandsetType.ReceiptBody.copy(fontSize = 13.sp, fontWeight = FontWeight.Bold),
                             color = HandsetColors.PaperInk,
                         )
                         Text(
-                            text = "${receipt.totalTrackersAvoided}+ AD & TELEMETRY SDKs",
+                            text = "${receipt.totalTrackersAvoided} SDKs",
                             style = HandsetType.ReceiptBody.copy(fontSize = 13.5.sp, fontWeight = FontWeight.Bold),
                             color = Color(0xFF15803D),
                         )

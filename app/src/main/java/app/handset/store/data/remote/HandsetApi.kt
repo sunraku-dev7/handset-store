@@ -1,0 +1,324 @@
+package app.handset.store.data.remote
+
+import android.os.Build
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.JsonPrimitive
+import app.handset.store.BuildConfig
+import app.handset.store.data.cards.ShareCard
+import app.handset.store.data.network.HttpClientProvider
+import io.ktor.client.request.header
+import io.ktor.client.request.request
+import io.ktor.client.request.setBody
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.ContentType
+import io.ktor.http.HttpMethod
+import io.ktor.http.contentType
+import io.ktor.http.encodeURLPathPart
+import io.ktor.http.isSuccess
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+
+@Serializable
+data class Session(val token: String, val username: String, val recoveryKey: String = "")
+
+@Serializable
+data class ReviewItem(val id: Long, val name: String = "", val title: String = "", val url: String = "", val status: String = "")
+
+@Serializable
+data class CardSummary(val id: String, val title: String)
+
+@Serializable
+data class Profile(
+    val username: String,
+    val submissions: List<ReviewItem> = emptyList(),
+    val posts: List<ReviewItem> = emptyList(),
+    /** Their posts publish without being checked first. */
+    val trusted: Boolean = false,
+    val cards: List<CardSummary> = emptyList(),
+    val votes: List<String> = emptyList(),
+    val displayName: String = "",
+    val bio: String = "",
+    val link: String = "",
+    val avatar: String = "",
+)
+
+@Serializable
+data class CommunityPost(
+    val id: Long,
+    val title: String,
+    val body: String,
+    val author: String,
+    val appIds: List<String> = emptyList(),
+    val status: String = "approved",
+    val authorName: String = "",
+    val authorAvatar: String = "",
+    val authorBio: String = "",
+    val authorLink: String = "",
+    val likes: Int = 0,
+    val liked: Boolean = false,
+)
+
+/** An app someone asked for, open to votes. */
+@Serializable
+data class CommunityRequest(
+    val id: Long,
+    val name: String,
+    val url: String,
+    val category: String = "",
+    val description: String = "",
+    val icon: String = "",
+    val screenshots: List<String> = emptyList(),
+    val votes: Int = 0,
+    val voted: Boolean = false,
+    val comments: Int = 0,
+    /** Sent from this account or phone, so it can be taken down here. */
+    val mine: Boolean = false,
+)
+
+/** Something this person sent in or voted for. It stays here after the decision. */
+@Serializable
+data class MyRequest(
+    val id: Long,
+    val name: String,
+    val url: String,
+    val icon: String = "",
+    /** pending, approved, rejected or blocked. */
+    val status: String = "pending",
+)
+
+@Serializable
+data class MyRequests(val submitted: List<MyRequest> = emptyList(), val voted: List<MyRequest> = emptyList())
+
+@Serializable
+data class RequestComment(
+    val id: Long,
+    val body: String,
+    val author: String,
+    val authorName: String = "",
+    val authorAvatar: String = "",
+)
+
+@Serializable
+private data class CommentList(val comments: List<RequestComment> = emptyList())
+
+@Serializable
+private data class RequestList(val requests: List<CommunityRequest> = emptyList())
+
+@Serializable
+private data class PostList(val posts: List<CommunityPost> = emptyList())
+
+class ApiException(val status: Int, message: String) : Exception(message)
+
+/** Client for the Worker in `worker/`. Every call fails fast when no server URL was built in. */
+object HandsetApi {
+    private val base = BuildConfig.HANDSET_API_URL.trimEnd('/')
+    private val json = HttpClientProvider.json
+
+    val configured: Boolean get() = base.startsWith("https://")
+
+    /** Where `controls.json` and `prompts.json` are read from. */
+    val fileBase: String get() = "$base/"
+
+    fun cardLink(id: String): String = "$base/c/$id"
+
+    private suspend fun send(
+        method: HttpMethod,
+        path: String,
+        body: JsonObject? = null,
+        token: String = "",
+        device: String = "",
+        picture: ByteArray? = null,
+    ): String {
+        check(configured) { "Online features are not set up in this build" }
+        val response = HttpClientProvider.client.request(base + path) {
+            this.method = method
+            if (token.isNotBlank()) header("Authorization", "Bearer $token")
+            if (device.isNotBlank()) header("X-Device-Id", device)
+            if (body != null) {
+                contentType(ContentType.Application.Json)
+                setBody(body.toString())
+            } else if (picture != null) {
+                contentType(ContentType("image", "webp"))
+                setBody(picture)
+            }
+        }
+        val text = response.bodyAsText()
+        if (!response.status.isSuccess()) {
+            val message = runCatching {
+                json.parseToJsonElement(text).jsonObject["error"]?.jsonPrimitive?.content
+            }.getOrNull()
+            throw ApiException(response.status.value, message ?: "Server error ${response.status.value}")
+        }
+        return text
+    }
+
+    /** Tells the owner an app would not download or install. */
+    suspend fun reportBroken(appId: String, problem: String, appVersion: String) {
+        send(HttpMethod.Post, "/reports", buildJsonObject {
+            put("prompt_id", appId.take(60))
+            put("message", problem.take(400))
+            put("app_version", appVersion)
+            put("device_model", "${Build.MANUFACTURER} ${Build.MODEL}".trim().take(80))
+            put("android_sdk", Build.VERSION.SDK_INT)
+        })
+    }
+
+    // The phone id goes along so votes made before signing in move to the account.
+    private suspend fun session(path: String, body: JsonObject, device: String): Session =
+        json.decodeFromString(send(HttpMethod.Post, path, body, device = device))
+
+    suspend fun register(username: String, password: String, device: String): Session = session(
+        "/auth/register",
+        buildJsonObject {
+            put("username", username)
+            put("password", password)
+        },
+        device,
+    )
+
+    suspend fun login(username: String, password: String, device: String): Session = session(
+        "/auth/login",
+        buildJsonObject {
+            put("username", username)
+            put("password", password)
+        },
+        device,
+    )
+
+    suspend fun recover(username: String, recoveryKey: String, newPassword: String, device: String): Session = session(
+        "/auth/recover",
+        buildJsonObject {
+            put("username", username)
+            put("recoveryKey", recoveryKey)
+            put("newPassword", newPassword)
+        },
+        device,
+    )
+
+    suspend fun logout(token: String) {
+        send(HttpMethod.Post, "/auth/logout", token = token)
+    }
+
+    suspend fun profile(token: String): Profile = json.decodeFromString(send(HttpMethod.Get, "/me", token = token))
+
+    suspend fun submitApp(
+        token: String,
+        device: String,
+        name: String,
+        url: String,
+        pkg: String,
+        category: String,
+        note: String,
+        description: String,
+        screenshots: List<String>,
+        icon: String,
+    ) {
+        val body = buildJsonObject {
+            put("name", name)
+            put("url", url)
+            put("packageName", pkg)
+            put("category", category)
+            put("note", note)
+            put("description", description)
+            put("icon", icon)
+            put("screenshots", buildJsonArray { screenshots.forEach { add(JsonPrimitive(it)) } })
+        }
+        send(HttpMethod.Post, "/submissions", body, token, device)
+    }
+
+    suspend fun saveProfile(token: String, name: String, bio: String, link: String, avatar: String) {
+        val body = buildJsonObject {
+            put("displayName", name)
+            put("bio", bio)
+            put("link", link)
+            put("avatar", avatar)
+        }
+        send(HttpMethod.Put, "/me", body, token)
+    }
+
+    /** Saves a new post, or the changes to post [id]. Returns "approved" or "pending". */
+    suspend fun savePost(token: String, id: Long?, title: String, text: String, appIds: List<String>): String {
+        val body = buildJsonObject {
+            put("title", title)
+            put("body", text)
+            put("appIds", JsonArray(appIds.map { JsonPrimitive(it) }))
+        }
+        val reply = if (id == null) {
+            send(HttpMethod.Post, "/posts", body, token)
+        } else {
+            send(HttpMethod.Put, "/posts/$id", body, token)
+        }
+        return json.parseToJsonElement(reply).jsonObject.getValue("status").jsonPrimitive.content
+    }
+
+    suspend fun post(token: String, id: Long): CommunityPost =
+        json.decodeFromString(send(HttpMethod.Get, "/posts/$id", token = token))
+
+    suspend fun comments(requestId: Long): List<RequestComment> =
+        json.decodeFromString<CommentList>(send(HttpMethod.Get, "/requests/$requestId/comments")).comments
+
+    suspend fun addComment(token: String, requestId: Long, text: String) {
+        send(HttpMethod.Post, "/requests/$requestId/comments", buildJsonObject { put("body", text) }, token)
+    }
+
+    suspend fun deleteComment(token: String, id: Long) {
+        send(HttpMethod.Delete, "/comments/$id", token = token)
+    }
+
+    suspend fun deletePost(token: String, id: Long) {
+        send(HttpMethod.Delete, "/posts/$id", token = token)
+    }
+
+    /** Returns the web address of the uploaded picture. */
+    suspend fun uploadPicture(token: String, webp: ByteArray): String {
+        val reply = send(HttpMethod.Post, "/images", token = token, picture = webp)
+        return json.parseToJsonElement(reply).jsonObject.getValue("url").jsonPrimitive.content
+    }
+
+    /** Signed in, votes belong to the account; otherwise to this phone's random [device] id. */
+    suspend fun requests(token: String, device: String): List<CommunityRequest> =
+        json.decodeFromString<RequestList>(send(HttpMethod.Get, "/requests", token = token, device = device)).requests
+
+    suspend fun voteRequest(token: String, device: String, id: Long, up: Boolean): Int {
+        val reply = send(HttpMethod.Post, "/requests/$id/vote", buildJsonObject { put("vote", up) }, token, device)
+        return json.parseToJsonElement(reply).jsonObject.getValue("votes").jsonPrimitive.content.toInt()
+    }
+
+    suspend fun reportRequest(device: String, id: Long) {
+        send(HttpMethod.Post, "/requests/$id/report", buildJsonObject {}, device = device)
+    }
+
+    suspend fun mine(token: String, device: String): MyRequests =
+        json.decodeFromString(send(HttpMethod.Get, "/mine", token = token, device = device))
+
+    suspend fun withdraw(token: String, device: String, id: Long) {
+        send(HttpMethod.Delete, "/requests/$id", token = token, device = device)
+    }
+
+    /** Signed in, likes belong to the account; otherwise to this phone's random [device] id. */
+    suspend fun posts(token: String = "", device: String = ""): List<CommunityPost> =
+        json.decodeFromString<PostList>(send(HttpMethod.Get, "/posts", token = token, device = device)).posts
+
+    suspend fun likePost(token: String, device: String, id: Long, up: Boolean): Int {
+        val reply = send(HttpMethod.Post, "/posts/$id/like", buildJsonObject { put("like", up) }, token, device)
+        return json.parseToJsonElement(reply).jsonObject.getValue("likes").jsonPrimitive.content.toInt()
+    }
+
+    suspend fun publishCard(token: String, card: ShareCard): String {
+        val body = json.parseToJsonElement(json.encodeToString(ShareCard.serializer(), card)).jsonObject
+        val reply = send(HttpMethod.Post, "/cards", body, token)
+        return json.parseToJsonElement(reply).jsonObject.getValue("id").jsonPrimitive.content
+    }
+
+    suspend fun card(id: String): ShareCard =
+        json.decodeFromString(send(HttpMethod.Get, "/cards/${id.encodeURLPathPart()}"))
+
+    suspend fun vote(token: String, appId: String, up: Boolean) {
+        send(HttpMethod.Put, "/votes/${appId.encodeURLPathPart()}", buildJsonObject { put("vote", up) }, token)
+    }
+}

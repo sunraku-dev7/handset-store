@@ -1,5 +1,10 @@
 package app.handset.store.data.repo
 
+import java.security.MessageDigest
+import android.provider.Settings
+import android.annotation.SuppressLint
+import app.handset.store.data.remote.HandsetApi
+import app.handset.store.data.model.TrackerReport
 import android.content.Context
 import android.os.Build
 import app.handset.store.BuildConfig
@@ -26,6 +31,11 @@ import app.handset.store.data.model.StoreCategory
 import app.handset.store.data.model.TrustTier
 import app.handset.store.data.model.UpgradeCategory
 import app.handset.store.data.network.HttpClientProvider
+import app.handset.store.data.remote.Prompt
+import app.handset.store.data.remote.PromptFeed
+import app.handset.store.data.remote.RemoteControls
+import java.io.File
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.coroutines.Dispatchers
@@ -52,11 +62,73 @@ class CatalogRepository(
     private val json = HttpClientProvider.json
     private val cachedDetails = ConcurrentHashMap<String, AppTierDetail>()
 
+    // id to (added, updated). Kept in memory so the Room schema does not change.
+    private val catalogDates = ConcurrentHashMap<String, Pair<String, String>>()
+
     @Volatile
     var morpheRepoSlug: String = DEFAULT_MORPHE_BUILDS_REPO
 
     @Volatile
     var abiPreference: AbiChoice = AbiChoice.AUTO
+
+    // What the owner dashboard changes applies at once. Without a server the data host is used.
+    private val ownerFiles: List<String>
+        get() = if (HandsetApi.configured) listOf(HandsetApi.fileBase) else HttpClientProvider.MAIN_MIRRORS
+
+    private val controlsCache: File get() = File(context.filesDir, "controls.json")
+    private val remoteControls = MutableStateFlow<RemoteControls?>(null)
+
+    private val votesCache: File get() = File(context.filesDir, "votes.json")
+    private val remoteVotes = MutableStateFlow<Map<String, Int>?>(null)
+
+    private fun cachedVotes(): Map<String, Int> = remoteVotes.value
+        ?: runCatching { json.decodeFromString<Map<String, Int>>(votesCache.readText()) }.getOrDefault(emptyMap())
+
+    private suspend fun refreshVotes() = withContext(Dispatchers.IO) {
+        runCatching {
+            val text = HttpClientProvider.fetchWithFailover(HttpClientProvider.MAIN_MIRRORS, "votes.json")
+                .decodeToString()
+            val votes = json.decodeFromString<Map<String, Int>>(text)
+            votesCache.writeText(text)
+            remoteVotes.value = votes
+        }
+        Unit
+    }
+
+    private val acceptedCache: File get() = File(context.filesDir, "accepted.json")
+    private val remoteAccepted = MutableStateFlow<List<AcceptedApp>?>(null)
+
+    private fun cachedAccepted(): List<AcceptedApp> = remoteAccepted.value
+        ?: runCatching { json.decodeFromString<AcceptedList>(acceptedCache.readText()).apps }.getOrDefault(emptyList())
+
+    /** Fetches what the owner has accepted, so it is in the store without waiting for a catalog build. */
+    suspend fun refreshAccepted() = withContext(Dispatchers.IO) {
+        if (HandsetApi.configured) {
+            runCatching {
+                val text = HttpClientProvider.fetchWithFailover(ownerFiles, "catalog/approved").decodeToString()
+                val apps = json.decodeFromString<AcceptedList>(text).apps
+                acceptedCache.writeText(text)
+                remoteAccepted.value = apps
+            }
+        }
+        Unit
+    }
+
+    private fun cachedControls(): RemoteControls = remoteControls.value
+        ?: runCatching { json.decodeFromString<RemoteControls>(controlsCache.readText()) }
+            .getOrDefault(RemoteControls())
+
+    /** Fetches the kill switch list. The last good copy stays in use when the host is unreachable. */
+    suspend fun refreshRemoteControls() = withContext(Dispatchers.IO) {
+        runCatching {
+            val text = HttpClientProvider.fetchWithFailover(ownerFiles, "controls.json")
+                .decodeToString()
+            val controls = json.decodeFromString<RemoteControls>(text)
+            controlsCache.writeText(text)
+            remoteControls.value = controls
+        }
+        Unit
+    }
 
     data class MorpheRepoAsset(
         val tag: String,
@@ -75,6 +147,7 @@ class CatalogRepository(
     }
     private val bundledAsEntities: List<CachedAppEntity> by lazy {
         bundledCatalog.map { a ->
+            catalogDates.putIfAbsent(a.id, a.addedAt to a.updatedAt)
             val repo = when {
                 !a.githubRepo.isNullOrBlank() -> a.githubRepo.lowercase(Locale.ROOT)
                 !a.gitlabRepo.isNullOrBlank() -> a.gitlabRepo.lowercase(Locale.ROOT)
@@ -107,6 +180,12 @@ class CatalogRepository(
             )
         }
     }
+    private val bundledIcons: Map<String, String> by lazy {
+        bundledCatalog.filter { it.icon.isNotBlank() }.associate { it.id to it.icon }
+    }
+    private val bundledShots: Map<String, List<String>> by lazy {
+        bundledCatalog.filter { it.screenshots.isNotEmpty() }.associate { it.id to it.screenshots }
+    }
     val overlayById: Map<String, HandsetOverlay> by lazy {
         overlays.associateBy { it.appId }
     }
@@ -116,9 +195,17 @@ class CatalogRepository(
     val prices: Map<String, PriceEntry> by lazy {
         loadAsset("prices.json")
     }
+    val trackers: Map<String, TrackerReport> by lazy {
+        loadAsset("trackers.json")
+    }
     val diagnoses: Map<String, List<String>> by lazy {
         loadAsset("diagnoses.json")
     }
+    val shizukuEntries: List<ShizukuEntry> by lazy {
+        runCatching { loadAsset<List<ShizukuEntry>>("shizuku.json") }.getOrDefault(emptyList())
+    }
+    /** For lists built outside the store's own, which the owner can hide from too. */
+    fun isHidden(app: HandsetAppItem): Boolean = cachedControls().hides(app.id, app.packageName)
     val collections: List<StarterCollection> by lazy {
         loadAsset("collections.json")
     }
@@ -129,19 +216,25 @@ class CatalogRepository(
     }
 
     fun observeAllApps(): Flow<List<HandsetAppItem>> {
-        return combine(dao.observeCachedApps(), dao.observeCartridges()) { cached, cartridges ->
+        return combine(dao.observeCachedApps(), dao.observeCartridges(), remoteControls, remoteVotes, remoteAccepted) { cached, cartridges, _, _, _ ->
+            val votes = cachedVotes()
+            val controls = cachedControls()
             val enabledCartridges = cartridges.filter { it.enabled }.map { it.title }.toSet()
             val merged = LinkedHashMap<String, HandsetAppItem>()
 
             // 1. Seed curated overlays so featured replacements work offline
+            // Entries without a real download URL appear only once the catalog lists them.
             for (ov in overlays) {
+                if (!ov.fallbackUrl.startsWith("https://")) continue
                 merged[ov.appId] = buildFromOverlayOnly(ov)
             }
 
             // 2. Merge bundled catalog
             for (row in bundledAsEntities) {
-                if (row.id in EXCLUDED_APP_IDS) continue
-                val ov = overlayById[row.id] ?: overlayByPackage[row.packageName]
+                // A patched build shares its package with the original and must not replace that listing.
+                val isSplitVariant = row.repo == DEFAULT_MORPHE_BUILDS_REPO || row.id.endsWith("-reseam")
+                val ov = overlayById[row.id]
+                    ?: overlayByPackage[row.packageName].takeIf { !isSplitVariant }
                 val canonicalId = ov?.appId ?: row.id
                 merged[canonicalId] = mergeCachedWithOverlay(row.copy(id = canonicalId), ov)
             }
@@ -149,13 +242,43 @@ class CatalogRepository(
             // 3. Overlay cached Room entries and enabled feeds
             for (row in cached) {
                 if (row.cartridgeName != null && row.cartridgeName !in enabledCartridges) continue
-                if (isLegacyUpstreamRow(row) || row.id in EXCLUDED_APP_IDS) continue
-                val ov = overlayById[row.id] ?: overlayByPackage[row.packageName]
+                if (row.cartridgeName == null && row.repo in RETIRED_BUILD_REPOS) continue
+                val isSplitVariant = row.repo == DEFAULT_MORPHE_BUILDS_REPO || row.id.endsWith("-reseam")
+                val ov = overlayFor(row.cartridgeName, row.id, row.packageName, overlayById, overlayByPackage)
+                    .takeIf { !isSplitVariant || it?.appId == row.id }
                 val canonicalId = ov?.appId ?: row.id
-                merged[canonicalId] = mergeCachedWithOverlay(row.copy(id = canonicalId), ov)
+                // The logos shipped with the app were checked; a published one may be dead or missing.
+                val icon = bundledIcons[canonicalId]?.takeIf { row.cartridgeName == null } ?: row.iconUrl
+                merged[canonicalId] = mergeCachedWithOverlay(row.copy(id = canonicalId, iconUrl = icon), ov)
             }
 
-            merged.values.sortedWith(
+            // 4. Apps accepted on the dashboard, where nothing listed already covers them
+            val accepted = cachedAccepted()
+            val acceptedOn = accepted.associate { it.id to it.addedAt }
+            for (row in acceptedRows(accepted, merged.values)) {
+                // Puts it at the top of New.
+                acceptedOn[row.id]?.let { catalogDates[row.id] = it to it }
+                merged[row.id] = mergeCachedWithOverlay(row, null)
+            }
+            for (app in accepted) {
+                if (app.screenshots.isNotEmpty()) {
+                    cachedDetails.putIfAbsent(app.id, AppTierDetail(description = app.summary, screenshots = app.screenshots))
+                }
+            }
+
+            // Blocking runs last so it also covers overlay, bundled and feed entries.
+            merged.values.filterNot { item ->
+                item.id != HANDSET_STORE_APP_ID &&
+                    (item.id in EXCLUDED_APP_IDS || controls.hides(item.id, item.packageName))
+            }.map { item ->
+                val dates = catalogDates[item.id]
+                item.copy(
+                    addedAt = dates?.first.orEmpty(),
+                    updatedAt = dates?.second.orEmpty(),
+                    votes = votes[item.id] ?: 0,
+                    screenshots = cachedDetails[item.id]?.screenshots.orEmpty(),
+                )
+            }.sortedWith(
                 compareByDescending<HandsetAppItem> { it.isRecommended }
                     .thenByDescending { it.isCurated }
                     .thenBy { it.name.lowercase(Locale.ROOT) },
@@ -204,6 +327,7 @@ class CatalogRepository(
             ov != null -> TrustTier.VERIFIED_SOURCE
             isCartridge -> TrustTier.EXTERNAL_CARTRIDGE
             MorpheCatalog.matchesMorpheNaming(row.id, row.name, row.repo) ||
+                row.id.endsWith("-reseam") ||
                 row.name.contains("Mod", ignoreCase = true) -> TrustTier.UNOFFICIAL
             else -> TrustTier.VERIFIED_SOURCE
         }
@@ -255,17 +379,19 @@ class CatalogRepository(
     }
 
     /**
-     * Fetches the catalog from `apps.json` and falls back to Schema-3 shards if needed.
+     * Fetches the catalog from `apps.json`, trying each mirror in turn.
      */
     suspend fun syncCatalogData(fullCatalog: Boolean = true): Result<Int> = withContext(Dispatchers.IO) {
-        dao.removeLegacyPlanItems()
-        dao.purgeLegacyUpstreamRows()
+        refreshRemoteControls()
+        refreshVotes()
+        refreshAccepted()
         runCatching {
             val bytes = HttpClientProvider.fetchWithFailover(HttpClientProvider.MAIN_MIRRORS, "apps.json")
             val catalogApps = json.decodeFromString<List<CatalogAppRecord>>(bytes.decodeToString())
             val entities = catalogApps
                 .filter { it.platform.equals("Android", ignoreCase = true) || it.platform.isBlank() }
                 .map { a ->
+                    catalogDates[a.id] = a.addedAt to a.updatedAt
                     val repo = when {
                         !a.githubRepo.isNullOrBlank() -> a.githubRepo.lowercase(Locale.ROOT)
                         !a.gitlabRepo.isNullOrBlank() -> a.gitlabRepo.lowercase(Locale.ROOT)
@@ -273,9 +399,10 @@ class CatalogRepository(
                         else -> ""
                     }
                     if (a.screenshots.isNotEmpty() || a.description.isNotBlank() || a.officialSite.isNotBlank()) {
+                        // The pictures shipped with the app were checked; published ones may be dead.
                         cachedDetails[a.id] = AppTierDetail(
                             description = a.description,
-                            screenshots = a.screenshots,
+                            screenshots = bundledShots[a.id] ?: a.screenshots,
                             officialSite = a.officialSite,
                         )
                     }
@@ -353,6 +480,34 @@ class CatalogRepository(
             }
     }
 
+    /** The app's own GitHub project. A rebuilt app's repository belongs to the builder, so it has none. */
+    fun githubProject(app: HandsetAppItem): String? = app.repoSlug.takeIf { slug ->
+        slug.count { it == '/' } == 1 && slug != DEFAULT_MORPHE_BUILDS_REPO &&
+            (!app.downloadUrl.startsWith("https://") || "github.com" in app.downloadUrl)
+    }
+
+    suspend fun projectShots(app: HandsetAppItem): List<String> = withContext(Dispatchers.IO) {
+        githubProject(app)?.let { LinkPreview.shots(it) }.orEmpty()
+    }
+
+    /** Earlier releases that carry an APK for this phone. Throws when GitHub cannot be asked. */
+    suspend fun olderReleases(app: HandsetAppItem): List<ResolvedReleaseAsset> = withContext(Dispatchers.IO) {
+        val slug = githubProject(app) ?: return@withContext emptyList()
+        val text = HttpClientProvider.fetchAbsoluteText("https://api.github.com/repos/$slug/releases?per_page=15")
+        olderOf(json.decodeFromString<JsonArray>(text)) { release ->
+            val assets = release["assets"]?.jsonArray?.mapNotNull { element ->
+                val o = element.jsonObject
+                val name = o["name"]?.jsonPrimitive?.content ?: return@mapNotNull null
+                val url = o["browser_download_url"]?.jsonPrimitive?.content ?: return@mapNotNull null
+                CandidateAsset(name, o["size"]?.jsonPrimitive?.content?.toLongOrNull() ?: 0L, url)
+            }.orEmpty()
+            val tag = release["tag_name"]?.jsonPrimitive?.content ?: return@olderOf null
+            pickBestApkAsset(assets, app.releaseKeyword)?.let { best ->
+                ResolvedReleaseAsset(tag, best.name, best.url, best.size, best.abiLabel, "GitHub Releases", older = true)
+            }
+        }
+    }
+
     /**
      * Loads app description and screenshots from detail shards or cached catalog entries.
      */
@@ -366,7 +521,12 @@ class CatalogRepository(
             json.decodeFromJsonElement<AppTierDetail>(elem)
         }.getOrNull()
 
+        val shipped = bundledShots[appId]
         when {
+            remote != null && shipped != null -> remote.copy(
+                screenshots = shipped,
+                officialSite = remote.officialSite.ifBlank { local?.officialSite.orEmpty() },
+            )
             remote != null && remote.screenshots.isNotEmpty() -> remote
             remote != null && local != null -> remote.copy(
                 screenshots = local.screenshots,
@@ -457,6 +617,34 @@ class CatalogRepository(
                 anonKey = BuildConfig.HANDSET_FEEDBACK_KEY,
             )
             else -> null
+        }
+    }
+
+    suspend fun fetchPrompts(): List<Prompt> = withContext(Dispatchers.IO) {
+        runCatching {
+            val bytes = HttpClientProvider.fetchWithFailover(ownerFiles, "prompts.json")
+            json.decodeFromString<PromptFeed>(bytes.decodeToString()).prompts
+        }.getOrDefault(emptyList())
+    }
+
+    /**
+     * The same for this phone until a factory reset, so clearing the app does not allow a second vote.
+     * Hashed here, and only used for polls.
+     */
+    @SuppressLint("HardwareIds")
+    private fun pollVoter(): String {
+        val id = Settings.Secure.getString(context.contentResolver, Settings.Secure.ANDROID_ID).orEmpty()
+        return MessageDigest.getInstance("SHA-256").digest("poll:$id".toByteArray()).joinToString("") { "%02x".format(it) }
+    }
+
+    suspend fun submitPollVote(prompt: Prompt, choice: String): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            require(prompt.endpointUrl.startsWith("https://")) { "Invalid poll endpoint" }
+            val payload = buildJsonObject {
+                put("prompt_id", prompt.id)
+                put("choice", choice)
+            }.toString()
+            HttpClientProvider.postJson(prompt.endpointUrl, payload, mapOf("X-Device-Id" to pollVoter()))
         }
     }
 
@@ -559,7 +747,6 @@ class CatalogRepository(
         val low = repo.lowercase(Locale.ROOT)
         return low.contains("morphe") ||
             low.endsWith("/rvb") ||
-            low.contains("uni-apks") ||
             low.contains("handset-builds")
     }
 
@@ -595,12 +782,19 @@ class CatalogRepository(
             }
 
             val rawRepo = app.repoSlug.trim().lowercase(Locale.ROOT)
-            val repo = if (rawRepo.isEmpty() || rawRepo == LEGACY_DEAD_MORPHE_REPO) {
+            // The catalog picks the NullForge build. Its newest release may be a beta, or not hold this app.
+            if (rawRepo == DEFAULT_MORPHE_BUILDS_REPO && directApk != null) {
+                return@runCatching directApk
+            }
+            val repo = if (rawRepo.isEmpty() || rawRepo in RETIRED_BUILD_REPOS) {
                 morpheRepoSlug.trim().lowercase(Locale.ROOT).ifBlank { DEFAULT_MORPHE_BUILDS_REPO.lowercase(Locale.ROOT) }
             } else {
                 rawRepo
             }
             val rolling = repo.isNotEmpty() && isRollingBuildRepo(repo)
+            if (repo == DEFAULT_MORPHE_BUILDS_REPO && ReleaseAssetNames.isBlankKeyword(app.releaseKeyword)) {
+                return@runCatching directApk ?: error("No verified build for ${app.name} yet")
+            }
 
             // Use direct .apk immediately for single-APK non-rolling apps when user left ABI on Auto.
             if (!preferFreshRelease && !rolling && effectiveAbi == AbiChoice.AUTO && directApk != null && rawRepo.isEmpty()) {
@@ -608,9 +802,9 @@ class CatalogRepository(
             }
 
             if (repo.isNotEmpty()) {
-                // For rolling daily repos (Morphe / rvb / uni-apks) or updates, live host prevents stale 404 tags.
+                // For rolling daily repos (Morphe / rvb) or updates, live host prevents stale 404 tags.
                 if (preferFreshRelease || rolling) {
-                    val hostFirst = resolveFromHostApi(repo, app.releaseKeyword, effectiveAbi)
+                    val hostFirst = resolveFromHostApi(repo, app.releaseKeyword, effectiveAbi, app.downloadUrl)
                     if (hostFirst != null) {
                         return@runCatching hostFirst.copy(
                             fallbackDownloadUrl = hostFirst.fallbackDownloadUrl.ifBlank { directApk?.downloadUrl.orEmpty() },
@@ -662,28 +856,13 @@ class CatalogRepository(
 
                 // Direct Host API fallback (GitHub API + un-ratelimited HTML / GitLab / Codeberg)
                 if (!preferFreshRelease && !rolling) {
-                    val hostResolved = resolveFromHostApi(repo, app.releaseKeyword, effectiveAbi)
+                    val hostResolved = resolveFromHostApi(repo, app.releaseKeyword, effectiveAbi, app.downloadUrl)
                     if (hostResolved != null) {
                         return@runCatching hostResolved
                     }
                 }
                 if (tier3Resolved != null) {
                     return@runCatching tier3Resolved
-                }
-
-                // Multi-mirror Morphe fallback (secondary GitHub builders, then off-GitHub GitLab mirror)
-                val isMorpheCatalogApp = app.trustTier == TrustTier.UNOFFICIAL ||
-                    repo.equals(DEFAULT_MORPHE_BUILDS_REPO, ignoreCase = true) ||
-                    repo.equals(LEGACY_DEAD_MORPHE_REPO, ignoreCase = true) ||
-                    SECONDARY_MORPHE_REPOS.any { it.equals(repo, ignoreCase = true) }
-                if (isMorpheCatalogApp && app.releaseKeyword.isNotBlank()) {
-                    for (mirror in SECONDARY_MORPHE_REPOS) {
-                        if (mirror.equals(repo, ignoreCase = true)) continue
-                        resolveFromGithubRepo(mirror, app.releaseKeyword, effectiveAbi)?.let { return@runCatching it }
-                    }
-                    for (glMirror in GITLAB_MORPHE_MIRRORS) {
-                        resolveFromGitlabRepo(glMirror, app.releaseKeyword, effectiveAbi)?.let { return@runCatching it }
-                    }
                 }
             }
 
@@ -712,12 +891,19 @@ class CatalogRepository(
             return@withContext listOfNotNull(fetchSelfUpdateRelease())
         }
         val rawRepo = app.repoSlug.trim().lowercase(Locale.ROOT)
-        val repo = if (rawRepo.isEmpty() || rawRepo == LEGACY_DEAD_MORPHE_REPO) {
+        // One pinned build, so there is no architecture to choose.
+        if (rawRepo == DEFAULT_MORPHE_BUILDS_REPO) {
+            return@withContext emptyList()
+        }
+        val repo = if (rawRepo.isEmpty() || rawRepo in RETIRED_BUILD_REPOS) {
             morpheRepoSlug.trim().lowercase(Locale.ROOT).ifBlank { DEFAULT_MORPHE_BUILDS_REPO.lowercase(Locale.ROOT) }
         } else {
             rawRepo
         }
         if (repo.isEmpty()) {
+            return@withContext emptyList()
+        }
+        if (repo == DEFAULT_MORPHE_BUILDS_REPO && ReleaseAssetNames.isBlankKeyword(app.releaseKeyword)) {
             return@withContext emptyList()
         }
 
@@ -870,11 +1056,14 @@ class CatalogRepository(
         repo: String,
         keyword: String,
         abiOverride: AbiChoice? = null,
-    ): ResolvedReleaseAsset? {
-        resolveFromGithubRepo(repo, keyword, abiOverride)?.let { return it }
-        resolveFromGitlabRepo(repo, keyword, abiOverride)?.let { return it }
-        resolveFromCodebergRepo(repo, keyword, abiOverride)?.let { return it }
-        return null
+        link: String = "",
+    ): ResolvedReleaseAsset? = when {
+        // The same owner/name can be different people on different hosts, so a known host is the only one asked.
+        link.startsWith("https://gitlab.com/") -> resolveFromGitlabRepo(repo, keyword, abiOverride)
+        link.startsWith("https://codeberg.org/") -> resolveFromCodebergRepo(repo, keyword, abiOverride)
+        else -> resolveFromGithubRepo(repo, keyword, abiOverride)
+            ?: resolveFromGitlabRepo(repo, keyword, abiOverride)
+            ?: resolveFromCodebergRepo(repo, keyword, abiOverride)
     }
 
     private suspend fun resolveFromGithubRepo(
@@ -984,11 +1173,7 @@ class CatalogRepository(
                 .trim('/')
             require(cleanRepo.contains('/')) { "Enter repo as owner/repo" }
 
-            val targetRepos = if (cleanRepo.equals(DEFAULT_MORPHE_BUILDS_REPO, ignoreCase = true)) {
-                listOf(cleanRepo) + SECONDARY_MORPHE_REPOS
-            } else {
-                listOf(cleanRepo)
-            }
+            val targetRepos = listOf(cleanRepo)
 
             val found = mutableListOf<MorpheRepoAsset>()
             val seenAssets = HashSet<String>()
@@ -1145,24 +1330,14 @@ class CatalogRepository(
         const val HANDSET_STORE_PACKAGE = "app.handset.store"
         const val HANDSET_STORE_REPO = "sunraku-dev7/handset-store"
         const val DEFAULT_SELF_UPDATE_FALLBACK_URL = "https://handset-catalog.handset-store.workers.dev/handset-store-latest.apk"
-        const val DEFAULT_MORPHE_BUILDS_REPO = "X-Abhishek-X/Morphe-Automated-Build-Scripts"
-        const val LEGACY_DEAD_MORPHE_REPO = "sunrakudev7/handset-builds"
-        val SECONDARY_MORPHE_REPOS = listOf(
+        const val DEFAULT_MORPHE_BUILDS_REPO = "nullcpy/rvb"
+        /** Build sources the store no longer uses. Catalogs published or cached earlier can still name them. */
+        val RETIRED_BUILD_REPOS = setOf(
+            "sunrakudev7/handset-builds",
+            "x-abhishek-x/morphe-automated-build-scripts",
             "krvstek/uni-apks",
-            "nullcpy/rvb",
-            "byehi98/revanced-builder",
             "monsivamon/morpheapp-apk",
         )
-        val GITLAB_MORPHE_MIRRORS = listOf("Grininja/community-builds")
-        private val LEGACY_UPSTREAM_TOKENS = listOf("grininja", "community-builds")
-
-        private fun isLegacyUpstreamRow(row: CachedAppEntity): Boolean {
-            val repo = row.repo.lowercase(Locale.ROOT)
-            val url = row.downloadUrl.lowercase(Locale.ROOT)
-            return LEGACY_UPSTREAM_TOKENS.any { token ->
-                repo.contains(token) || url.contains(token)
-            }
-        }
 
         private val EXCLUDED_APP_IDS: Set<String> = setOf(
             "disney-plus-revanced",
@@ -1418,7 +1593,7 @@ class CatalogRepository(
             "imagetoolbox" to (UpgradeCategory.UTILITIES to "OEM Ad Gallery"),
         )
 
-        private val DYNAMIC_SAVINGS_KEYS: Map<String, String> = mapOf(
+        internal val DYNAMIC_SAVINGS_KEYS: Map<String, String> = mapOf(
             "youtube-revanced" to "youtube",
             "newpipe" to "youtube",
             "pipepipe" to "youtube",
@@ -1477,7 +1652,97 @@ class CatalogRepository(
             "xodo-revanced" to "xodo",
             "tasker-revanced" to "tasker",
             "macrodroid-revanced" to "macrodroid",
+            "soundcloud-morphe" to "soundcloud",
+            "proton-vpn" to "proton_vpn",
+            "picsart-morphe" to "picsart",
+            "inshot-morphe" to "inshot",
+            "capcut-morphe" to "capcut",
+            "todoist-morphe" to "todoist",
+            "poweramp-morphe" to "poweramp",
+            "sdmaid2se-morphe" to "sd_maid",
+            "moonreader-morphe" to "moon_reader",
+            "adobescan-morphe" to "adobe_scan",
+            "acalendar-morphe" to "acalendar",
+            "accuweather-morphe" to "accuweather",
+            "actionnotch-morphe" to "action_notch",
+            "adguard-morphe" to "adguard",
+            "adobeacrobat-morphe" to "adobe_acrobat",
+            "appsales-morphe" to "appsales",
+            "atvtools-morphe" to "atvtools",
+            "automate-morphe" to "automate",
+            "autosync-morphe" to "autosync",
+            "backdrops-morphe" to "backdrops",
+            "batteryguru-morphe" to "battery_guru",
+            "byair-morphe" to "byair",
+            "calm-morphe" to "calm",
+            "caloriecounter-morphe" to "calorie_counter",
+            "chesscom-morphe" to "chess",
+            "citymapper-morphe" to "citymapper",
+            "cloudflarewarp-morphe" to "cloudflare_warp",
+            "cricbuzz-morphe" to "cricbuzz",
+            "eyecon-morphe" to "eyecon",
+            "fairemail-morphe" to "fairemail",
+            "fing-morphe" to "fing",
+            "foldersync-morphe" to "foldersync",
+            "hellochinese-morphe" to "hellochinese",
+            "hermit-morphe" to "hermit",
+            "holavpn-morphe" to "hola_vpn",
+            "ibispaintx-morphe" to "ibispaint",
+            "iconpacker-morphe" to "icon_packer",
+            "ilovepdf-morphe" to "ilovepdf",
+            "imagevideodatefixer-morphe" to "image_date_fixer",
+            "internetspeedmeterlite-morphe" to "internet_speed_meter",
+            "kinestop-morphe" to "kinestop",
+            "komoot-morphe" to "komoot",
+            "kwgt-morphe" to "kwgt",
+            "merriamwebsterdictionary-morphe" to "merriam_webster",
+            "microsoftword-morphe" to "microsoft_word",
+            "moneymanager-morphe" to "money_manager",
+            "musicolet-morphe" to "musicolet",
+            "myfitnesspal-morphe" to "myfitnesspal",
+            "ninjavpn-morphe" to "ninja_vpn",
+            "pandora-morphe" to "pandora",
+            "pocketcasts-morphe" to "pocket_casts",
+            "pocketwhip-morphe" to "pocket_whip",
+            "podcast-addict-morphe" to "podcast_addict",
+            "projectivylauncher-morphe" to "projectivy_launcher",
+            "protonpass-morphe" to "proton_pass",
+            "quranify-morphe" to "quranify",
+            "rar-revanced" to "rar",
+            "rumble-morphe" to "rumble",
+            "showly-morphe" to "showly",
+            "sofascore-morphe" to "sofascore",
+            "speedtest-morphe" to "speedtest",
+            "swiftbackup-morphe" to "swift_backup",
+            "symfonium-morphe" to "symfonium",
+            "terabox-morphe" to "terabox",
+            "termius-morphe" to "termius",
+            "theweatherchannel-morphe" to "the_weather_channel",
+            "tradingview-morphe" to "tradingview",
+            "trakttv-morphe" to "trakt",
+            "unifiedremote-morphe" to "unified_remote",
+            "ventusky-morphe" to "ventusky",
+            "vpnify-morphe" to "vpnify",
+            "wallcraft-morphe" to "wallcraft",
+            "webvideocast-morphe" to "web_video_cast",
+            "windscribevpn-morphe" to "windscribe",
+            "windy-morphe" to "windy",
+            "xplorefilemanager-morphe" to "xplore",
+            "xrecorder-morphe" to "xrecorder",
+            "yukafoodcosmeticscanner-morphe" to "yuka",
         )
+
+        /**
+         * The curated entry a catalog row stands for. A feed the user added gets none, so it can
+         * never replace a listed app's download with its own by naming the same package.
+         */
+        internal fun <T> overlayFor(
+            cartridgeName: String?,
+            id: String,
+            packageName: String,
+            byId: Map<String, T>,
+            byPackage: Map<String, T>,
+        ): T? = if (cartridgeName != null) null else byId[id] ?: byPackage[packageName]
 
         internal fun selectBestApkAsset(
             assets: List<CandidateAsset>,
@@ -1502,25 +1767,18 @@ class CatalogRepository(
             }
             if (apks.isEmpty()) return emptyList()
 
-            val kwFiltered = if (keyword.isNotBlank() && !keyword.equals("apk", ignoreCase = true) && !keyword.equals(".apk", ignoreCase = true)) {
-                val stem = keyword.trim().trimEnd('-', '_').lowercase(Locale.ROOT)
-                val normKw = stem.replace(Regex("[^a-z0-9]"), "")
-                val hits = apks.filter { asset ->
-                    val low = asset.name.lowercase(Locale.ROOT)
-                    val normAsset = low.replace(Regex("[^a-z0-9]"), "")
-                    low.startsWith(keyword.lowercase(Locale.ROOT)) ||
-                        (stem.length >= 4 && low.contains(keyword, ignoreCase = true)) ||
-                        (normKw.length >= 4 && normAsset.contains(normKw)) ||
-                        (normKw.length in 2..3 && Regex("""(?:^|[-_.])${Regex.escape(stem)}(?:[-_.]|$)""").containsMatchIn(low))
+            val kwFiltered = apks.filter { ReleaseAssetNames.matches(it.name, keyword) }
+                .let { hits ->
+                    // Names that start with the keyword beat names that only contain it.
+                    hits.filter { it.name.startsWith(keyword, ignoreCase = true) }.ifEmpty { hits }
                 }
-                if (hits.isEmpty()) return emptyList()
-                hits
-            } else {
-                apks
-            }
+            if (kwFiltered.isEmpty()) return emptyList()
 
             // F-Droid flavors can ship under a different package name, so use the regular build when both exist.
-            val nonFdroid = kwFiltered.filter { "fdroid" !in it.name.lowercase(Locale.ROOT) }
+            val nonFdroid = kwFiltered.filter { asset ->
+                val low = asset.name.lowercase(Locale.ROOT)
+                "fdroid" !in low && "huawei" !in low
+            }
             val pool = nonFdroid.ifEmpty { kwFiltered }
             val scored = pool.map { asset ->
                 val lower = asset.name.lowercase(Locale.ROOT)
@@ -1529,8 +1787,8 @@ class CatalogRepository(
 
                 val hasArm64 = lower.contains("arm64") || lower.contains("v8a")
                 val hasArmV7 = lower.contains("armeabi") || lower.contains("v7a")
-                val hasX86_64 = lower.contains("x86_64")
-                val hasAnyArchTag = hasArm64 || hasArmV7 || lower.contains("x86")
+                val hasX86_64 = lower.contains("x86_64") || lower.contains("x64") || lower.contains("amd64")
+                val hasAnyArchTag = hasArm64 || hasArmV7 || hasX86_64 || lower.contains("x86")
                 val isExplicitUniversal = lower.contains("universal") || lower.contains("-all") || lower.contains("_all") || !hasAnyArchTag
 
                 when (abiPreference) {
@@ -1578,9 +1836,24 @@ class CatalogRepository(
                 asset.copy(abiLabel = abiLabel) to score
             }
 
-            return scored
-                .sortedByDescending { it.second }
-                .map { it.first }
+            // One release page can carry several versions of the same app. A version the device
+            // can run wins first, then the newest version, then the closest ABI.
+            val ranked = scored.sortedWith(
+                compareByDescending<Pair<CandidateAsset, Int>> { it.second > 0 }
+                    .thenBy(ReleaseAssetNames.newerFirst) { ReleaseAssetNames.version(it.first.name) }
+                    .thenByDescending { it.second },
+            ).map { it.first }
+            val newestPerAbi = ranked.distinctBy { it.abiLabel }
+                .associate { it.abiLabel to ReleaseAssetNames.version(it.name) }
+            return ranked.filter { ReleaseAssetNames.version(it.name) == newestPerAbi[it.abiLabel] }
         }
     }
 }
+
+/** The stable releases [pick] finds a file in, minus the newest, which the Get button already gives. */
+fun olderOf(releases: JsonArray, pick: (JsonObject) -> ResolvedReleaseAsset?): List<ResolvedReleaseAsset> =
+    releases.map { it.jsonObject }
+        .filterNot { it["draft"]?.jsonPrimitive?.content == "true" || it["prerelease"]?.jsonPrimitive?.content == "true" }
+        .mapNotNull(pick)
+        .drop(1)
+        .take(8)

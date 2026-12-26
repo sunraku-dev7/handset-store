@@ -1,5 +1,7 @@
 package app.handset.store.ui.screens
 
+import androidx.compose.material3.IconButton
+import androidx.compose.material.icons.rounded.Code
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
@@ -13,6 +15,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -82,7 +86,6 @@ import app.handset.store.ui.components.IosLiquidGlassCircleButton
 import app.handset.store.ui.components.IosProgressiveStatusBarBlur
 import app.handset.store.ui.components.LargeScreenHeader
 import app.handset.store.ui.components.LedProgressMeter
-import app.handset.store.ui.components.LocalHazeState
 import app.handset.store.ui.theme.HandsetColors
 import app.handset.store.ui.theme.HandsetHaptics
 import app.handset.store.ui.theme.LocalHandsetSounds
@@ -201,6 +204,7 @@ fun UpgradeScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun UpgradeMainDashboard(
     state: HandsetUiState,
@@ -245,13 +249,13 @@ private fun UpgradeMainDashboard(
     val showStatusBlur by remember(listState) {
         derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 12 }
     }
-    val screenHaze = LocalHazeState.current ?: rememberHazeState()
+    val screenHaze = rememberHazeState()
 
     val total = state.planTotalCount
     val done = state.planCompletedCount
     val hasPlan = total > 0
 
-    Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
+    Box(modifier = Modifier.fillMaxSize().background(HandsetColors.BgChassis)) {
         LazyColumn(
             state = listState,
             modifier = Modifier
@@ -259,30 +263,6 @@ private fun UpgradeMainDashboard(
                 .hazeSource(screenHaze),
             contentPadding = PaddingValues(bottom = 128.dp),
         ) {
-            item("upgrade_header") {
-                LargeScreenHeader(
-                    title = str.tabUpgrade,
-                    actions = {
-                        if (hasPlan) {
-                            IosLiquidGlassCircleButton(
-                                onClick = onReopenReceipt,
-                                size = 38.dp,
-                                contentDescription = str.printReceipt,
-                            ) {
-                                Icon(Icons.Rounded.ReceiptLong, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
-                            }
-                        }
-                        IosLiquidGlassCircleButton(
-                            onClick = onOpenSettings,
-                            size = 38.dp,
-                            contentDescription = "Settings",
-                        ) {
-                            Icon(Icons.Rounded.Tune, contentDescription = null, tint = HandsetColors.AccentBlue, modifier = Modifier.size(19.dp))
-                        }
-                    },
-                )
-            }
-
             // Hero Scanner / Plan Spotlight Card
             item("upgrade_hero") {
                 Box(
@@ -327,7 +307,10 @@ private fun UpgradeMainDashboard(
                             LedProgressMeter(fraction = state.planProgressFraction, complete = done == total)
                         }
                         Spacer(Modifier.height(16.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
                             IosAppActionPill(
                                 label = if (hasPlan) "Rescan Phone" else str.scanTitle,
                                 variant = ActionPillVariant.PRIMARY_BLUE,
@@ -345,78 +328,9 @@ private fun UpgradeMainDashboard(
                             }
                         }
                     }
-                }
-                Spacer(Modifier.height(22.dp))
-            }
-
-            // Categories Grouped Card
-            item("cats_hdr") {
-                Text(
-                    text = "Categories",
-                    color = Color.White,
-                    fontSize = 22.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = (-0.4).sp,
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
-                )
-            }
-
-            item("cats_group") {
-                IosGroupedCard(modifier = Modifier.padding(horizontal = 20.dp)) {
-                    UpgradeCategory.entries.forEachIndexed { idx, cat ->
-                        val (swapCount, targetCount, _) = categorySummaries[cat] ?: Triple(0, 0, emptyList())
-                        val (catIcon, catTint) = upgradeCategoryIcon(cat)
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    haptics.tick(state.reducedMotion)
-                                    onOpenCategory(cat)
-                                }
-                                .padding(horizontal = 16.dp, vertical = 14.dp)
-                                .drawBehind {
-                                    if (idx < UpgradeCategory.entries.lastIndex) {
-                                        drawLine(
-                                            color = Color.White.copy(alpha = 0.09f),
-                                            start = Offset(58.dp.toPx(), size.height + 14.dp.toPx()),
-                                            end = Offset(size.width, size.height + 14.dp.toPx()),
-                                            strokeWidth = 0.5.dp.toPx(),
-                                        )
-                                    }
-                                },
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(34.dp)
-                                    .clip(RoundedCornerShape(9.dp))
-                                    .background(catTint),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(catIcon, contentDescription = null, tint = Color.White, modifier = Modifier.size(19.dp))
-                            }
-                            Spacer(Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = cat.label,
-                                    color = Color.White,
-                                    fontSize = 16.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                )
-                                Text(
-                                    text = "$targetCount targets · $swapCount options",
-                                    color = HandsetColors.InkSecondary,
-                                    fontSize = 13.sp,
-                                    maxLines = 1,
-                                )
-                            }
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                                contentDescription = null,
-                                tint = HandsetColors.InkTelemetry,
-                                modifier = Modifier.size(20.dp),
-                            )
+                    if (hasPlan) {
+                        IconButton(onClick = onReopenReceipt, modifier = Modifier.align(Alignment.TopEnd)) {
+                            Icon(Icons.Rounded.ReceiptLong, contentDescription = str.printReceipt, tint = HandsetColors.OnAccent)
                         }
                     }
                 }
@@ -427,7 +341,7 @@ private fun UpgradeMainDashboard(
             item("starter_kits") {
                 Text(
                     text = "Starter Kits",
-                    color = Color.White,
+                    color = HandsetColors.InkPrimary,
                     fontSize = 22.sp,
                     fontWeight = FontWeight.Bold,
                     letterSpacing = (-0.4).sp,
@@ -462,7 +376,7 @@ private fun UpgradeMainDashboard(
                                 Spacer(Modifier.height(4.dp))
                                 Text(
                                     text = col.title,
-                                    color = Color.White,
+                                    color = HandsetColors.InkPrimary,
                                     fontSize = 19.sp,
                                     fontWeight = FontWeight.Bold,
                                     maxLines = 1,
@@ -507,6 +421,81 @@ private fun UpgradeMainDashboard(
                         }
                     }
                 }
+                Spacer(Modifier.height(16.dp))
+            }
+
+            // Categories Grouped Card
+            item("cats_hdr") {
+                Text(
+                    text = "Categories",
+                    color = HandsetColors.InkPrimary,
+                    fontSize = 22.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = (-0.4).sp,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
+                )
+            }
+
+            item("cats_group") {
+                IosGroupedCard(modifier = Modifier.padding(horizontal = 20.dp)) {
+                    UpgradeCategory.entries.forEachIndexed { idx, cat ->
+                        val (swapCount, targetCount, _) = categorySummaries[cat] ?: Triple(0, 0, emptyList())
+                        val (catIcon, catTint) = upgradeCategoryIcon(cat)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    haptics.tick(state.reducedMotion)
+                                    onOpenCategory(cat)
+                                }
+                                .padding(horizontal = 16.dp, vertical = 14.dp)
+                                .drawBehind {
+                                    if (idx < UpgradeCategory.entries.lastIndex) {
+                                        drawLine(
+                                            color = HandsetColors.InkPrimary.copy(alpha = 0.09f),
+                                            start = Offset(58.dp.toPx(), size.height + 14.dp.toPx()),
+                                            end = Offset(size.width, size.height + 14.dp.toPx()),
+                                            strokeWidth = 0.5.dp.toPx(),
+                                        )
+                                    }
+                                },
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .background(catTint),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(catIcon, contentDescription = null, tint = Color.White, modifier = Modifier.size(19.dp))
+                            }
+                            Spacer(Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = cat.label,
+                                    color = HandsetColors.InkPrimary,
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                )
+                                Text(
+                                    text = "$targetCount targets · $swapCount options",
+                                    color = HandsetColors.InkSecondary,
+                                    fontSize = 13.sp,
+                                    maxLines = 1,
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                contentDescription = null,
+                                tint = HandsetColors.InkTelemetry,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(22.dp))
             }
         }
 
@@ -558,7 +547,7 @@ private fun CategorySwapView(
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black),
+            .background(HandsetColors.BgChassis),
         contentPadding = PaddingValues(bottom = 128.dp),
     ) {
         item("cat_top") {
@@ -574,12 +563,12 @@ private fun CategorySwapView(
                     size = 38.dp,
                     contentDescription = "Back",
                 ) {
-                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = null, tint = Color.White, modifier = Modifier.size(19.dp))
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = null, tint = HandsetColors.InkPrimary, modifier = Modifier.size(19.dp))
                 }
                 Spacer(Modifier.width(12.dp))
                 Text(
                     text = category.label,
-                    color = Color.White,
+                    color = HandsetColors.InkPrimary,
                     fontSize = 26.sp,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
@@ -611,7 +600,7 @@ private fun CategorySwapView(
                             )
                             Text(
                                 text = legacyName,
-                                color = Color.White,
+                                color = HandsetColors.InkPrimary,
                                 fontSize = 17.sp,
                                 fontWeight = FontWeight.Bold,
                                 textDecoration = TextDecoration.LineThrough,
@@ -631,7 +620,7 @@ private fun CategorySwapView(
                                 .drawBehind {
                                     if (idx < alts.lastIndex) {
                                         drawLine(
-                                            color = Color.White.copy(alpha = 0.09f),
+                                            color = HandsetColors.InkPrimary.copy(alpha = 0.09f),
                                             start = Offset(60.dp.toPx(), size.height + 8.dp.toPx()),
                                             end = Offset(size.width, size.height + 8.dp.toPx()),
                                             strokeWidth = 0.5.dp.toPx(),
@@ -645,7 +634,7 @@ private fun CategorySwapView(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = alt.name.removeSuffix("*"),
-                                    color = Color.White,
+                                    color = HandsetColors.InkPrimary,
                                     fontSize = 15.5.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     maxLines = 1,
@@ -664,13 +653,13 @@ private fun CategorySwapView(
                                 modifier = Modifier
                                     .size(30.dp)
                                     .clip(CircleShape)
-                                    .background(if (inPlan) HandsetColors.AccentBlue else Color(0xFF2C2C2E))
+                                    .background(if (inPlan) HandsetColors.AccentBlue else HandsetColors.BgElevated)
                                     .clickable { onTogglePlan(alt.id) },
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Text(
                                     text = if (inPlan) "✓" else "+",
-                                    color = Color.White,
+                                    color = if (inPlan) HandsetColors.OnAccent else HandsetColors.InkPrimary,
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.Bold,
                                 )
@@ -713,7 +702,7 @@ private fun StarterKitDetailView(
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black),
+            .background(HandsetColors.BgChassis),
         contentPadding = PaddingValues(bottom = 128.dp),
     ) {
         item("kit_hdr") {
@@ -725,12 +714,12 @@ private fun StarterKitDetailView(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 IosLiquidGlassCircleButton(onClick = onBack, size = 38.dp, contentDescription = "Back") {
-                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = null, tint = Color.White, modifier = Modifier.size(19.dp))
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = null, tint = HandsetColors.InkPrimary, modifier = Modifier.size(19.dp))
                 }
                 Spacer(Modifier.width(12.dp))
                 Text(
                     text = collection.title,
-                    color = Color.White,
+                    color = HandsetColors.InkPrimary,
                     fontSize = 24.sp,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
@@ -769,12 +758,12 @@ private fun StarterKitDetailView(
                     .padding(horizontal = 20.dp, vertical = 9.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                AppIconWell(app = app, sizeDp = 54, sharedKey = "kit:${app.id}", progress = dl)
+                AppIconWell(app = app, sizeDp = 54, sharedKey = "upgrade:${app.id}", progress = dl)
                 Spacer(Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = app.name.removeSuffix("*"),
-                        color = Color.White,
+                        color = HandsetColors.InkPrimary,
                         fontSize = 16.sp,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
@@ -793,11 +782,11 @@ private fun StarterKitDetailView(
                     modifier = Modifier
                         .size(30.dp)
                         .clip(CircleShape)
-                        .background(if (inPlan) HandsetColors.AccentBlue else Color(0xFF2C2C2E))
+                        .background(if (inPlan) HandsetColors.AccentBlue else HandsetColors.BgElevated)
                         .clickable { onTogglePlan(app.id) },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(if (inPlan) "✓" else "+", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    Text(if (inPlan) "✓" else "+", color = if (inPlan) HandsetColors.OnAccent else HandsetColors.InkPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                 }
                 Spacer(Modifier.width(6.dp))
                 StoreActionPill(
@@ -817,7 +806,7 @@ private fun upgradeCategoryIcon(cat: UpgradeCategory): Pair<ImageVector, Color> 
     UpgradeCategory.DEGOOGLE -> Icons.Rounded.Shield to Color(0xFF0A84FF)
     UpgradeCategory.SUBSCRIPTIONS_MEDIA -> Icons.Rounded.CreditCardOff to Color(0xFFFF375F)
     UpgradeCategory.PRIVACY -> Icons.Rounded.Security to Color(0xFF30D158)
-    UpgradeCategory.OPEN_SOURCE -> Icons.Rounded.AutoAwesome to Color(0xFF64D2FF)
+    UpgradeCategory.OPEN_SOURCE -> Icons.Rounded.Code to Color(0xFF64D2FF)
     UpgradeCategory.CUSTOMIZATION -> Icons.Rounded.Palette to Color(0xFFBF5AF2)
     UpgradeCategory.UTILITIES -> Icons.Rounded.Build to Color(0xFFFF9F0A)
 }
@@ -831,15 +820,14 @@ private fun LegacyAppBadgeWithClose(legacyName: String) {
                 .size(36.dp)
                 .align(Alignment.BottomStart)
                 .clip(RoundedCornerShape(9.dp))
-                .background(if (iconUrl != null) Color.White else Color(0xFF2C161A)),
+                .background(if (iconUrl != null) Color.Transparent else Color(0xFF2C161A)),
             contentAlignment = Alignment.Center,
         ) {
             if (iconUrl != null) {
                 FastRemoteIcon(
                     url = iconUrl,
                     name = legacyName,
-                    iconSize = 26.dp,
-                    cornerRadius = 6.dp,
+                    iconSize = 36.dp,
                     fallbackTextColor = Color(0xFFFF453A),
                 )
             } else {

@@ -101,6 +101,7 @@ class InstallResultReceiver : BroadcastReceiver() {
                     }
                 }
                 PackageInstaller.STATUS_SUCCESS -> {
+                    InstallWatcher.forget(pkg)
                     DownloadForegroundService.clearReadyNotification(context, appId)
                     InstallEvents.emit(InstallEvent.Success(pkg, appId))
                 }
@@ -153,7 +154,7 @@ object AppInstallManager {
      * Launches Android's standard Package Installer activity via FileProvider for a single APK.
      * Useful when PackageInstaller sessions are suppressed or fail silently on some OEM ROMs.
      */
-    fun installWithSystemInstaller(context: Context, apkFile: File): Boolean {
+    fun installWithSystemInstaller(context: Context, apkFile: File, appId: String = ""): Boolean {
         if (!apkFile.exists() || apkFile.length() <= 0L) return false
         return runCatching {
             val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apkFile)
@@ -161,6 +162,8 @@ object AppInstallManager {
                 setDataAndType(uri, "application/vnd.android.package-archive")
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
             }
+            val packageName = context.packageManager.getPackageArchiveInfo(apkFile.absolutePath, 0)?.packageName
+            InstallWatcher.expect(context, appId, packageName.orEmpty(), usedSystemScreen = true)
             context.startActivity(intent)
             true
         }.getOrDefault(false)
@@ -176,61 +179,63 @@ object AppInstallManager {
         preferSystemUi: Boolean = false,
     ): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
-            val parts = Bundles.parts(context, apkFile).ifEmpty { listOf(apkFile) }
-            if (useShizuku && ShizukuInstaller.hasPermission()) {
-                val shizukuRes = ShizukuInstaller.installParts(context, parts)
-                if (shizukuRes.isSuccess) {
-                    DownloadForegroundService.clearReadyNotification(context, appId)
-                    if (expectedPackage.isNotBlank() || appId.isNotBlank()) {
-                        InstallEvents.emit(InstallEvent.Success(expectedPackage, appId))
-                    }
-                    return@runCatching
-                }
-            }
-
-            if (preferSystemUi && parts.size == 1 && apkFile.name.endsWith(".apk", ignoreCase = true)) {
-                if (installWithSystemInstaller(context, apkFile)) {
-                    return@runCatching
-                }
-            }
-
-            val pi = context.packageManager.packageInstaller
-            val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                val selfOwned = isInstalledByThisStore(context, expectedPackage)
-                params.setRequireUserAction(
-                    if (selfOwned) {
-                        PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED
-                    } else {
-                        PackageInstaller.SessionParams.USER_ACTION_REQUIRED
-                    },
-                )
-            }
-            if (expectedPackage.isNotBlank()) {
-                params.setAppPackageName(expectedPackage)
-            }
-            params.setSize(parts.sumOf { it.length() })
-
-            val sessionId = pi.createSession(params)
-            pi.openSession(sessionId).use { session ->
-                parts.forEachIndexed { i, part ->
-                    val entryName = if (i == 0) "base.apk" else "split$i.apk"
-                    session.openWrite(entryName, 0, part.length()).use { out ->
-                        part.inputStream().use { input ->
-                            input.copyTo(out, bufferSize = 64 * 1024)
+            SplitArchiveEngine.withApks(context, apkFile) { parts ->
+                if (useShizuku && ShizukuBridge.hasPermission()) {
+                    if (ShizukuBridge.install(context, parts).isSuccess) {
+                        DownloadForegroundService.clearReadyNotification(context, appId)
+                        if (expectedPackage.isNotBlank() || appId.isNotBlank()) {
+                            InstallEvents.emit(InstallEvent.Success(expectedPackage, appId))
                         }
-                        session.fsync(out)
+                        return@runCatching
                     }
                 }
 
-                val callbackIntent = Intent(context, InstallResultReceiver::class.java).apply {
-                    putExtra(EXTRA_APP_ID, appId)
-                    putExtra(EXTRA_APP_NAME, appName)
+                if (preferSystemUi && parts.size == 1 && apkFile.name.endsWith(".apk", ignoreCase = true)) {
+                    if (installWithSystemInstaller(context, apkFile, appId)) {
+                        return@runCatching
+                    }
                 }
-                val flags = PendingIntent.FLAG_UPDATE_CURRENT or
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
-                val pendingIntent = PendingIntent.getBroadcast(context, sessionId, callbackIntent, flags)
-                session.commit(pendingIntent.intentSender)
+
+                InstallWatcher.expect(context, appId, expectedPackage, usedSystemScreen = false)
+
+                val pi = context.packageManager.packageInstaller
+                val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    val selfOwned = isInstalledByThisStore(context, expectedPackage)
+                    params.setRequireUserAction(
+                        if (selfOwned) {
+                            PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED
+                        } else {
+                            PackageInstaller.SessionParams.USER_ACTION_REQUIRED
+                        },
+                    )
+                }
+                if (expectedPackage.isNotBlank()) {
+                    params.setAppPackageName(expectedPackage)
+                }
+                params.setSize(parts.sumOf { it.length() })
+
+                val sessionId = pi.createSession(params)
+                pi.openSession(sessionId).use { session ->
+                    parts.forEachIndexed { i, part ->
+                        val entryName = if (i == 0) "base.apk" else "split$i.apk"
+                        session.openWrite(entryName, 0, part.length()).use { out ->
+                            part.inputStream().use { input ->
+                                input.copyTo(out, bufferSize = 64 * 1024)
+                            }
+                            session.fsync(out)
+                        }
+                    }
+
+                    val callbackIntent = Intent(context, InstallResultReceiver::class.java).apply {
+                        putExtra(EXTRA_APP_ID, appId)
+                        putExtra(EXTRA_APP_NAME, appName)
+                    }
+                    val flags = PendingIntent.FLAG_UPDATE_CURRENT or
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
+                    val pendingIntent = PendingIntent.getBroadcast(context, sessionId, callbackIntent, flags)
+                    session.commit(pendingIntent.intentSender)
+                }
             }
         }
     }

@@ -16,6 +16,8 @@ on:
       - "catalog-pipeline/sources.json"
       - "catalog-pipeline/build_catalog.py"
       - "catalog-pipeline/feedback.json"
+      - "catalog-pipeline/controls.json"
+      - "catalog-pipeline/prompts.json"
   schedule:
     - cron: "0 4 * * *"
 
@@ -40,11 +42,14 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           HANDSET_REPO: ${{ github.repository }}
+          HANDSET_API_URL: ${{ vars.HANDSET_API_URL }}
         run: |
           python3 catalog-pipeline/build_catalog.py --out dist --min-apps 80
-          if [ -f catalog-pipeline/feedback.json ]; then
-            cp catalog-pipeline/feedback.json dist/feedback.json
-          fi
+          for extra in feedback.json controls.json prompts.json; do
+            if [ -f "catalog-pipeline/$extra" ]; then
+              cp "catalog-pipeline/$extra" "dist/$extra"
+            fi
+          done
           python3 - << 'PY'
           import json, os, urllib.request
           repo = os.environ["HANDSET_REPO"]
@@ -102,6 +107,9 @@ jobs:
               f"/gh/{repo}@data/index.json",
               f"/gh/{repo}@data/feedback.json",
               f"/gh/{repo}@data/release.json",
+              f"/gh/{repo}@data/controls.json",
+              f"/gh/{repo}@data/prompts.json",
+              f"/gh/{repo}@data/votes.json",
           ]
           paths = [f"/gh/{repo}@data/versions/{i:02x}.json" for i in range(256)] \
             + [f"/gh/{repo}@data/catalog/{i:02x}.hs1" for i in range(256)]
@@ -122,6 +130,10 @@ jobs:
       - name: Warm Cloudflare backup mirror
         if: success()
         run: curl -fsS -A "handset-catalog-bot" "https://handset-catalog.handset-store.workers.dev/__sync" || true
+
+      # Runs after publishing, so a dead link never holds back the refresh.
+      - name: Check download and logo links
+        run: python3 catalog-pipeline/check_links.py dist/apps.json
 
       - name: Upload build artefacts
         if: always()

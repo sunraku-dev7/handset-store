@@ -1,8 +1,20 @@
 package app.handset.store.ui
 
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.flow.mapNotNull
+import app.handset.store.data.repo.listedAs
+import android.os.SystemClock
+import app.handset.store.HandsetApp
+import app.handset.store.data.remote.isLive
+import app.handset.store.engine.DownloadServiceControlBus
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import app.handset.store.data.model.AppAppearance
+import app.handset.store.ui.theme.SoundStyle
 import android.app.Application
 import android.content.Intent
 import android.net.Uri
+import androidx.core.app.NotificationManagerCompat
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -28,12 +40,17 @@ import app.handset.store.data.model.StarterCollection
 import app.handset.store.data.model.StoreCategory
 import app.handset.store.data.model.TrustTier
 import app.handset.store.data.model.UpgradeCategory
+import app.handset.store.data.radar.ApkMirror
+import app.handset.store.data.radar.RadarBackupEntry
+import app.handset.store.data.remote.Prompt
+import app.handset.store.data.remote.pickPrompt
+import app.handset.store.data.remote.installDay
+import app.handset.store.data.remote.beforeInstall
 import app.handset.store.data.radar.RadarRepository
 import app.handset.store.data.repo.CatalogRepository
 import app.handset.store.data.repo.QuizInput
 import app.handset.store.data.repo.ReceiptEngine
 import app.handset.store.data.repo.ReceiptResult
-import app.handset.store.engine.ApkDownloadManager
 import app.handset.store.engine.AppInstallManager
 import app.handset.store.engine.AppInstallProgress
 import app.handset.store.engine.DeviceScanReport
@@ -42,7 +59,7 @@ import app.handset.store.engine.DownloadForegroundService
 import app.handset.store.engine.InstallEvent
 import app.handset.store.engine.InstallEvents
 import app.handset.store.engine.InstalledAppMatch
-import app.handset.store.engine.ShizukuInstaller
+import app.handset.store.engine.ShizukuBridge
 import app.handset.store.ui.theme.HandsetHaptics
 import app.handset.store.ui.theme.HandsetSoundEvent
 import app.handset.store.ui.theme.HandsetSounds
@@ -63,7 +80,11 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
-enum class MainTab { HOME, MORPHE, UPGRADE, PLAN, RADAR, UPDATES }
+enum class MainTab { HOME, STORES, UPGRADE, COMMUNITY, PROFILE }
+
+enum class StoresSection(val label: String) { MORPHE("Morphe"), RESEAM("Reseam"), SHIZUKU("Shizuku"), RADAR("Radar") }
+
+enum class UpgradeSection(val label: String) { RECEIPT("Upgrade"), PLAN("Plan"), DEBLOAT("Debloat"), SYSTEM("System") }
 
 object PlanProgressHelper {
     fun resolvePlanApps(
@@ -107,6 +128,7 @@ data class LocalBackupPayload(
     val bookmarks: List<String> = emptyList(),
     val planAppIds: List<String> = emptyList(),
     val completedAppIds: List<String> = emptyList(),
+    val radar: List<RadarBackupEntry> = emptyList(),
 )
 
 @Immutable
@@ -136,6 +158,10 @@ data class AbiPickPrompt(
 @Immutable
 data class HandsetUiState(
     val activeTab: MainTab = MainTab.HOME,
+    val storesSection: StoresSection = StoresSection.MORPHE,
+    val upgradeSection: UpgradeSection = UpgradeSection.RECEIPT,
+    val showUpdates: Boolean = false,
+    val updatesTab: Int = 0,
     val selectedCategory: StoreCategory = StoreCategory.UTILITY,
     val detailApp: HandsetAppItem? = null,
     val detailOrigin: String? = null,
@@ -156,9 +182,11 @@ data class HandsetUiState(
     val unofficialAck: Boolean = false,
     val reducedMotion: Boolean = false,
     val soundEffects: Boolean = true,
-    val soundVolume: Float = 0.72f,
+    val soundVolume: Float = 1f,
     val soundRespectSilent: Boolean = true,
     val soundScrollTicks: Boolean = true,
+    val soundStyle: SoundStyle = SoundStyle.BUBBLE,
+    val appearance: AppAppearance = AppAppearance.DARK,
     val useShizuku: Boolean = false,
     val themeStyle: AppThemeStyle = AppThemeStyle.LIQUID_GLASS,
     val abiPreference: AbiChoice = AbiChoice.AUTO,
@@ -186,6 +214,16 @@ data class HandsetUiState(
     val sharedPlanPreview: List<HandsetAppItem>? = null,
     val selfUpdatePrompt: SelfUpdatePrompt? = null,
     val feedbackPrompt: FeedbackPromptState? = null,
+    val remotePrompt: Prompt? = null,
+    val announcements: List<Prompt> = emptyList(),
+    val freshAnnouncements: Set<String> = emptySet(),
+    val votedPolls: Set<String> = emptySet(),
+    val unreadAnnouncements: Int = 0,
+    val showAnnouncements: Boolean = false,
+    val pendingCardId: String = "",
+    val pendingPostId: Long = 0,
+    /** A source a link asked to add, waiting for a yes. */
+    val pendingSource: String? = null,
     val showOnboardingScanPrompt: Boolean = false,
     val showBeginnerTutorial: Boolean = false,
     val isUpdatingAll: Boolean = false,
@@ -218,9 +256,9 @@ class HandsetViewModel(application: Application) : AndroidViewModel(application)
     private val db = HandsetDatabase.get(application)
     private val dao = db.dao()
     val prefs = UserPreferences(application)
-    val repo = CatalogRepository(application, dao)
+    val repo = (application as HandsetApp).repo
     val radarRepo = RadarRepository(dao)
-    val downloader = ApkDownloadManager(application, repo)
+    val downloader = (application as HandsetApp).downloader
     val sounds = HandsetSounds(application)
     val haptics = HandsetHaptics(application, sounds)
 
@@ -233,6 +271,10 @@ class HandsetViewModel(application: Application) : AndroidViewModel(application)
 
     private data class NavAndModalState(
         val activeTab: MainTab = MainTab.HOME,
+        val storesSection: StoresSection = StoresSection.MORPHE,
+        val upgradeSection: UpgradeSection = UpgradeSection.RECEIPT,
+        val showUpdates: Boolean = false,
+        val updatesTab: Int = 0,
         val selectedCategory: StoreCategory = StoreCategory.UTILITY,
         val detailApp: HandsetAppItem? = null,
         val detailOrigin: String? = null,
@@ -259,6 +301,16 @@ class HandsetViewModel(application: Application) : AndroidViewModel(application)
         val sharedPlanPreview: List<HandsetAppItem>? = null,
         val selfUpdatePrompt: SelfUpdatePrompt? = null,
         val feedbackPrompt: FeedbackPromptState? = null,
+    val remotePrompt: Prompt? = null,
+        val announcements: List<Prompt> = emptyList(),
+        val freshAnnouncements: Set<String> = emptySet(),
+        val votedPolls: Set<String> = emptySet(),
+        val unreadAnnouncements: Int = 0,
+        val showAnnouncements: Boolean = false,
+    val pendingCardId: String = "",
+    val pendingPostId: Long = 0,
+    /** A source a link asked to add, waiting for a yes. */
+    val pendingSource: String? = null,
         val showOnboardingScanPrompt: Boolean = false,
         val showBeginnerTutorial: Boolean = false,
         val isUpdatingAll: Boolean = false,
@@ -278,15 +330,22 @@ class HandsetViewModel(application: Application) : AndroidViewModel(application)
         val unofficialAck: Boolean = false,
         val reducedMotion: Boolean = false,
         val soundEffects: Boolean = true,
-        val soundVolume: Float = 0.72f,
+        val soundVolume: Float = 1f,
         val soundRespectSilent: Boolean = true,
         val soundScrollTicks: Boolean = true,
+        val soundStyle: SoundStyle = SoundStyle.BUBBLE,
+        val appearance: AppAppearance = AppAppearance.DARK,
         val useShizuku: Boolean = false,
         val vtApiKey: String = "",
         val morpheRepoSlug: String = CatalogRepository.DEFAULT_MORPHE_BUILDS_REPO,
         val themeStyle: AppThemeStyle = AppThemeStyle.LIQUID_GLASS,
         val abiPreference: AbiChoice = AbiChoice.AUTO,
     )
+
+    /** Emits each time the user changes the theme, not for the value already saved. */
+    val themeChanges = combine(prefs.themeStyleFlow, prefs.appearanceFlow) { style, appearance ->
+        AppThemeStyle.fromId(style) to AppAppearance.fromId(appearance)
+    }.distinctUntilChanged().drop(1)
 
     private val prefFlow = combine<Any?, PrefSnapshot>(
         prefs.currencyFlow,
@@ -304,6 +363,8 @@ class HandsetViewModel(application: Application) : AndroidViewModel(application)
         prefs.morpheRepoSlugFlow,
         prefs.themeStyleFlow,
         prefs.abiPreferenceFlow,
+        prefs.soundStyleFlow,
+        prefs.appearanceFlow,
     ) { arr ->
         PrefSnapshot(
             currency = arr[0] as String,
@@ -321,6 +382,8 @@ class HandsetViewModel(application: Application) : AndroidViewModel(application)
             morpheRepoSlug = arr[12] as String,
             themeStyle = AppThemeStyle.fromId(arr[13] as String),
             abiPreference = AbiChoice.fromId(arr[14] as String),
+            soundStyle = SoundStyle.fromId(arr[15] as String),
+            appearance = AppAppearance.fromId(arr[16] as String),
         )
     }
 
@@ -334,36 +397,30 @@ class HandsetViewModel(application: Application) : AndroidViewModel(application)
         Triple(apps to radar, plan to bms, cartridges)
     }
 
-    val uiState: StateFlow<HandsetUiState> = combine(
-        navState,
-        repoFlow,
-        prefFlow,
-        downloader.states,
-        downloader.leftoverApkCount,
-    ) { nav, repoTuple, pref, dlStates, leftoverApks ->
-        val (catalogApps, radarEntries) = repoTuple.first
-        val (plan, bms) = repoTuple.second
-        val cartridges = repoTuple.third
+    private var appListKey: Array<Any?> = emptyArray()
+    private var appListCache: List<HandsetAppItem> = emptyList()
 
-        sounds.enabled = pref.soundEffects
-        sounds.volume = pref.soundVolume
-        sounds.respectSilent = pref.soundRespectSilent
-        sounds.scrollTicksEnabled = pref.soundScrollTicks
-        downloader.useShizuku = pref.useShizuku
-        repo.morpheRepoSlug = pref.morpheRepoSlug
-        repo.abiPreference = pref.abiPreference
-
-        val liveAssets = nav.morpheLiveAssets
+    /**
+     * The catalog with live Morphe builds and Radar entries. Rebuilt only when one of the inputs is replaced:
+     * doing this on every tab tap or download tick made the screen change late.
+     */
+    private fun appList(
+        catalogApps: List<HandsetAppItem>,
+        radarEntries: List<RadarRepoEntity>,
+        liveAssets: List<CatalogRepository.MorpheRepoAsset>,
+        slug: String,
+    ): List<HandsetAppItem> {
+        val key = arrayOf<Any?>(catalogApps, radarEntries, liveAssets, slug)
+        if (key.size == appListKey.size && key.indices.all { key[it] === appListKey[it] }) return appListCache
         val matchedAssetNames = HashSet<String>()
-        val enrichedCatalog = if (liveAssets.isEmpty() && pref.morpheRepoSlug.equals(CatalogRepository.DEFAULT_MORPHE_BUILDS_REPO, true)) {
+        // The default source is already pinned in the catalog; live releases only apply to a custom one.
+        val isCustomRepo = !slug.equals(CatalogRepository.DEFAULT_MORPHE_BUILDS_REPO, true)
+        val enrichedCatalog = if (!isCustomRepo || liveAssets.isEmpty()) {
             catalogApps
         } else {
-            val isDefaultMode = pref.morpheRepoSlug.equals(CatalogRepository.DEFAULT_MORPHE_BUILDS_REPO, true)
             catalogApps.map { item ->
                 val isMorpheRepoItem = item.repoSlug.equals(CatalogRepository.DEFAULT_MORPHE_BUILDS_REPO, true) ||
-                    item.repoSlug.equals(CatalogRepository.LEGACY_DEAD_MORPHE_REPO, true) ||
-                    item.repoSlug.equals(pref.morpheRepoSlug, true) ||
-                    (isDefaultMode && CatalogRepository.SECONDARY_MORPHE_REPOS.any { item.repoSlug.equals(it, true) })
+                    item.repoSlug.equals(slug, true)
                 if (!isMorpheRepoItem) {
                     item
                 } else {
@@ -382,20 +439,17 @@ class HandsetViewModel(application: Application) : AndroidViewModel(application)
                     if (matched != null) {
                         matchedAssetNames.add(matched.assetName)
                         item.copy(
-                            repoSlug = matched.repoSlug.ifBlank { pref.morpheRepoSlug },
+                            repoSlug = matched.repoSlug.ifBlank { slug },
                             version = matched.tag,
                             sizeLabel = matched.sizeLabel,
                             downloadUrl = matched.downloadUrl,
                         )
-                    } else if (item.repoSlug.equals(CatalogRepository.LEGACY_DEAD_MORPHE_REPO, true)) {
-                        item.copy(repoSlug = pref.morpheRepoSlug)
                     } else {
                         item
                     }
                 }
             }
         }
-        val isCustomRepo = !pref.morpheRepoSlug.equals(CatalogRepository.DEFAULT_MORPHE_BUILDS_REPO, true)
         val matchedNormBases = matchedAssetNames
             .map { normalizeMorpheAssetBase(it) }
             .filter { it.isNotBlank() }
@@ -412,16 +466,45 @@ class HandsetViewModel(application: Application) : AndroidViewModel(application)
                         normBase !in matchedNormBases
                 }
                 .distinctBy { normalizeMorpheAssetBase(it.assetName) }
-                .map { asset -> assetToMorpheAppItem(asset, pref.morpheRepoSlug) }
+                .map { asset -> assetToMorpheAppItem(asset, slug) }
         } else {
             emptyList()
         }
 
         val radarMapped = radarEntries.map { radarRepo.toAppItem(it) }
-        val combinedApps = enrichedCatalog + extraMorpheApps + radarMapped
+        appListCache = enrichedCatalog + extraMorpheApps + radarMapped
+        appListKey = key
+        return appListCache
+    }
+
+    val uiState: StateFlow<HandsetUiState> = combine(
+        navState,
+        repoFlow,
+        prefFlow,
+        downloader.states,
+        downloader.leftoverApkCount,
+    ) { nav, repoTuple, pref, dlStates, leftoverApks ->
+        val (catalogApps, radarEntries) = repoTuple.first
+        val (plan, bms) = repoTuple.second
+        val cartridges = repoTuple.third
+
+        sounds.enabled = pref.soundEffects
+        sounds.volume = pref.soundVolume
+        sounds.respectSilent = pref.soundRespectSilent
+        sounds.scrollTicksEnabled = pref.soundScrollTicks
+        sounds.style = pref.soundStyle
+        downloader.useShizuku = pref.useShizuku
+        repo.morpheRepoSlug = pref.morpheRepoSlug
+        repo.abiPreference = pref.abiPreference
+
+        val combinedApps = appList(catalogApps, radarEntries, nav.morpheLiveAssets, pref.morpheRepoSlug)
 
         HandsetUiState(
             activeTab = nav.activeTab,
+            storesSection = nav.storesSection,
+            upgradeSection = nav.upgradeSection,
+            showUpdates = nav.showUpdates,
+            updatesTab = nav.updatesTab,
             selectedCategory = nav.selectedCategory,
             detailApp = nav.detailApp,
             detailOrigin = nav.detailOrigin,
@@ -445,6 +528,8 @@ class HandsetViewModel(application: Application) : AndroidViewModel(application)
             soundVolume = pref.soundVolume,
             soundRespectSilent = pref.soundRespectSilent,
             soundScrollTicks = pref.soundScrollTicks,
+            soundStyle = pref.soundStyle,
+            appearance = pref.appearance,
             useShizuku = pref.useShizuku,
             themeStyle = pref.themeStyle,
             abiPreference = pref.abiPreference,
@@ -472,6 +557,15 @@ class HandsetViewModel(application: Application) : AndroidViewModel(application)
             sharedPlanPreview = nav.sharedPlanPreview,
             selfUpdatePrompt = nav.selfUpdatePrompt,
             feedbackPrompt = nav.feedbackPrompt,
+            remotePrompt = nav.remotePrompt,
+            announcements = nav.announcements,
+            freshAnnouncements = nav.freshAnnouncements,
+            votedPolls = nav.votedPolls,
+            unreadAnnouncements = nav.unreadAnnouncements,
+            showAnnouncements = nav.showAnnouncements,
+            pendingCardId = nav.pendingCardId,
+            pendingPostId = nav.pendingPostId,
+            pendingSource = nav.pendingSource,
             showOnboardingScanPrompt = nav.showOnboardingScanPrompt,
             showBeginnerTutorial = nav.showBeginnerTutorial,
             isUpdatingAll = nav.isUpdatingAll,
@@ -485,6 +579,8 @@ class HandsetViewModel(application: Application) : AndroidViewModel(application)
     val collections: List<StarterCollection> get() = repo.collections
 
     init {
+        // "Stop" in the notification ends the whole queue, not only the download in progress.
+        viewModelScope.launch { DownloadServiceControlBus.stopAll.collect { cancelAllPlanDownloads() } }
         refreshLocalDeviceState()
         syncCatalog()
         checkLaunchPrompts()
@@ -539,7 +635,11 @@ class HandsetViewModel(application: Application) : AndroidViewModel(application)
                     }
                     is InstallEvent.PendingUserAction -> {
                         if (ev.backgroundNotificationPosted) {
-                            showToast("Ready to install · Tap notification to finish")
+                            val blocked = !NotificationManagerCompat.from(getApplication<Application>()).areNotificationsEnabled()
+                            showToast(
+                                if (blocked) "Ready to install · Open the app page and tap Install"
+                                else "Ready to install · Tap notification to finish",
+                            )
                         }
                     }
                     is InstallEvent.Failure -> {
@@ -604,11 +704,22 @@ class HandsetViewModel(application: Application) : AndroidViewModel(application)
         navState.update { it.copy(pendingApkCleanup = null) }
     }
 
+    fun onAppResumed() {
+        downloader.checkPendingInstalls(userReturned = true)
+        refreshLocalDeviceState()
+    }
+
+    fun onPackageChanged() {
+        downloader.checkPendingInstalls(userReturned = false)
+        refreshLocalDeviceState()
+    }
+
     fun refreshLocalDeviceState() {
         viewModelScope.launch(Dispatchers.IO) {
             val installedMap = DeviceScannerEngine.getInstalledPackagesMap(getApplication())
             val installedKeys = installedMap.keys
-            val baseApps = uiState.value.allApps
+            // At startup the UI state can still be empty, so wait for the catalog itself.
+            val baseApps = uiState.value.allApps.ifEmpty { repo.observeAllApps().first { it.isNotEmpty() } }
             val apps = if (baseApps.any { it.packageName == CatalogRepository.HANDSET_STORE_PACKAGE }) {
                 baseApps
             } else {
@@ -622,7 +733,7 @@ class HandsetViewModel(application: Application) : AndroidViewModel(application)
                 satisfiedUpdates = satisfied,
             )
             val appsById = apps.associateBy { it.id }
-            uiState.value.planItems.forEach { entity ->
+            dao.observePlan().first().forEach { entity ->
                 val pkg = appsById[entity.appId]?.packageName
                 if (!entity.completed && !pkg.isNullOrBlank() && pkg in installedKeys) {
                     dao.setPlanCompleted(entity.appId, true)
@@ -688,26 +799,56 @@ class HandsetViewModel(application: Application) : AndroidViewModel(application)
     fun selectTab(tab: MainTab) {
         sounds.play(HandsetSoundEvent.DOCK_SWITCH)
         haptics.tick(uiState.value.reducedMotion)
-        navState.update { it.copy(activeTab = tab, detailApp = null) }
-        if (tab == MainTab.UPDATES) {
-            checkUpdates()
-        } else if (tab == MainTab.RADAR && uiState.value.radarEntries.isNotEmpty()) {
-            refreshRadar()
-        } else if (tab == MainTab.MORPHE && navState.value.morpheLiveAssets.isEmpty() && !navState.value.isSyncingMorphe) {
-            syncMorpheRepo(silent = true)
+        navState.update { it.copy(activeTab = tab, detailApp = null, showUpdates = false) }
+        if (tab == MainTab.STORES) refreshStores(navState.value.storesSection)
+    }
+
+    fun openStores(section: StoresSection) {
+        navState.update {
+            it.copy(activeTab = MainTab.STORES, storesSection = section, detailApp = null, showUpdates = false)
+        }
+        refreshStores(section)
+    }
+
+    fun openUpgrade(section: UpgradeSection) {
+        navState.update {
+            it.copy(activeTab = MainTab.UPGRADE, upgradeSection = section, detailApp = null, showUpdates = false)
         }
     }
 
-    fun selectCategory(category: StoreCategory) {
-        haptics.tick(uiState.value.reducedMotion)
-        navState.update { it.copy(selectedCategory = category) }
+    /** [tab] 0 is the updates list, 1 is the saved apps. */
+    fun openUpdates(tab: Int = 0) {
+        sounds.tap()
+        navState.update { it.copy(showUpdates = true, updatesTab = tab, detailApp = null) }
+        checkUpdates()
+    }
+
+    fun closeUpdates() {
+        navState.update { it.copy(showUpdates = false) }
+    }
+
+    private fun refreshStores(section: StoresSection) {
+        if (section == StoresSection.RADAR && uiState.value.radarEntries.isNotEmpty()) {
+            refreshRadar()
+        } else if (section == StoresSection.MORPHE && navState.value.morpheLiveAssets.isEmpty() &&
+            !navState.value.isSyncingMorphe
+        ) {
+            syncMorpheRepo(silent = true)
+        }
     }
 
     fun openDetail(app: HandsetAppItem, origin: String = "dir") {
         sounds.tap()
         navState.update { it.copy(detailApp = app, detailOrigin = origin, detailRemote = null) }
         viewModelScope.launch {
-            val detail = repo.fetchAppDetail(app.id)
+            var detail = repo.fetchAppDetail(app.id)
+            // Apps listed without pictures are asked for them from their own repository.
+            if (detail?.screenshots.isNullOrEmpty() && app.screenshots.isEmpty()) {
+                val shots = repo.projectShots(app)
+                if (shots.isNotEmpty()) {
+                    detail = detail?.copy(screenshots = shots) ?: AppTierDetail(description = "", screenshots = shots)
+                }
+            }
             if (detail != null) {
                 navState.update {
                     if (it.detailApp?.id == app.id) it.copy(detailRemote = detail) else it
@@ -814,7 +955,7 @@ class HandsetViewModel(application: Application) : AndroidViewModel(application)
 
     fun openBeginnerTutorial() {
         sounds.tap()
-        navState.update { it.copy(activeTab = MainTab.HOME, detailApp = null, showBeginnerTutorial = true) }
+        navState.update { it.copy(activeTab = MainTab.HOME, detailApp = null, showUpdates = false, showBeginnerTutorial = true) }
     }
 
     fun dismissBeginnerTutorial() {
@@ -904,6 +1045,7 @@ class HandsetViewModel(application: Application) : AndroidViewModel(application)
                 draftScanConfig = draft,
             )
         }
+        countTrackers()
     }
 
     fun toggleDraftKeep(triggerKey: String) {
@@ -915,7 +1057,7 @@ class HandsetViewModel(application: Application) : AndroidViewModel(application)
         val draft = navState.value.draftScanConfig ?: return
         navState.update {
             it.copy(
-                draftScanConfig = ReceiptEngine.selectLineAlternative(draft, triggerKey, chosenAppId, unexclude = true),
+                draftScanConfig = ReceiptEngine.selectLineAlternative(draft, triggerKey, chosenAppId, repo.prices, unexclude = true),
             )
         }
     }
@@ -959,6 +1101,7 @@ class HandsetViewModel(application: Application) : AndroidViewModel(application)
                 draftScanConfig = draft,
             )
         }
+        countTrackers()
     }
 
     fun toggleReceiptLine(triggerKey: String) {
@@ -970,7 +1113,7 @@ class HandsetViewModel(application: Application) : AndroidViewModel(application)
         val current = navState.value.activeReceipt ?: return
         navState.update {
             it.copy(
-                activeReceipt = ReceiptEngine.selectLineAlternative(current, triggerKey, chosenAppId),
+                activeReceipt = ReceiptEngine.selectLineAlternative(current, triggerKey, chosenAppId, repo.prices),
                 animateReceipt = false,
             )
         }
@@ -1006,6 +1149,18 @@ class HandsetViewModel(application: Application) : AndroidViewModel(application)
                 activeReceipt = r,
                 commitReceiptOnClose = false,
                 animateReceipt = false,
+            )
+        }
+        countTrackers()
+    }
+
+    /** Puts the published tracker counts on whatever receipt is showing. */
+    private fun countTrackers() {
+        val counts = repo.trackers.mapValues { it.value.count }
+        navState.update { state ->
+            state.copy(
+                draftScanConfig = state.draftScanConfig?.let { ReceiptEngine.withTrackerCounts(it, counts) },
+                activeReceipt = state.activeReceipt?.let { ReceiptEngine.withTrackerCounts(it, counts) },
             )
         }
     }
@@ -1169,6 +1324,11 @@ class HandsetViewModel(application: Application) : AndroidViewModel(application)
         )
     }
 
+    fun installOlder(app: HandsetAppItem, release: ResolvedReleaseAsset) {
+        sounds.play(HandsetSoundEvent.DOWNLOAD_START)
+        downloader.startDownloadAndInstall(app = app, forceRedownload = true, preResolved = release)
+    }
+
     fun dismissAbiPick() {
         sounds.tap()
         navState.update { it.copy(pendingAbiPick = null) }
@@ -1241,29 +1401,31 @@ class HandsetViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun cancelDownload(appId: String) {
+    private fun stopQueues() {
         executePlanJob?.cancel()
         executePlanJob = null
         updateAllJob?.cancel()
         updateAllJob = null
+        installAllJob?.cancel()
+        installAllJob = null
         navState.update { it.copy(isUpdatingAll = false) }
+    }
+
+    fun cancelDownload(appId: String) {
+        stopQueues()
         downloader.cancelDownload(appId)
         showToast("Download cancelled")
     }
 
     fun cancelAllPlanDownloads() {
-        executePlanJob?.cancel()
-        executePlanJob = null
-        updateAllJob?.cancel()
-        updateAllJob = null
-        navState.update { it.copy(isUpdatingAll = false) }
+        stopQueues()
         downloader.cancelAllDownloads()
         showToast("Downloads stopped")
     }
 
     /**
-     * Installs [apps] one by one, waiting until each download and Android installer prompt
-     * settles (or 90s elapses) before queuing the next item.
+     * Installs [apps] one at a time. The next one starts only after Android reports an
+     * outcome for the current one; Stop cancels the whole queue.
      */
     private suspend fun installSequentially(
         apps: List<HandsetAppItem>,
@@ -1273,20 +1435,18 @@ class HandsetViewModel(application: Application) : AndroidViewModel(application)
     ) {
         for (app in apps) {
             sounds.play(HandsetSoundEvent.DOWNLOAD_START)
+            // Also replaces a finished state left over from an earlier run.
+            downloader.setResolving(app.id)
             downloader.startDownloadAndInstall(
                 app = app,
                 preferFreshRelease = preferFreshRelease,
                 expectedVersion = expectedVersions[app.id].orEmpty(),
             )
-            val settled = kotlinx.coroutines.withTimeoutOrNull(90_000L) {
-                downloader.states.first { states ->
-                    val st = states[app.id]
-                    st != null &&
-                        !st.isActiveDownload &&
-                        st !is AppInstallProgress.Installing
-                }
+            val settled = downloader.states.first { states ->
+                val state = states[app.id]
+                state != null && !state.isActiveDownload && state !is AppInstallProgress.Installing
             }
-            onSettled?.invoke(app, settled?.get(app.id))
+            onSettled?.invoke(app, settled[app.id])
             refreshLocalDeviceState()
         }
     }
@@ -1328,6 +1488,24 @@ class HandsetViewModel(application: Application) : AndroidViewModel(application)
                 navState.update { it.copy(isUpdatingAll = false) }
                 updateAllJob = null
             }
+        }
+    }
+
+    private var installAllJob: Job? = null
+
+    /** Installs the apps from a share card one after another. */
+    fun installAll(apps: List<HandsetAppItem>) {
+        if (apps.isEmpty() || installAllJob?.isActive == true) return
+        if (!uiState.value.unofficialAck) {
+            val unofficial = apps.firstOrNull { it.trustTier == TrustTier.UNOFFICIAL }
+            if (unofficial != null) {
+                navState.update { it.copy(pendingUnofficialApp = unofficial) }
+                return
+            }
+        }
+        installAllJob = viewModelScope.launch {
+            showToast("Installing ${apps.size} app${if (apps.size == 1) "" else "s"} in queue…")
+            installSequentially(apps)
         }
     }
 
@@ -1403,39 +1581,78 @@ class HandsetViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch { repo.removeCartridge(cartridge) }
     }
 
+    /** A link can open the app before the catalog has loaded. */
+    private suspend fun catalogApps(): List<HandsetAppItem> = uiState.first { it.allApps.isNotEmpty() }.allApps
+
     fun handleDeepLink(intent: Intent?) {
-        val installAppId = intent?.getStringExtra(DownloadForegroundService.EXTRA_INSTALL_APP_ID).orEmpty()
-        val installApkPath = intent?.getStringExtra(DownloadForegroundService.EXTRA_INSTALL_APK_PATH).orEmpty()
-        if (installAppId.isNotBlank() || installApkPath.isNotBlank()) {
-            val matchedApp = uiState.value.allApps.firstOrNull { it.id == installAppId }
-            if (matchedApp != null) {
-                requestInstall(matchedApp)
-                return
-            } else if (installApkPath.isNotBlank()) {
-                val f = java.io.File(installApkPath)
-                if (f.exists() && AppInstallManager.installWithSystemInstaller(getApplication(), f)) {
-                    return
+        // Only the InstallEntry alias, closed to other apps, may ask for an install. MainActivity is
+        // open to every app and web page, and with Shizuku an install needs no confirmation.
+        if (intent?.component?.className == DownloadForegroundService.INSTALL_ENTRY) {
+            val appId = intent.getStringExtra(DownloadForegroundService.EXTRA_INSTALL_APP_ID).orEmpty()
+            val apkPath = intent.getStringExtra(DownloadForegroundService.EXTRA_INSTALL_APK_PATH).orEmpty()
+            viewModelScope.launch {
+                val app = catalogApps().firstOrNull { it.id == appId }
+                if (app != null) {
+                    requestInstall(app)
+                } else if (apkPath.isNotBlank()) {
+                    AppInstallManager.installWithSystemInstaller(getApplication(), java.io.File(apkPath), appId)
                 }
             }
+            return
+        }
+        if (intent?.action == Intent.ACTION_SEND) {
+            @Suppress("DEPRECATION")
+            intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)?.let(::installFromFile)
+            return
         }
         val data: Uri = intent?.data ?: return
         if (data.scheme != "handset") return
         when (data.host) {
-            "plan" -> {
-                val decoded = ReceiptEngine.decodeShareUri(data.toString(), uiState.value.allApps)
+            "plan" -> viewModelScope.launch {
+                val decoded = ReceiptEngine.decodeShareUri(data.toString(), catalogApps())
                 if (decoded.isNotEmpty()) {
                     navState.update { it.copy(sharedPlanPreview = decoded) }
                 }
             }
-            "repo" -> {
-                val url = data.getQueryParameter("url")
-                if (!url.isNullOrBlank()) {
-                    addCartridge(url)
-                    selectTab(MainTab.UPDATES)
+            "card" -> {
+                val id = data.lastPathSegment.orEmpty()
+                if (id.isNotBlank()) {
+                    selectTab(MainTab.PROFILE)
+                    navState.update { it.copy(pendingCardId = id) }
                 }
             }
+            // From the notification saying an app asked or voted for is now in the store.
+            "listed" -> data.getQueryParameter("url")?.let { url ->
+                viewModelScope.launch {
+                    repo.refreshAccepted()
+                    val app = withTimeoutOrNull(8_000) { uiState.mapNotNull { listedAs(url, it.allApps) }.first() }
+                    if (app != null) openDetail(app, "profile") else selectTab(MainTab.PROFILE)
+                }
+            }
+            // Community reads a negative post id as "show the requests".
+            "requests" -> {
+                selectTab(MainTab.COMMUNITY)
+                navState.update { it.copy(pendingPostId = -1) }
+            }
+            "post" -> data.lastPathSegment?.toLongOrNull()?.let { id ->
+                selectTab(MainTab.COMMUNITY)
+                navState.update { it.copy(pendingPostId = id) }
+            }
+            // A link can come from any page, so the source is only added after a yes.
+            "repo" -> data.getQueryParameter("url")
+                ?.takeIf { it.startsWith("https://") }
+                ?.let { url -> navState.update { it.copy(pendingSource = url) } }
         }
     }
+
+    fun confirmSource() {
+        val url = navState.value.pendingSource ?: return
+        navState.update { it.copy(pendingSource = null) }
+        addCartridge(url)
+        openSettings()
+    }
+
+    fun dismissSource() = navState.update { it.copy(pendingSource = null) }
 
     fun importSharedPlan(apps: List<HandsetAppItem>) {
         viewModelScope.launch {
@@ -1445,7 +1662,14 @@ class HandsetViewModel(application: Application) : AndroidViewModel(application)
                     PlanItemEntity(appId = app.id, addedAt = base + idx)
                 },
             )
-            navState.update { it.copy(sharedPlanPreview = null, activeTab = MainTab.PLAN) }
+            navState.update {
+                it.copy(
+                    sharedPlanPreview = null,
+                    activeTab = MainTab.UPGRADE,
+                    upgradeSection = UpgradeSection.PLAN,
+                    showUpdates = false,
+                )
+            }
             showToast("Loaded ${apps.size} swaps into Upgrade Plan")
         }
     }
@@ -1461,13 +1685,8 @@ class HandsetViewModel(application: Application) : AndroidViewModel(application)
     private data class ObtainiumExport(val apps: List<ObtainiumEntry>)
 
     fun exportObtainiumJson(): String {
-        val blockedTokens = listOf("grininja", "community-builds")
         val apps = uiState.value.planApps.map { it.first }
-            .filter { item ->
-                val raw = "${item.repoSlug} ${item.downloadUrl}".lowercase()
-                (item.repoSlug.isNotBlank() || item.downloadUrl.startsWith("https://")) &&
-                    blockedTokens.none { raw.contains(it) }
-            }
+            .filter { it.repoSlug.isNotBlank() || it.downloadUrl.startsWith("https://") }
         val entries = apps.map { item ->
             val url = when {
                 item.repoSlug.isBlank() -> item.downloadUrl
@@ -1491,21 +1710,33 @@ class HandsetViewModel(application: Application) : AndroidViewModel(application)
             bookmarks = st.bookmarks.toList(),
             planAppIds = st.planItems.map { it.appId },
             completedAppIds = st.planItems.filter { it.completed }.map { it.appId },
+            radar = st.radarEntries.map {
+                RadarBackupEntry(it.name, it.repoUrl, it.packageName, it.includePreReleases)
+            },
         )
         return Json.encodeToString(payload)
     }
 
+    /** Accepts a Handset backup, or a plain Radar list (a JSON array). */
     fun importLocalBackupJson(raw: String) {
         viewModelScope.launch {
             runCatching {
-                val payload = app.handset.store.data.network.HttpClientProvider.json.decodeFromString<LocalBackupPayload>(raw)
-                payload.bookmarks.forEach { dao.addBookmark(BookmarkEntity(it)) }
-                dao.insertPlanItems(payload.planAppIds.map { id ->
-                    PlanItemEntity(appId = id, completed = id in payload.completedAppIds)
-                })
-                showToast("Restored local backup")
+                val json = app.handset.store.data.network.HttpClientProvider.json
+                val radar = if (raw.trimStart().startsWith("[")) {
+                    raw
+                } else {
+                    val payload = json.decodeFromString<LocalBackupPayload>(raw)
+                    payload.bookmarks.forEach { dao.addBookmark(BookmarkEntity(it)) }
+                    dao.insertPlanItems(payload.planAppIds.map { id ->
+                        PlanItemEntity(appId = id, completed = id in payload.completedAppIds)
+                    })
+                    json.encodeToString(payload.radar)
+                }
+                radarRepo.importJson(radar).getOrThrow()
+            }.onSuccess { sources ->
+                showToast(if (sources > 0) "Backup restored · $sources Radar sources" else "Backup restored")
             }.onFailure {
-                showToast("Invalid backup JSON")
+                showToast("That file is not a Handset backup")
             }
         }
     }
@@ -1568,6 +1799,18 @@ class HandsetViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch { prefs.setSoundScrollTicks(next) }
     }
 
+    fun setAppearance(appearance: AppAppearance) {
+        sounds.tap()
+        viewModelScope.launch { prefs.setAppearance(appearance.id) }
+    }
+
+    /** Picking a style plays it, even with sounds off, so the choice can be heard. */
+    fun setSoundStyle(style: SoundStyle) {
+        sounds.style = style
+        sounds.play(HandsetSoundEvent.CHIME, preview = true)
+        viewModelScope.launch { prefs.setSoundStyle(style.id) }
+    }
+
     fun setReducedMotion(enabled: Boolean) {
         sounds.tap()
         viewModelScope.launch { prefs.setReducedMotion(enabled) }
@@ -1577,12 +1820,12 @@ class HandsetViewModel(application: Application) : AndroidViewModel(application)
         val want = !uiState.value.useShizuku
         viewModelScope.launch {
             if (want) {
-                if (!ShizukuInstaller.isAvailable()) {
+                if (!ShizukuBridge.isAvailable()) {
                     sounds.play(HandsetSoundEvent.INSTALL_BLOCKED)
                     showToast("Shizuku service is not running")
                     return@launch
                 }
-                val granted = ShizukuInstaller.requestPermission()
+                val granted = ShizukuBridge.requestPermission()
                 if (!granted) {
                     sounds.play(HandsetSoundEvent.INSTALL_BLOCKED)
                     showToast("Shizuku permission denied")
@@ -1605,6 +1848,11 @@ class HandsetViewModel(application: Application) : AndroidViewModel(application)
         customPackage: String = "",
         includePre: Boolean = false,
     ) {
+        ApkMirror.playPackage(rawUrl)?.let { packageName ->
+            openBrowser(ApkMirror.searchUrl(packageName))
+            showToast("Open the app on APKMirror, then add its page link here")
+            return
+        }
         viewModelScope.launch {
             val res = radarRepo.addOrUpdateRepo(rawUrl, customName, customPackage, includePre)
             res.onSuccess { entry ->
@@ -1615,6 +1863,35 @@ class HandsetViewModel(application: Application) : AndroidViewModel(application)
                 sounds.play(HandsetSoundEvent.INSTALL_BLOCKED)
                 showToast(err.message ?: "Could not resolve repository")
             }
+        }
+    }
+
+    private fun openBrowser(url: String) {
+        val view = Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { getApplication<Application>().startActivity(view) }
+            .onFailure { showToast("No browser available") }
+    }
+
+    /**
+     * Installs an APK or bundle the user picked or shared. It always goes through Android's
+     * own confirmation, never Shizuku, because the file can come from any app.
+     */
+    fun installFromFile(uri: Uri) {
+        if (uri.scheme != "content") return
+        viewModelScope.launch(Dispatchers.IO) {
+            val context = getApplication<Application>()
+            val staged = java.io.File(context.cacheDir, "imports/picked.apk")
+            showToast("Reading file…")
+            runCatching {
+                staged.parentFile?.mkdirs()
+                context.contentResolver.openInputStream(uri).use { input ->
+                    requireNotNull(input) { "The file could not be opened" }
+                    staged.outputStream().use { input.copyTo(it) }
+                }
+                AppInstallManager.installApk(context, staged, expectedPackage = "", useShizuku = false).getOrThrow()
+            }.onFailure { showToast(it.message ?: "Could not install that file") }
+            // The installer session holds its own copy by now.
+            staged.delete()
         }
     }
 
@@ -1663,14 +1940,20 @@ class HandsetViewModel(application: Application) : AndroidViewModel(application)
         if (navState.value.isSyncingMorphe) return
         val slug = uiState.value.morpheRepoSlug
         viewModelScope.launch {
-            navState.update { it.copy(isSyncingMorphe = true, morpheSyncStatus = "Checking curated Morphe builds…") }
+            navState.update { it.copy(isSyncingMorphe = true, morpheSyncStatus = "Checking Morphe builds…") }
+            if (slug.equals(CatalogRepository.DEFAULT_MORPHE_BUILDS_REPO, true)) {
+                val synced = repo.syncCatalogData().isSuccess
+                navState.update { it.copy(isSyncingMorphe = false, morpheSyncStatus = "NullForge builds listed in the catalog") }
+                if (!silent) showToast(if (synced) "Catalog refreshed" else "Could not refresh the catalog")
+                return@launch
+            }
             val res = repo.fetchMorpheBuildsFromRepo(slug)
             res.onSuccess { assets ->
                 navState.update {
                     it.copy(
                         isSyncingMorphe = false,
                         morpheLiveAssets = assets,
-                        morpheSyncStatus = if (assets.isEmpty()) "Using bundled verified Morphe builds" else "Verified ${assets.size} live releases across curated catalog",
+                        morpheSyncStatus = if (assets.isEmpty()) "Using bundled verified Morphe builds" else "${assets.size} releases found in $slug",
                     )
                 }
                 if (!silent) {
@@ -1770,6 +2053,8 @@ class HandsetViewModel(application: Application) : AndroidViewModel(application)
         )
     }
 
+    private var remotePrompts: List<Prompt> = emptyList()
+
     private fun checkLaunchPrompts() {
         viewModelScope.launch {
             val installedMap = withContext(Dispatchers.IO) {
@@ -1804,12 +2089,23 @@ class HandsetViewModel(application: Application) : AndroidViewModel(application)
             }
 
             val launches = prefs.incrementLaunchCount()
+            remotePrompts = repo.fetchPrompts()
+            val handledPrompts = seenPromptIds()
+            listAnnouncements(handledPrompts)
+            val prompt = pickPrompt(remotePrompts, handledPrompts, BuildConfig.VERSION_CODE, launches)
+            if (prompt != null &&
+                (prompt.isBlocking || !hasSelfUpdate && !uiState.value.showOnboardingSetup)
+            ) {
+                showPrompt(prompt)
+                return@launch
+            }
+
             val handledId = prefs.getFeedbackHandledId()
             val feedbackConfig = repo.fetchFeedbackConfig()
             val showFeedback = FeedbackGateHelper.shouldShowFeedback(
                 config = feedbackConfig,
                 launchCount = launches,
-                handledId = handledId,
+                handledId = feedbackConfig?.id?.takeIf { it in handledPrompts } ?: handledId,
                 hasSelfUpdatePrompt = hasSelfUpdate,
             ) && !uiState.value.showOnboardingSetup
             if (showFeedback && feedbackConfig != null) {
@@ -1826,6 +2122,107 @@ class HandsetViewModel(application: Application) : AndroidViewModel(application)
     fun installSelfUpdate() {
         val prompt = navState.value.selfUpdatePrompt ?: return
         requestInstall(prompt.app)
+    }
+
+    fun consumePendingPost() {
+        navState.update { it.copy(pendingPostId = 0) }
+    }
+
+    fun consumePendingCard() {
+        navState.update { it.copy(pendingCardId = "") }
+    }
+
+    private fun showPrompt(prompt: Prompt) {
+        navState.update {
+            if (prompt.type == "feedback") {
+                val config = FeedbackPromptConfig(
+                    id = prompt.id,
+                    title = prompt.title,
+                    question = prompt.body,
+                    endpointUrl = prompt.endpointUrl,
+                )
+                it.copy(feedbackPrompt = FeedbackPromptState(config = config))
+            } else {
+                it.copy(remotePrompt = prompt)
+            }
+        }
+    }
+
+    // What was announced before this phone had the app counts as read.
+    private suspend fun seenPromptIds(): Set<String> =
+        prefs.handledPromptIds() + beforeInstall(remotePrompts, getApplication<Application>().installDay())
+
+    private suspend fun listAnnouncements(handled: Set<String>) {
+        val voted = prefs.votedPollIds()
+        val live = remotePrompts.filter { it.isLive(BuildConfig.VERSION_CODE) && it.type != "feedback" }
+        navState.update {
+            it.copy(announcements = live, votedPolls = voted, unreadAnnouncements = live.count { prompt -> prompt.id !in handled })
+        }
+    }
+
+    private var announcementsCheckedAt = 0L
+
+    /** Called each time the app comes to the front, so a new announcement shows without a restart. */
+    fun checkAnnouncements() {
+        val now = SystemClock.elapsedRealtime()
+        // The launch check covers the first one.
+        if (now - announcementsCheckedAt < 25_000) return
+        val first = announcementsCheckedAt == 0L
+        announcementsCheckedAt = now
+        if (first) return
+        viewModelScope.launch {
+            remotePrompts = repo.fetchPrompts()
+            val handled = seenPromptIds()
+            listAnnouncements(handled)
+            val prompt = pickPrompt(remotePrompts, handled, BuildConfig.VERSION_CODE, Int.MAX_VALUE)
+            val busy = navState.value.run { remotePrompt != null || selfUpdatePrompt != null || feedbackPrompt != null }
+            if (prompt != null && !busy && !uiState.value.showOnboardingSetup) showPrompt(prompt)
+        }
+    }
+
+    /** The list behind the bell. Opening it counts as reading; a poll stays unread until answered. */
+    fun openAnnouncements() {
+        navState.update { it.copy(showAnnouncements = true, freshAnnouncements = emptySet()) }
+        viewModelScope.launch {
+            remotePrompts = repo.fetchPrompts()
+            val seen = seenPromptIds()
+            // Marked in the list for this visit, read from then on.
+            val fresh = remotePrompts.map { it.id }.toSet() - seen
+            navState.update { it.copy(freshAnnouncements = fresh) }
+            remotePrompts.filter { it.type == "announcement" }.forEach { prefs.markPromptHandled(it.id) }
+            listAnnouncements(seenPromptIds())
+        }
+    }
+
+    fun closeAnnouncements() = navState.update { it.copy(showAnnouncements = false) }
+
+    fun answerPoll(prompt: Prompt) = navState.update { it.copy(showAnnouncements = false, remotePrompt = prompt) }
+
+    fun dismissRemotePrompt() {
+        val prompt = navState.value.remotePrompt ?: return
+        navState.update { it.copy(remotePrompt = null) }
+        viewModelScope.launch {
+            prefs.markPromptHandled(prompt.id)
+            listAnnouncements(seenPromptIds())
+        }
+    }
+
+    fun voteRemotePrompt(choice: String) {
+        val prompt = navState.value.remotePrompt ?: return
+        navState.update { it.copy(remotePrompt = null) }
+        viewModelScope.launch {
+            val result = repo.submitPollVote(prompt, choice)
+            // 409 is the server saying this phone has answered before.
+            val before = result.exceptionOrNull()?.message == "HTTP 409"
+            if (result.isSuccess || before) {
+                prefs.markPollVoted(prompt.id)
+                prefs.markPromptHandled(prompt.id)
+                listAnnouncements(seenPromptIds())
+                showToast(if (before) "This phone has already voted" else "Vote sent")
+            } else {
+                showToast("Could not send your vote")
+            }
+        }
     }
 
     fun openManualFeedback() {

@@ -86,6 +86,21 @@ object HandsetType {
         lineHeight = 22.sp,
         letterSpacing = (-0.3).sp,
     )
+    /** A post's name in a list. */
+    val PostTitle = TextStyle(
+        fontFamily = PlusJakartaFamily,
+        fontWeight = FontWeight.Bold,
+        fontSize = 20.sp,
+        lineHeight = 26.sp,
+        letterSpacing = (-0.3).sp,
+    )
+    /** The text of a post, looser than the rest of the app for long reading. */
+    val Reading = TextStyle(
+        fontFamily = PlusJakartaFamily,
+        fontWeight = FontWeight.Normal,
+        fontSize = 16.sp,
+        lineHeight = 26.sp,
+    )
     val Body = TextStyle(
         fontFamily = PlusJakartaFamily,
         fontWeight = FontWeight.Normal,
@@ -105,6 +120,12 @@ object HandsetType {
         lineHeight = 19.sp,
         letterSpacing = 0.25.sp,
         fontFeatureSettings = "tnum",
+    )
+    val TileLabel = TextStyle(
+        fontFamily = PlusJakartaFamily,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 12.sp,
+        lineHeight = 15.sp,
     )
     val Telemetry = TextStyle(
         fontFamily = PlusJakartaFamily,

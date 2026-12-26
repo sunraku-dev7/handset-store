@@ -1,5 +1,43 @@
 package app.handset.store
 
+import app.handset.store.data.model.TrustTier
+import app.handset.store.ui.components.prefetchIcons
+import app.handset.store.ui.components.FeedbackDialog
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import androidx.lifecycle.Lifecycle
+import androidx.compose.material.icons.rounded.HowToVote
+import androidx.compose.material.icons.rounded.Article
+import app.handset.store.ui.screens.RecoveryKeyDialog
+import app.handset.store.ui.screens.AnnouncementsScreen
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.launch
+import android.graphics.drawable.ColorDrawable
+import androidx.compose.ui.graphics.toArgb
+import app.handset.store.ui.screens.SubmitAppDialog
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Upgrade
+import androidx.compose.material.icons.rounded.PhoneAndroid
+import androidx.compose.ui.res.vectorResource
+import androidx.compose.ui.graphics.vector.ImageVector
+import app.handset.store.R
+import app.handset.store.ui.components.glass.LiquidTabBar
+import com.kyant.backdrop.backdrops.rememberCanvasBackdrop
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import app.handset.store.ui.components.HandsetAlertDialog
+import app.handset.store.ui.screens.OnboardingScreen
+import app.handset.store.ui.components.MaterialTabBar
+import app.handset.store.ui.theme.LocalAppThemeStyle
+import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Storefront
+import androidx.compose.material.icons.rounded.SwapHorizontalCircle
+import androidx.compose.material.icons.rounded.Extension
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.Memory
 import android.Manifest
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -70,14 +108,10 @@ import androidx.compose.material.icons.rounded.Radar
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.SystemUpdate
-import androidx.compose.material3.AlertDialog
 import com.kyant.backdrop.Backdrop
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
-import dev.chrisbanes.haze.rememberHazeState
 import app.handset.store.ui.components.GlassNavTabSpec
-import app.handset.store.ui.components.IosLiquidGlassNavBar
-import app.handset.store.ui.components.LocalHazeState
 import app.handset.store.ui.components.LocalLaunchApp
 import app.handset.store.ui.components.LocalScreenBackdrop
 import app.handset.store.ui.components.MorpheTabIcon
@@ -87,8 +121,6 @@ import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -135,9 +167,23 @@ import app.handset.store.data.model.AppThemeStyle
 import app.handset.store.data.model.CurrencyCatalog
 import app.handset.store.data.model.LanguageCatalog
 import app.handset.store.engine.AppInstallProgress
-import app.handset.store.engine.ShizukuInstaller
+import app.handset.store.engine.ShizukuBridge
 import app.handset.store.ui.HandsetViewModel
 import app.handset.store.ui.MainTab
+import androidx.lifecycle.viewmodel.compose.viewModel
+import app.handset.store.data.remote.HandsetApi
+import app.handset.store.ui.AccountViewModel
+import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.Forum
+import app.handset.store.ui.screens.ProfileScreen
+import app.handset.store.ui.screens.CommunityScreen
+import app.handset.store.ui.screens.SystemToolsScreen
+import app.handset.store.ui.screens.DebloaterScreen
+import app.handset.store.ui.screens.SectionedScreen
+import app.handset.store.ui.screens.CatalogShelfScreen
+import app.handset.store.ui.screens.ShizukuShelfScreen
+import app.handset.store.ui.UpgradeSection
+import app.handset.store.ui.StoresSection
 import app.handset.store.ui.components.AnimatedOverlay
 import app.handset.store.ui.components.GlassCircleButton
 import app.handset.store.ui.components.HandsetMotion
@@ -145,6 +191,8 @@ import app.handset.store.ui.components.HardwareKeyButton
 import app.handset.store.ui.components.HardwareKeyTone
 import app.handset.store.ui.components.HorizontalHairline
 import app.handset.store.ui.components.LocalDockVisible
+import app.handset.store.ui.components.NotificationsOffBanner
+import app.handset.store.ui.components.RemotePromptDialog
 import app.handset.store.ui.components.LocalNavAnimatedScope
 import app.handset.store.ui.components.LocalOpenDetailKey
 import app.handset.store.ui.components.WavyDownloadBar
@@ -180,7 +228,13 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         val clear = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
         enableEdgeToEdge(statusBarStyle = clear, navigationBarStyle = clear)
-        vm.handleDeepLink(intent)
+        // A rebuilt screen must not open the same link again.
+        if (savedInstanceState == null) vm.handleDeepLink(intent)
+
+        // A new theme rebuilds the screen, so nothing keeps the old colors.
+        lifecycleScope.launch { vm.themeChanges.collect { recreate() } }
+        // Fills the gap during that rebuild with the last background instead of the launch black.
+        window.setBackgroundDrawable(ColorDrawable(HandsetColors.BgChassis.toArgb()))
 
         setContent {
             val state by vm.uiState.collectAsStateWithLifecycle()
@@ -188,6 +242,7 @@ class MainActivity : ComponentActivity() {
                 reducedMotion = state.reducedMotion,
                 languageTag = state.languageTag,
                 themeStyle = state.themeStyle,
+                appearance = state.appearance,
             ) {
                 CompositionLocalProvider(LocalHandsetSounds provides vm.sounds) {
                     HandsetRoot(vm) { highRefresh -> setHighRefreshRate(highRefresh) }
@@ -224,7 +279,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        vm.refreshLocalDeviceState()
+        vm.onAppResumed()
     }
 }
 
@@ -235,9 +290,22 @@ private fun HandsetRoot(
     onHighRefreshRate: (Boolean) -> Unit,
 ) {
     val state by vm.uiState.collectAsStateWithLifecycle()
+    val account: AccountViewModel = viewModel()
+    var showSubmit by rememberSaveable { mutableStateOf(false) }
+    if (showSubmit) {
+        SubmitAppDialog(account, onClose = { showSubmit = false })
+    }
+    val accountState by account.state.collectAsStateWithLifecycle()
+    RecoveryKeyDialog(accountState, account)
+    LaunchedEffect(accountState.message) {
+        if (accountState.message.isNotBlank()) {
+            vm.showToast(accountState.message)
+            account.clearMessage()
+        }
+    }
     val tabStateHolder = rememberSaveableStateHolder()
     val view = LocalView.current
-    var showLocaleSetupModal by remember { mutableStateOf(false) }
+    val uriHandler = androidx.compose.ui.platform.LocalUriHandler.current
 
     // Prevent Android system click SFX from doubling up when Handset hardware SFX are active
     SideEffect {
@@ -256,6 +324,14 @@ private fun HandsetRoot(
     }
 
     val context = androidx.compose.ui.platform.LocalContext.current
+
+    // Once the catalog is in, fetch every logo so scrolling reads them from disk.
+    val appCount = state.allApps.size
+    LaunchedEffect(appCount) {
+        if (appCount > 0) {
+            prefetchIcons(context, state.allApps.map { it.iconUrl } + vm.repo.shizukuEntries.map { it.icon })
+        }
+    }
     val notificationPermLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
     ) { }
@@ -273,7 +349,7 @@ private fun HandsetRoot(
     DisposableEffect(context) {
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(ctx: Context?, intent: Intent?) {
-                vm.refreshLocalDeviceState()
+                vm.onPackageChanged()
             }
         }
         val filter = IntentFilter().apply {
@@ -294,7 +370,8 @@ private fun HandsetRoot(
         state.draftScanConfig != null ||
         state.activeScanSweep != null ||
         state.showScanSheet ||
-        state.detailApp != null
+        state.detailApp != null ||
+        state.showUpdates
 
     BackHandler(enabled = hasAnyModal) {
         when {
@@ -307,11 +384,27 @@ private fun HandsetRoot(
             state.activeScanSweep != null -> vm.cancelScanSweep()
             state.showScanSheet -> vm.closeScanSheet()
             state.detailApp != null -> vm.closeDetail()
+            state.showUpdates -> vm.closeUpdates()
         }
     }
 
+    val str = LocalStrings.current
     var navShown by remember { mutableStateOf(true) }
-    LaunchedEffect(state.activeTab, state.showBeginnerTutorial) { navShown = true }
+    var tourStep by rememberSaveable(state.showBeginnerTutorial) { mutableIntStateOf(0) }
+    val guide = TOUR[tourStep.coerceIn(0, TOUR.lastIndex)].takeIf { state.showBeginnerTutorial && !state.showOnboardingSetup }
+    // The guide opens whatever it is talking about, sub-tabs included.
+    LaunchedEffect(guide) {
+        when {
+            guide == null -> Unit
+            guide.stores != null -> vm.openStores(guide.stores)
+            guide.upgrade != null -> vm.openUpgrade(guide.upgrade)
+            state.activeTab != guide.tab -> vm.selectTab(guide.tab)
+        }
+    }
+    // Any screen change brings the dock back, or a short list would leave it hidden.
+    LaunchedEffect(state.activeTab, state.storesSection, state.upgradeSection, state.showUpdates, state.showBeginnerTutorial) {
+        navShown = true
+    }
     val hideOnScroll = remember {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
@@ -326,9 +419,8 @@ private fun HandsetRoot(
     }
 
     val screenBackdrop = rememberLayerBackdrop()
-    val screenHaze = rememberHazeState()
     val useGlassBlur = state.themeStyle.usesGlassBlur
-    val rootBg = if (state.themeStyle == AppThemeStyle.MATERIAL) Color(0xFF111318) else HandsetColors.BgChassis
+    val rootBg = HandsetColors.BgChassis
 
     SharedTransitionLayout {
         CompositionLocalProvider(
@@ -338,7 +430,6 @@ private fun HandsetRoot(
             LocalDockVisible provides navShown,
             LocalLaunchApp provides vm::launchApp,
             LocalScreenBackdrop provides if (useGlassBlur) screenBackdrop else null,
-            LocalHazeState provides if (useGlassBlur) screenHaze else null,
         ) {
             Box(
                 modifier = Modifier
@@ -358,9 +449,13 @@ private fun HandsetRoot(
                         AnimatedContent(
                             targetState = state.activeTab,
                             transitionSpec = {
-                                (fadeIn(HandsetMotion.fastEffects(state.reducedMotion)) +
-                                    scaleIn(HandsetMotion.defaultSpatial(state.reducedMotion), initialScale = 0.985f)) togetherWith
-                                    fadeOut(HandsetMotion.fastEffects(state.reducedMotion))
+                                // Slide and fade only: scaling a screen that feeds the glass blur drops frames.
+                                val calm = state.reducedMotion
+                                val side = if (targetState.ordinal > initialState.ordinal) 1 else -1
+                                (slideInHorizontally(HandsetMotion.defaultSpatial(calm)) { side * it / 7 } +
+                                    fadeIn(HandsetMotion.fastEffects(calm))) togetherWith
+                                    (slideOutHorizontally(HandsetMotion.defaultSpatial(calm)) { -side * it / 7 } +
+                                        fadeOut(HandsetMotion.fastEffects(calm)))
                             },
                             label = "tabSwap",
                         ) { tab ->
@@ -373,12 +468,28 @@ private fun HandsetRoot(
                                         onCancelDownload = vm::cancelDownload,
                                         onCleanApks = vm::cleanDownloadedApks,
                                         onOpenScan = vm::startTotalAutoScan,
-                                        onOpenPlan = { vm.selectTab(MainTab.PLAN) },
+                                        onOpenPlan = { vm.openUpgrade(UpgradeSection.PLAN) },
                                         onRefreshCatalog = vm::syncCatalog,
                                         onOpenSettings = vm::openSettings,
-                                        onOpenReceipt = vm::reopenLastReceipt,
+                                        onOpenUpdates = { vm.openUpdates() },
+                                        onSubmitApp = { showSubmit = true },
+                                        onOpenAnnouncements = vm::openAnnouncements,
                                     )
-                                    MainTab.MORPHE -> MorpheScreen(
+                                    MainTab.STORES -> SectionedScreen(
+                                        title = "Stores",
+                                        icons = listOf(
+                                            MorpheTabIcon,
+                                            Icons.Rounded.Extension,
+                                            ImageVector.vectorResource(R.drawable.ic_tab_shizuku),
+                                            Icons.Rounded.Radar,
+                                        ),
+                                        labels = StoresSection.entries.map { it.label },
+                                        selected = state.storesSection.ordinal,
+                                        onSelect = { vm.openStores(StoresSection.entries[it]) },
+                                        onOpenSettings = vm::openSettings,
+                                    ) { section ->
+                                        when (StoresSection.entries[section]) {
+                                            StoresSection.MORPHE -> MorpheScreen(
                                         state = state,
                                         onOpenDetail = { app -> vm.openDetail(app, "morphe") },
                                         onInstall = vm::requestInstall,
@@ -388,14 +499,53 @@ private fun HandsetRoot(
                                         onDownloadAllMissing = vm::downloadAllMissingMorphe,
                                         onOpenSettings = vm::openSettings,
                                     )
-                                    MainTab.UPGRADE -> UpgradeScreen(
+                                            StoresSection.SHIZUKU -> ShizukuShelfScreen(
+                                                state = state,
+                                                entries = vm.repo.shizukuEntries,
+                                                hidden = vm.repo::isHidden,
+                                                onOpenDetail = vm::openDetail,
+                                                onInstall = vm::requestInstall,
+                                                onCancelDownload = vm::cancelDownload,
+                                            )
+                                            StoresSection.RESEAM -> CatalogShelfScreen(
+                                                state = state,
+                                                onOpenDetail = vm::openDetail,
+                                                onInstall = vm::requestInstall,
+                                                onCancelDownload = vm::cancelDownload,
+                                            )
+                                            StoresSection.RADAR -> RadarScreen(
+                                        state = state,
+                                        discoveryPresets = vm.radarRepo.discoveryPresets,
+                                        toAppItem = vm.radarRepo::toAppItem,
+                                        onAddRepo = vm::addRadarRepo,
+                                        onRefreshRadar = vm::refreshRadar,
+                                        onTogglePreRelease = vm::toggleRadarPreRelease,
+                                        onRemoveRepo = vm::removeRadarRepo,
+                                        onOpenDetail = vm::openDetail,
+                                        onInstall = vm::requestInstall,
+                                        onCancelDownload = vm::cancelDownload,
+                                        onOpenSettings = vm::openSettings,
+                                        onInstallFile = vm::installFromFile,
+                                    )
+                                        }
+                                    }
+                                    MainTab.UPGRADE -> SectionedScreen(
+                                        title = str.tabUpgrade,
+                                        icons = listOf(Icons.Rounded.Upgrade, Icons.Rounded.Checklist, Icons.Rounded.DeleteSweep, Icons.Rounded.PhoneAndroid),
+                                        labels = UpgradeSection.entries.map { it.label },
+                                        selected = state.upgradeSection.ordinal,
+                                        onSelect = { vm.openUpgrade(UpgradeSection.entries[it]) },
+                                        onOpenSettings = vm::openSettings,
+                                    ) { section ->
+                                        when (UpgradeSection.entries[section]) {
+                                            UpgradeSection.RECEIPT -> UpgradeScreen(
                                         state = state,
                                         prices = vm.prices,
                                         collections = vm.collections,
                                         haptics = vm.haptics,
                                         hasTopOverlay = hasAnyModal,
                                         onOpenScan = vm::startTotalAutoScan,
-                                        onOpenPlan = { vm.selectTab(MainTab.PLAN) },
+                                        onOpenPlan = { vm.openUpgrade(UpgradeSection.PLAN) },
                                         onReopenReceipt = vm::reopenLastReceipt,
                                         onOpenDetail = { app -> vm.openDetail(app, "upgrade") },
                                         onInstall = vm::requestInstall,
@@ -404,10 +554,10 @@ private fun HandsetRoot(
                                         onLoadCollection = vm::loadStarterCollection,
                                         onOpenSettings = vm::openSettings,
                                     )
-                                    MainTab.PLAN -> PlanScreen(
+                                            UpgradeSection.PLAN -> PlanScreen(
                                         state = state,
                                         prices = vm.prices,
-                                        onOpenDetail = { app -> vm.openDetail(app, "plan_icon") },
+                                        onOpenDetail = { app -> vm.openDetail(app, "plan") },
                                         onToggleCompleted = vm::togglePlanCompleted,
                                         onRemoveFromPlan = vm::removeFromPlanWithUndo,
                                         onUndoRemove = vm::undoRemoveFromPlan,
@@ -421,49 +571,42 @@ private fun HandsetRoot(
                                         onToast = vm::showToast,
                                         onOpenSettings = vm::openSettings,
                                     )
-                                    MainTab.RADAR -> RadarScreen(
+                                            UpgradeSection.DEBLOAT -> DebloaterScreen()
+                                            UpgradeSection.SYSTEM -> SystemToolsScreen(
+                                                state = state,
+                                                onInspect = vm::openInspect,
+                                            )
+                                        }
+                                    }
+                                    MainTab.COMMUNITY -> CommunityScreen(
+                                        state.allApps,
+                                        onSuggestApp = { showSubmit = true },
+                                        page = guide?.community,
+                                        openPost = state.pendingPostId,
+                                        onPostOpened = vm::consumePendingPost,
+                                    )
+                                    MainTab.PROFILE -> ProfileScreen(
                                         state = state,
-                                        discoveryPresets = vm.radarRepo.discoveryPresets,
-                                        toAppItem = vm.radarRepo::toAppItem,
-                                        onAddRepo = vm::addRadarRepo,
-                                        onRefreshRadar = vm::refreshRadar,
-                                        onTogglePreRelease = vm::toggleRadarPreRelease,
-                                        onRemoveRepo = vm::removeRadarRepo,
+                                        onCardLinkHandled = vm::consumePendingCard,
+                                        onOpenUpdates = { vm.openUpdates() },
+                                        onOpenSettings = vm::openSettings,
                                         onOpenDetail = vm::openDetail,
                                         onInstall = vm::requestInstall,
-                                        onCancelDownload = vm::cancelDownload,
-                                        onOpenSettings = vm::openSettings,
-                                    )
-                                    MainTab.UPDATES -> UpdatesScreen(
-                                        state = state,
-                                        onCheckUpdates = vm::checkUpdates,
-                                        onSyncCatalog = vm::syncCatalog,
-                                        onInstall = vm::requestInstall,
-                                        onUpdateAll = vm::updateAllBatch,
-                                        onCancelUpdateAll = vm::cancelAllPlanDownloads,
-                                        onCancelDownload = vm::cancelDownload,
-                                        onOpenDetail = { app -> vm.openDetail(app, "upd_icon") },
-                                        onToggleBookmark = vm::toggleBookmark,
-                                        onAddCartridge = vm::addCartridge,
-                                        onToggleCartridge = vm::toggleCartridge,
-                                        onRemoveCartridge = vm::removeCartridge,
-                                        onOpenManualQuiz = vm::openManualQuiz,
-                                        onExportBackupJson = vm::exportLocalBackupJson,
-                                        onToggleSoundEffects = vm::toggleSoundEffects,
-                                        onSetSoundVolume = vm::setSoundVolume,
-                                        onToggleSoundRespectSilent = vm::toggleSoundRespectSilent,
-                                        onToggleSoundScrollTicks = vm::toggleSoundScrollTicks,
-                                        onSetReducedMotion = vm::setReducedMotion,
-                                        onToggleUseShizuku = vm::toggleUseShizuku,
-                                        onCleanApks = vm::cleanDownloadedApks,
-                                        onSaveVirusTotalApiKey = vm::saveVirusTotalApiKey,
-                                        onOpenLanguageCurrency = { showLocaleSetupModal = true },
-                                        onOpenSettings = vm::openSettings,
+                                        onInstallAll = vm::installAll,
                                     )
                                 }
                             }
                         }
                     }
+
+                    val waiting = state.downloadStates.entries
+                        .firstOrNull { it.value is AppInstallProgress.ReadyToInstall }
+                        ?.let { entry -> state.appsById[entry.key] }
+                    NotificationsOffBanner(
+                        waitingAppName = waiting?.name?.removeSuffix("*"),
+                        onInstall = { waiting?.let(vm::requestInstall) },
+                        modifier = Modifier.align(Alignment.TopCenter),
+                    )
 
                     // True optical Liquid Glass floating 6-tab navigation bar (auto-switches to Normal/Material)
                     FloatingPillDock(
@@ -476,6 +619,26 @@ private fun HandsetRoot(
                         onSelect = vm::selectTab,
                         modifier = Modifier.align(Alignment.BottomCenter),
                     )
+                }
+
+
+                // Updates sits below the detail, inspect and receipt layers so they can open over it.
+                AnimatedOverlay(value = if (state.showUpdates) Unit else null) {
+                    UpdatesScreen(
+                        onClose = vm::closeUpdates,
+                                        state = state,
+                                        onCheckUpdates = vm::checkUpdates,
+                                        onSyncCatalog = vm::syncCatalog,
+                                        onInstall = vm::requestInstall,
+                                        onUpdateAll = vm::updateAllBatch,
+                                        onCancelUpdateAll = vm::cancelAllPlanDownloads,
+                                        onCancelDownload = vm::cancelDownload,
+                                        onOpenDetail = { app -> vm.openDetail(app, "upd_icon") },
+                                        onToggleBookmark = vm::toggleBookmark,
+                                        onCleanApks = vm::cleanDownloadedApks,
+                                        initialTab = state.updatesTab,
+                                        onOpenSettings = vm::openSettings,
+                                    )
                 }
 
                 // App detail sheet
@@ -494,6 +657,7 @@ private fun HandsetRoot(
 
                     AppDetailScreen(
                         app = app,
+                        blogs = accountState.posts.filter { app.id in it.appIds },
                         sharedOrigin = origin,
                         remoteDetail = state.detailRemote,
                         priceEntry = app.savingsKey?.let { vm.prices[it] },
@@ -505,8 +669,19 @@ private fun HandsetRoot(
                         progress = state.downloadStates[app.id] ?: AppInstallProgress.Idle,
                         onBack = vm::closeDetail,
                         onToggleBookmark = { vm.toggleBookmark(app.id) },
+                        voted = app.id in accountState.votes,
+                        onToggleVote = if (HandsetApi.configured) {
+                            { account.toggleVote(app.id) }
+                        } else {
+                            null
+                        },
                         onTogglePlan = { vm.togglePlan(app.id) },
                         onInstall = { vm.requestInstall(app) },
+                        // Unofficial builds keep the one Get button, which shows their warning first.
+                        loadOlder = vm.repo.githubProject(app)
+                            ?.takeIf { app.trustTier != TrustTier.UNOFFICIAL }
+                            ?.let { { vm.repo.olderReleases(app) } },
+                        onInstallOlder = { vm.installOlder(app, it) },
                         onOpenApp = { vm.launchApp(app.packageName) },
                         onUninstall = { vm.uninstallApp(app.packageName) },
                         onOpenAppInfo = { vm.openAppSettings(app.packageName) },
@@ -597,14 +772,14 @@ private fun HandsetRoot(
                         onToggleUnofficialInTotal = vm::toggleIncludeUnofficial,
                         onShareList = {
                             vm.closeReceiptAndCommitPlan()
-                            vm.selectTab(MainTab.PLAN)
+                            vm.openUpgrade(UpgradeSection.PLAN)
                         },
                         onClose = vm::closeReceiptAndCommitPlan,
                         onToast = vm::showToast,
                     )
                 }
 
-                // Interactive 6-tab page-by-page Beginner Tour floating over the live pages
+                // Interactive page-by-page Beginner Tour floating over the live pages
                 AnimatedVisibility(
                     visible = state.showBeginnerTutorial && !state.showOnboardingSetup,
                     enter = fadeIn(HandsetMotion.fastEffects(state.reducedMotion)) +
@@ -617,31 +792,15 @@ private fun HandsetRoot(
                         .padding(bottom = 104.dp, start = 16.dp, end = 16.dp),
                 ) {
                     val str = LocalStrings.current
-                    var tourStep by rememberSaveable(state.showBeginnerTutorial) { mutableIntStateOf(0) }
-                    val tourSteps = remember(str) {
-                        listOf(
-                            Triple(MainTab.HOME, Icons.Rounded.Search, str.tutorialStep1Title to str.tutorialStep1Body),
-                            Triple(MainTab.MORPHE, MorpheTabIcon, str.tutorialStepMorpheTitle to str.tutorialStepMorpheBody),
-                            Triple(MainTab.UPGRADE, Icons.Rounded.Shield, str.tutorialStep2Title to str.tutorialStep2Body),
-                            Triple(MainTab.PLAN, Icons.Rounded.Checklist, str.tutorialStepPlanTitle to str.tutorialStepPlanBody),
-                            Triple(MainTab.RADAR, Icons.Rounded.Radar, str.tutorialStep4Title to str.tutorialStep4Body),
-                            Triple(MainTab.UPDATES, Icons.Rounded.SystemUpdate, str.tutorialStep3Title to str.tutorialStep3Body),
-                        )
-                    }
-                    val safeIdx = tourStep.coerceIn(0, tourSteps.lastIndex)
-                    val (targetTab, stepIcon, titleAndBody) = tourSteps[safeIdx]
-                    LaunchedEffect(state.showBeginnerTutorial, safeIdx) {
-                        if (state.showBeginnerTutorial && state.activeTab != targetTab) {
-                            vm.selectTab(targetTab)
-                        }
-                    }
+                    val safeIdx = tourStep.coerceIn(0, TOUR.lastIndex)
+                    val step = TOUR[safeIdx]
 
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(24.dp))
-                            .background(Color(0xF01C1C20))
-                            .border(0.75.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(24.dp))
+                            .background(HandsetColors.BgSurface)
+                            .border(0.75.dp, HandsetColors.InkPrimary.copy(alpha = 0.22f), RoundedCornerShape(24.dp))
                             .padding(horizontal = 18.dp, vertical = 14.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
@@ -661,50 +820,36 @@ private fun HandsetRoot(
                                         .background(HandsetColors.SignalOrange.copy(alpha = 0.18f)),
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    Icon(stepIcon, contentDescription = null, tint = HandsetColors.SignalOrange, modifier = Modifier.size(18.dp))
+                                    Icon(step.icon, contentDescription = null, tint = HandsetColors.SignalOrange, modifier = Modifier.size(18.dp))
                                 }
                                 Text(
-                                    text = "${str.tutorialBadge} · ${safeIdx + 1}/${tourSteps.size}",
+                                    text = "${str.tutorialBadge} · ${safeIdx + 1}/${TOUR.size}",
                                     style = HandsetType.Telemetry,
                                     color = HandsetColors.SignalOrange,
                                 )
                             }
-                            Text(
-                                text = str.tutorialSkip,
-                                style = HandsetType.BodySmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = HandsetColors.InkSecondary,
-                                modifier = Modifier.clickable { vm.dismissBeginnerTutorial() },
-                            )
+                            TextButton(onClick = { vm.dismissBeginnerTutorial() }) {
+                                Text(str.tutorialSkip, style = HandsetType.BodySmall, color = HandsetColors.InkSecondary)
+                            }
                         }
 
                         Text(
-                            text = titleAndBody.first,
+                            text = step.title,
                             style = HandsetType.CardTitle.copy(fontSize = 18.sp),
                             color = HandsetColors.InkPrimary,
                         )
                         Text(
-                            text = titleAndBody.second,
+                            text = step.body,
                             style = HandsetType.BodySmall.copy(fontSize = 13.5.sp),
                             color = HandsetColors.InkSecondary,
+                            modifier = Modifier.heightIn(max = 200.dp).verticalScroll(rememberScrollState()),
                         )
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.End,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                                repeat(tourSteps.size) { idx ->
-                                    Box(
-                                        modifier = Modifier
-                                            .height(6.dp)
-                                            .width(if (idx == safeIdx) 18.dp else 6.dp)
-                                            .clip(CircleShape)
-                                            .background(if (idx == safeIdx) HandsetColors.SignalOrange else HandsetColors.BorderActive)
-                                            .clickable { tourStep = idx },
-                                    )
-                                }
-                            }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 if (safeIdx > 0) {
                                     HardwareKeyButton(
@@ -715,11 +860,11 @@ private fun HandsetRoot(
                                     )
                                 }
                                 HardwareKeyButton(
-                                    label = if (safeIdx < tourSteps.lastIndex) str.tutorialNext else str.tutorialDone,
+                                    label = if (safeIdx < TOUR.lastIndex) str.tutorialNext else str.tutorialDone,
                                     tone = HardwareKeyTone.PRIMARY_ORANGE,
                                     minHeight = 38.dp,
                                     onClick = {
-                                        if (safeIdx < tourSteps.lastIndex) tourStep = safeIdx + 1
+                                        if (safeIdx < TOUR.lastIndex) tourStep = safeIdx + 1
                                         else vm.dismissBeginnerTutorial()
                                     },
                                 )
@@ -778,6 +923,19 @@ private fun HandsetRoot(
         onSetVtKey = vm::saveVirusTotalApiKey,
         onOpenGuide = vm::openBeginnerTutorial,
         onOpenFeedback = vm::openManualFeedback,
+        onOpenAnnouncements = vm::openAnnouncements,
+        onSetSoundVolume = vm::setSoundVolume,
+        onToggleSoundRespectSilent = vm::toggleSoundRespectSilent,
+        onToggleSoundScrollTicks = vm::toggleSoundScrollTicks,
+        onSelectSoundStyle = vm::setSoundStyle,
+        onSelectAppearance = vm::setAppearance,
+        onRefreshCatalog = vm::syncCatalog,
+        onOpenQuiz = vm::openManualQuiz,
+        onExportBackupJson = vm::exportLocalBackupJson,
+        onImportBackupJson = vm::importLocalBackupJson,
+        onAddCartridge = vm::addCartridge,
+        onToggleCartridge = vm::toggleCartridge,
+        onRemoveCartridge = vm::removeCartridge,
     )
 
     // One-time Unofficial Warning Bottom Sheet
@@ -822,7 +980,7 @@ private fun HandsetRoot(
     // Post-Install APK Cleanup Dialog
     state.pendingApkCleanup?.let { prompt ->
         val mbText = String.format(java.util.Locale.US, "%.1f", prompt.sizeBytes / (1024f * 1024f))
-        AlertDialog(
+        HandsetAlertDialog(
             onDismissRequest = vm::dismissDeleteDownloadedApk,
             containerColor = HandsetColors.BgSurface,
             shape = RoundedCornerShape(HandsetDimens.CardRadius),
@@ -914,7 +1072,7 @@ private fun HandsetRoot(
                                 Text(
                                     text = variant.abiMatch.ifBlank { "universal" },
                                     style = HandsetType.CardTitle.copy(fontSize = 15.5.sp),
-                                    color = Color.White,
+                                    color = HandsetColors.InkPrimary,
                                 )
                                 if (isRecommended) {
                                     Box(
@@ -955,7 +1113,7 @@ private fun HandsetRoot(
     // Actionable Install / Update Error & Signature Conflict Dialog
     state.installIssuePrompt?.let { issue ->
         val str = LocalStrings.current
-        AlertDialog(
+        HandsetAlertDialog(
             onDismissRequest = vm::dismissInstallIssue,
             containerColor = HandsetColors.BgSurface,
             shape = RoundedCornerShape(HandsetDimens.CardRadius),
@@ -1003,179 +1161,20 @@ private fun HandsetRoot(
         )
     }
 
-    // First-run Language, Currency & Theme setup sheet (or opened from Settings/Tools)
-    if (state.showOnboardingSetup || showLocaleSetupModal) {
-        val str = LocalStrings.current
-        var selectedLang by remember(state.languageTag) { mutableStateOf(state.languageTag) }
-        var selectedCurrency by remember(state.currency) { mutableStateOf(state.currency) }
-        var selectedTheme by remember(state.themeStyle) { mutableStateOf(state.themeStyle) }
-        var currencyQuery by remember { mutableStateOf("") }
-        val orderedCurrencies = remember(state.currency) {
-            CurrencyCatalog.orderedForSelection(state.currency)
-        }
-        val filteredCurrencies = remember(currencyQuery, orderedCurrencies) {
-            val q = currencyQuery.trim().lowercase()
-            if (q.isEmpty()) orderedCurrencies
-            else orderedCurrencies.filter {
-                it.code.lowercase().contains(q) ||
-                    it.name.lowercase().contains(q) ||
-                    it.country.lowercase().contains(q)
-            }
-        }
-        ModalBottomSheet(
-            onDismissRequest = {
-                if (showLocaleSetupModal) showLocaleSetupModal = false
-                else vm.completeOnboardingSetup(selectedLang, selectedCurrency, selectedTheme)
-            },
-            containerColor = HandsetColors.BgSurface,
-            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .navigationBarsPadding()
-                    .padding(horizontal = 20.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Text(str.welcomeTitle, style = HandsetType.ScreenTitle.copy(fontSize = 24.sp), color = HandsetColors.InkPrimary)
-                Text(str.welcomeSubtitle, style = HandsetType.BodySmall, color = HandsetColors.InkSecondary)
-
-                Text(str.languageLabel, style = HandsetType.Telemetry, color = HandsetColors.SignalOrange)
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(LanguageCatalog.SUPPORTED, key = { it.tag }) { lang ->
-                        val active = lang.tag == selectedLang
-                        Box(
-                            modifier = Modifier
-                                .height(36.dp)
-                                .clip(CircleShape)
-                                .background(if (active) HandsetColors.SignalOrange else HandsetColors.BgElevated)
-                                .border(0.5.dp, if (active) Color.White.copy(alpha = 0.25f) else HandsetColors.BorderHairline, CircleShape)
-                                .clickable { selectedLang = lang.tag }
-                                .padding(horizontal = 14.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = lang.nativeName,
-                                style = HandsetType.BodySmall.copy(fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium),
-                                color = Color.White,
-                            )
-                        }
-                    }
-                }
-
-                Text("${str.currencyLabel} · $selectedCurrency", style = HandsetType.Telemetry, color = HandsetColors.SignalOrange)
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(38.dp)
-                        .clip(CircleShape)
-                        .background(HandsetColors.BgWell)
-                        .border(0.5.dp, HandsetColors.BorderActive, CircleShape)
-                        .padding(horizontal = 14.dp),
-                    contentAlignment = Alignment.CenterStart,
-                ) {
-                    if (currencyQuery.isEmpty()) {
-                        Text("Search currency or country (USD, INR, EUR…)", style = HandsetType.BodySmall, color = HandsetColors.InkTelemetry)
-                    }
-                    BasicTextField(
-                        value = currencyQuery,
-                        onValueChange = { currencyQuery = it },
-                        singleLine = true,
-                        textStyle = HandsetType.BodySmall.copy(color = HandsetColors.InkPrimary),
-                        cursorBrush = SolidColor(HandsetColors.SignalOrange),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(filteredCurrencies, key = { it.code }) { cur ->
-                        val active = cur.code == selectedCurrency
-                        Box(
-                            modifier = Modifier
-                                .height(36.dp)
-                                .clip(CircleShape)
-                                .background(if (active) HandsetColors.SignalOrange else HandsetColors.BgElevated)
-                                .border(0.5.dp, if (active) Color.White.copy(alpha = 0.25f) else HandsetColors.BorderHairline, CircleShape)
-                                .clickable { selectedCurrency = cur.code }
-                                .padding(horizontal = 14.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = "${cur.code} · ${cur.symbol.trim()}",
-                                style = HandsetType.BodySmall.copy(fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium),
-                                color = Color.White,
-                            )
-                        }
-                    }
-                }
-
-                Text(str.themeLabel, style = HandsetType.Telemetry, color = HandsetColors.SignalOrange)
-                val themeChoices = remember(str) {
-                    listOf(
-                        Triple(AppThemeStyle.LIQUID_GLASS, str.themeLiquidGlass, "Glass"),
-                        Triple(AppThemeStyle.NORMAL, str.themeNormal, "Fast"),
-                        Triple(AppThemeStyle.MATERIAL, str.themeMaterial, "M3"),
-                    )
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    themeChoices.forEach { (style, title, tag) ->
-                        val active = selectedTheme == style
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(if (active) HandsetColors.SignalOrange.copy(alpha = 0.22f) else HandsetColors.BgElevated)
-                                .border(
-                                    1.dp,
-                                    if (active) HandsetColors.SignalOrange else HandsetColors.BorderHairline,
-                                    RoundedCornerShape(14.dp),
-                                )
-                                .clickable {
-                                    selectedTheme = style
-                                    vm.setThemeStyle(style)
-                                }
-                                .padding(horizontal = 10.dp, vertical = 10.dp),
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                        ) {
-                            Text(
-                                text = title,
-                                style = HandsetType.BodySmall.copy(fontWeight = FontWeight.SemiBold, fontSize = 12.5.sp),
-                                color = Color.White,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                text = tag,
-                                style = HandsetType.Telemetry.copy(fontSize = 10.sp),
-                                color = if (active) HandsetColors.SignalOrange else HandsetColors.InkSecondary,
-                            )
-                        }
-                    }
-                }
-
-                Spacer(Modifier.height(4.dp))
-                HardwareKeyButton(
-                    label = str.continueLabel,
-                    tone = HardwareKeyTone.PRIMARY_ORANGE,
-                    modifier = Modifier.fillMaxWidth(),
-                    minHeight = 46.dp,
-                    onClick = {
-                        vm.completeOnboardingSetup(selectedLang, selectedCurrency, selectedTheme)
-                        showLocaleSetupModal = false
-                    },
-                )
-                Spacer(Modifier.height(10.dp))
-            }
-        }
+    if (state.showOnboardingSetup) {
+        OnboardingScreen(
+            languageTag = state.languageTag,
+            currency = state.currency,
+            themeStyle = state.themeStyle,
+            onLanguage = vm::setLanguage,
+            onTheme = vm::setThemeStyle,
+            onDone = vm::completeOnboardingSetup,
+        )
     }
 
     if (state.showOnboardingScanPrompt && !state.showOnboardingSetup && !state.showBeginnerTutorial) {
         val str = LocalStrings.current
-        AlertDialog(
+        HandsetAlertDialog(
             onDismissRequest = vm::dismissOnboardingScanPrompt,
             containerColor = HandsetColors.BgSurface,
             title = {
@@ -1266,77 +1265,41 @@ private fun HandsetRoot(
         }
     }
 
-    // Optional Feedback Prompt after 3+ launches or via Settings -> Send Feedback
+    val owner = LocalLifecycleOwner.current
+    LaunchedEffect(owner) {
+        owner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            // shortcut: one request per open app every 30s, so lengthen this as users near the server's daily limit.
+            while (true) {
+                vm.checkAnnouncements()
+                delay(30_000)
+            }
+        }
+    }
+    if (state.showAnnouncements) {
+        AnnouncementsScreen(state.announcements, state.freshAnnouncements, state.votedPolls, onVote = vm::answerPoll, onClose = vm::closeAnnouncements)
+    }
+    state.remotePrompt?.let { prompt ->
+    RemotePromptDialog(prompt = prompt, onVote = vm::voteRemotePrompt, onDismiss = vm::dismissRemotePrompt)
+}
+
+// Optional Feedback Prompt after 3+ launches or via Settings -> Send Feedback
     state.feedbackPrompt?.let { fp ->
-        val fbStr = LocalStrings.current
-        var draftFeedback by remember(fp.config.id) { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = vm::dismissFeedbackPrompt,
-            containerColor = HandsetColors.BgSurface,
-            shape = RoundedCornerShape(22.dp),
-            title = {
-                Text(
-                    text = if (fp.isManual) fbStr.sendFeedback else fp.config.title,
-                    style = HandsetType.CardTitle,
-                    color = HandsetColors.InkPrimary,
-                )
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(fp.config.question, style = HandsetType.BodySmall, color = HandsetColors.InkSecondary)
-                    OutlinedTextField(
-                        value = draftFeedback,
-                        onValueChange = { draftFeedback = it },
-                        placeholder = { Text(fbStr.feedbackHint, color = HandsetColors.InkTelemetry) },
-                        singleLine = false,
-                        maxLines = 4,
-                        enabled = !fp.submitting,
-                        shape = RoundedCornerShape(14.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = HandsetColors.SignalOrange,
-                            unfocusedBorderColor = HandsetColors.BorderActive,
-                            focusedTextColor = HandsetColors.InkPrimary,
-                            unfocusedTextColor = HandsetColors.InkPrimary,
-                            focusedContainerColor = HandsetColors.BgWell,
-                            unfocusedContainerColor = HandsetColors.BgWell,
-                        ),
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 90.dp),
-                    )
-                    if (!fp.error.isNullOrBlank()) {
-                        Text(fp.error, style = HandsetType.MonoData, color = HandsetColors.DangerLocked)
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    enabled = !fp.submitting,
-                    onClick = { vm.submitFeedback(draftFeedback) },
-                ) {
-                    Text(
-                        text = if (fp.submitting) fbStr.feedbackSending else fbStr.feedbackSend,
-                        style = HandsetType.Telemetry,
-                        color = HandsetColors.SignalOrange,
-                    )
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    enabled = !fp.submitting,
-                    onClick = vm::dismissFeedbackPrompt,
-                ) {
-                    Text(
-                        text = if (fp.isManual) fbStr.cancelLabel else fbStr.feedbackSkip,
-                        style = HandsetType.Telemetry,
-                        color = HandsetColors.InkSecondary,
-                    )
-                }
-            },
-        )
+        FeedbackDialog(fp, onSend = vm::submitFeedback, onDismiss = vm::dismissFeedbackPrompt)
     }
 
     // Shared Plan Deep-Link Preview
+    state.pendingSource?.let { url ->
+        HandsetAlertDialog(
+            onDismissRequest = vm::dismissSource,
+            title = { Text("Add this source?") },
+            text = { Text("Apps from a source are not checked by Handset Store. Add it only if you trust it.\n\n$url") },
+            confirmButton = { TextButton(onClick = vm::confirmSource) { Text("Add") } },
+            dismissButton = { TextButton(onClick = vm::dismissSource) { Text("Cancel") } },
+        )
+    }
+
     state.sharedPlanPreview?.let { sharedApps ->
-        AlertDialog(
+        HandsetAlertDialog(
             onDismissRequest = vm::dismissSharedPlan,
             containerColor = HandsetColors.BgSurface,
             shape = RoundedCornerShape(HandsetDimens.CardRadius),
@@ -1384,29 +1347,59 @@ private fun FloatingPillDock(
     val str = LocalStrings.current
     val tabSpecs = remember(str, remainingCount, updateCount) {
         listOf(
-            GlassNavTabSpec(MainTab.HOME, str.tabStore, Icons.Rounded.Apps),
-            GlassNavTabSpec(MainTab.MORPHE, str.tabMorphe, MorpheTabIcon),
-            GlassNavTabSpec(MainTab.UPGRADE, str.tabUpgrade, Icons.Rounded.Shield),
-            GlassNavTabSpec(MainTab.PLAN, str.tabPlan, Icons.Rounded.Checklist, badgeCount = remainingCount),
-            GlassNavTabSpec(MainTab.RADAR, str.tabRadar, Icons.Rounded.Radar),
-            GlassNavTabSpec(MainTab.UPDATES, str.tabUpdates, Icons.Rounded.SystemUpdate, badgeCount = updateCount),
+            GlassNavTabSpec(MainTab.HOME, "Home", Icons.Rounded.Home, badgeCount = updateCount),
+            GlassNavTabSpec(MainTab.STORES, "Stores", Icons.Rounded.Storefront),
+            GlassNavTabSpec(MainTab.UPGRADE, str.tabUpgrade, Icons.Rounded.Upgrade, badgeCount = remainingCount),
+            GlassNavTabSpec(MainTab.COMMUNITY, "Community", Icons.Rounded.Forum),
+            GlassNavTabSpec(MainTab.PROFILE, "Profile", Icons.Rounded.Person),
         )
     }
 
+    val themeStyle = LocalAppThemeStyle.current
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .navigationBarsPadding()
+            // Only the floating glass pill sits above the system bar; the other bars fill behind it.
+            .then(if (themeStyle.isGlass) Modifier.navigationBarsPadding() else Modifier)
             .graphicsLayer {
                 translationY = drop * (size.height + navInsetPx + 28.dp.toPx())
             },
         contentAlignment = Alignment.Center,
     ) {
-        IosLiquidGlassNavBar(
-            tabs = tabSpecs,
-            selected = activeTab,
-            onSelect = onSelect,
-            screenBackdrop = screenBackdrop,
-        )
+        when (themeStyle) {
+            AppThemeStyle.LIQUID_GLASS, AppThemeStyle.FROSTED, AppThemeStyle.OPAQUE -> LiquidTabBar(
+                tabs = tabSpecs,
+                selected = activeTab,
+                onSelect = onSelect,
+                backdrop = screenBackdrop ?: rememberCanvasBackdrop { drawRect(HandsetColors.BgChassis) },
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            )
+            AppThemeStyle.MATERIAL -> MaterialTabBar(tabSpecs, activeTab, onSelect)
+        }
     }
 }
+
+private class TourStep(
+    val tab: MainTab,
+    val icon: ImageVector,
+    val title: String,
+    val body: String,
+    val stores: StoresSection? = null,
+    val upgrade: UpgradeSection? = null,
+    /** 0 is blogs, 1 is requests. */
+    val community: Int? = null,
+)
+
+// One card for each tab and sub-tab, short enough to read at a glance.
+private val TOUR = listOf(
+    TourStep(MainTab.HOME, Icons.Rounded.Search, "Find an app", "Search or scroll, then tap Get.\nUpdates sit beside search, with a red number."),
+    TourStep(MainTab.STORES, Icons.Rounded.Storefront, "Patched apps", "Morphe, Reseam and Shizuku each have their own page.", stores = StoresSection.MORPHE),
+    TourStep(MainTab.STORES, Icons.Rounded.Radar, "Radar", "Paste a project link to follow its new releases.", stores = StoresSection.RADAR),
+    TourStep(MainTab.UPGRADE, Icons.Rounded.Upgrade, "Stop paying for apps", "Scan your phone to see free apps that can replace paid ones.", upgrade = UpgradeSection.RECEIPT),
+    TourStep(MainTab.UPGRADE, Icons.Rounded.Checklist, "Plan", "The free apps you picked wait here. Install them together.", upgrade = UpgradeSection.PLAN),
+    TourStep(MainTab.UPGRADE, Icons.Rounded.DeleteSweep, "Debloat", "Remove apps that came with your phone, or bring them back. Needs Shizuku.", upgrade = UpgradeSection.DEBLOAT),
+    TourStep(MainTab.UPGRADE, Icons.Rounded.Memory, "System", "Phone details, app permissions and an APK check.", upgrade = UpgradeSection.SYSTEM),
+    TourStep(MainTab.COMMUNITY, Icons.Rounded.Article, "Blogs", "Read and like posts. Writing one needs an account.", community = 0),
+    TourStep(MainTab.COMMUNITY, Icons.Rounded.HowToVote, "Requests", "Ask for an app, and vote for the ones you want.", community = 1),
+    TourStep(MainTab.PROFILE, Icons.Rounded.Person, "Your things", "Updates, saved apps, votes and settings."),
+)

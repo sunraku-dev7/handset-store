@@ -1,0 +1,199 @@
+package app.handset.store.ui.components
+
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.platform.LocalDensity
+import kotlinx.coroutines.delay
+import androidx.compose.animation.core.Animatable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
+import kotlin.math.abs
+import kotlinx.coroutines.launch
+import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.SwapVert
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import app.handset.store.ui.theme.HandsetColors
+import app.handset.store.ui.theme.HandsetDimens
+import app.handset.store.ui.theme.HandsetType
+import app.handset.store.ui.theme.LocalHandsetSounds
+import app.handset.store.ui.theme.LocalStrings
+
+/** One labelled action. [active] marks a toggle that is on or the main action of its row. */
+data class TileAction(
+    val label: String,
+    val icon: ImageVector,
+    val active: Boolean = false,
+    val onClick: () -> Unit,
+)
+
+/** Equal-width icon and label tiles, [perRow] to a line, so no action sits off screen. */
+@Composable
+fun ActionTileGrid(actions: List<TileAction>, modifier: Modifier = Modifier, perRow: Int = 4) {
+    val sounds = LocalHandsetSounds.current
+    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        actions.chunked(perRow).forEach { line ->
+            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                line.forEach { action ->
+                    val ink = if (action.active) HandsetColors.OnAccent else HandsetColors.AccentBlue
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .heightIn(min = 60.dp)
+                            .clip(RoundedCornerShape(HandsetDimens.WellRadius))
+                            .background(if (action.active) HandsetColors.AccentBlue else HandsetColors.BgSurface)
+                            .clickable(role = Role.Button) {
+                                sounds?.tap()
+                                action.onClick()
+                            }
+                            .padding(horizontal = 4.dp, vertical = 9.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                    ) {
+                        Icon(action.icon, contentDescription = null, tint = ink, modifier = Modifier.size(20.dp))
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            action.label,
+                            style = HandsetType.TileLabel,
+                            color = if (action.active) HandsetColors.OnAccent else HandsetColors.InkPrimary,
+                            textAlign = TextAlign.Center,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                // Keep a short last line on the same column widths.
+                if (actions.size > perRow) repeat(perRow - line.size) { Spacer(Modifier.weight(1f)) }
+            }
+        }
+    }
+}
+
+/** The list sort order, named on the button and picked from a menu. */
+@Composable
+fun SortMenu(sortMode: Int, onSelect: (Int) -> Unit) {
+    val str = LocalStrings.current
+    val sounds = LocalHandsetSounds.current
+    val options = listOf(str.sortRecommended, str.sortAZ, str.sortZA, str.sortVerifiedFirst, str.sortInstalledFirst)
+    var open by remember { mutableStateOf(false) }
+    Box {
+        Row(
+            modifier = Modifier
+                .height(36.dp)
+                .clip(CircleShape)
+                .background(HandsetColors.BgSurface)
+                .clickable(role = Role.DropdownList) {
+                    sounds?.tap()
+                    open = true
+                }
+                .padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(Icons.Rounded.SwapVert, contentDescription = str.sortLabel, tint = HandsetColors.AccentBlue, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+            Text(options[sortMode.coerceIn(0, options.lastIndex)], style = HandsetType.TileLabel, color = HandsetColors.InkPrimary, maxLines = 1)
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }, containerColor = HandsetColors.BgElevated) {
+            options.forEachIndexed { index, label ->
+                DropdownMenuItem(
+                    text = { Text(label, style = HandsetType.Body, color = HandsetColors.InkPrimary) },
+                    trailingIcon = if (index == sortMode) {
+                        { Icon(Icons.Rounded.Check, contentDescription = null, tint = HandsetColors.AccentBlue) }
+                    } else {
+                        null
+                    },
+                    onClick = {
+                        sounds?.tap()
+                        open = false
+                        onSelect(index)
+                    },
+                )
+            }
+        }
+    }
+}
+
+/** A "more" button for the actions that are not needed on every visit. [TileAction.active] shows a tick. */
+@Composable
+fun OverflowMenu(actions: List<TileAction>, modifier: Modifier = Modifier) {
+    val sounds = LocalHandsetSounds.current
+    var open by remember { mutableStateOf(false) }
+    Box(modifier) {
+        Box(
+            modifier = Modifier
+                .size(36.dp)
+                .clip(CircleShape)
+                .background(HandsetColors.BgSurface)
+                .clickable(role = Role.Button) {
+                    sounds?.tap()
+                    open = true
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(Icons.Rounded.MoreHoriz, contentDescription = "More", tint = HandsetColors.AccentBlue, modifier = Modifier.size(20.dp))
+        }
+        ActionMenu(actions, expanded = open, onDismiss = { open = false })
+    }
+}
+
+@Composable
+fun ActionMenu(actions: List<TileAction>, expanded: Boolean, onDismiss: () -> Unit) {
+    val sounds = LocalHandsetSounds.current
+    DropdownMenu(expanded = expanded, onDismissRequest = onDismiss, containerColor = HandsetColors.BgElevated) {
+        actions.forEach { action ->
+            DropdownMenuItem(
+                text = { Text(action.label, style = HandsetType.Body, color = HandsetColors.InkPrimary) },
+                leadingIcon = { Icon(action.icon, contentDescription = null, tint = HandsetColors.AccentBlue) },
+                trailingIcon = if (action.active) {
+                    { Icon(Icons.Rounded.Check, contentDescription = "On", tint = HandsetColors.AccentBlue) }
+                } else {
+                    null
+                },
+                onClick = {
+                    sounds?.tap()
+                    onDismiss()
+                    action.onClick()
+                },
+            )
+        }
+    }
+}

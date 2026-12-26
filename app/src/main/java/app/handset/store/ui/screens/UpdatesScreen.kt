@@ -1,6 +1,15 @@
 package app.handset.store.ui.screens
 
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import app.handset.store.ui.components.pressSink
+import app.handset.store.ui.components.reveal
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material.icons.rounded.Bookmark
 import android.content.Intent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -24,6 +33,8 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.SettingsBackupRestore
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CleaningServices
@@ -74,7 +85,7 @@ import app.handset.store.data.model.HandsetAppItem
 import app.handset.store.data.model.LanguageCatalog
 import app.handset.store.engine.AppInstallProgress
 import app.handset.store.engine.InstalledAppMatch
-import app.handset.store.engine.ShizukuInstaller
+import app.handset.store.engine.ShizukuBridge
 import app.handset.store.ui.HandsetUiState
 import app.handset.store.ui.UpdatesLayoutHelper
 import app.handset.store.ui.components.ActionPillVariant
@@ -89,7 +100,6 @@ import app.handset.store.ui.components.IosProgressiveStatusBarBlur
 import app.handset.store.ui.components.IosSectionTitle
 import app.handset.store.ui.components.IosSegmentedControl
 import app.handset.store.ui.components.LargeScreenHeader
-import app.handset.store.ui.components.LocalHazeState
 import app.handset.store.ui.components.StorePtrIndicator
 import app.handset.store.ui.theme.HandsetColors
 import app.handset.store.ui.theme.HandsetType
@@ -111,31 +121,17 @@ fun UpdatesScreen(
     onCancelDownload: (String) -> Unit,
     onOpenDetail: (HandsetAppItem) -> Unit,
     onToggleBookmark: (String) -> Unit,
-    onAddCartridge: (String) -> Unit,
-    onToggleCartridge: (CartridgeEntity) -> Unit,
-    onRemoveCartridge: (CartridgeEntity) -> Unit,
-    onOpenManualQuiz: () -> Unit,
-    onExportBackupJson: () -> String,
-    onToggleSoundEffects: () -> Unit,
-    onSetSoundVolume: (Float) -> Unit,
-    onToggleSoundRespectSilent: () -> Unit,
-    onToggleSoundScrollTicks: () -> Unit,
-    onSetReducedMotion: (Boolean) -> Unit,
-    onToggleUseShizuku: () -> Unit,
     onCleanApks: () -> Unit,
-    onSaveVirusTotalApiKey: (String) -> Unit,
-    onOpenLanguageCurrency: () -> Unit = {},
     onOpenSettings: () -> Unit = {},
+    onClose: () -> Unit = {},
+    initialTab: Int = 0,
 ) {
     val context = LocalContext.current
     val sounds = LocalHandsetSounds.current
     val str = LocalStrings.current
     val listState = rememberLazyListState()
     ScrollTickEffect(listState)
-    var subTab by rememberSaveable { mutableIntStateOf(0) }
-    var cartridgeUrl by remember { mutableStateOf("") }
-    var editingVtKey by remember { mutableStateOf(false) }
-    var vtDraftKey by remember(state.virusTotalApiKey) { mutableStateOf(state.virusTotalApiKey) }
+    var subTab by rememberSaveable { mutableIntStateOf(initialTab) }
 
     val (selfUpdateMatch, otherReadyUpdates) = remember(state.installedMatches) {
         UpdatesLayoutHelper.partitionReadyUpdates(state.installedMatches)
@@ -157,7 +153,7 @@ fun UpdatesScreen(
     val showStatusBlur by remember(listState) {
         derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 12 }
     }
-    val screenHaze = LocalHazeState.current ?: rememberHazeState()
+    val screenHaze = rememberHazeState()
     val ptrState = rememberPullToRefreshState()
 
     PullToRefreshBox(
@@ -166,7 +162,7 @@ fun UpdatesScreen(
         state = ptrState,
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black),
+            .background(HandsetColors.BgChassis),
         indicator = {
             StorePtrIndicator(
                 state = ptrState,
@@ -187,6 +183,9 @@ fun UpdatesScreen(
                     LargeScreenHeader(
                         title = str.tabUpdates,
                         actions = {
+                            IosLiquidGlassCircleButton(onClick = onClose, size = 38.dp, contentDescription = "Back") {
+                                Icon(Icons.Rounded.Close, contentDescription = null, tint = HandsetColors.InkPrimary, modifier = Modifier.size(19.dp))
+                            }
                             if (state.leftoverApkCount > 0) {
                                 IosLiquidGlassCircleButton(
                                     onClick = onCleanApks,
@@ -194,7 +193,7 @@ fun UpdatesScreen(
                                     badgeCount = state.leftoverApkCount,
                                     contentDescription = "Clean APKs",
                                 ) {
-                                    Icon(Icons.Rounded.CleaningServices, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                                    Icon(Icons.Rounded.CleaningServices, contentDescription = null, tint = HandsetColors.InkPrimary, modifier = Modifier.size(18.dp))
                                 }
                             }
                             IosLiquidGlassCircleButton(
@@ -202,14 +201,14 @@ fun UpdatesScreen(
                                 size = 38.dp,
                                 contentDescription = str.checkNow,
                             ) {
-                                Icon(Icons.Rounded.Refresh, contentDescription = null, tint = Color.White, modifier = Modifier.size(19.dp))
+                                Icon(Icons.Rounded.Refresh, contentDescription = null, tint = HandsetColors.InkPrimary, modifier = Modifier.size(19.dp))
                             }
                             IosLiquidGlassCircleButton(
                                 onClick = onOpenSettings,
                                 size = 38.dp,
                                 contentDescription = "Settings",
                             ) {
-                                Icon(Icons.Rounded.Tune, contentDescription = null, tint = HandsetColors.AccentBlue, modifier = Modifier.size(19.dp))
+                                Icon(Icons.Rounded.Settings, contentDescription = null, tint = HandsetColors.AccentBlue, modifier = Modifier.size(19.dp))
                             }
                         },
                     )
@@ -217,9 +216,9 @@ fun UpdatesScreen(
                         options = listOf(
                             "${str.updatesTab} ($totalReadyCount)",
                             "${str.savedTab} (${bookmarkedApps.size})",
-                            str.toolsTab,
                         ),
                         selectedIndex = subTab,
+                        icons = listOf(Icons.Rounded.SystemUpdate, Icons.Rounded.Bookmark),
                         onSelect = { subTab = it },
                         modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
                     )
@@ -294,7 +293,7 @@ fun UpdatesScreen(
                                 ) {
                                     Text(
                                         text = str.availableUpdatesTitle,
-                                        color = Color.White,
+                                        color = HandsetColors.InkPrimary,
                                         fontSize = 22.sp,
                                         fontWeight = FontWeight.Bold,
                                         letterSpacing = (-0.4).sp,
@@ -329,7 +328,7 @@ fun UpdatesScreen(
                                     ) {
                                         Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = Color(0xFF30D158), modifier = Modifier.size(40.dp))
                                         Spacer(Modifier.height(10.dp))
-                                        Text(str.allUpToDateTitle, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                                        Text(str.allUpToDateTitle, color = HandsetColors.InkPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
                                         Spacer(Modifier.height(4.dp))
                                         Text(
                                             text = str.allUpToDateSubtitle,
@@ -358,7 +357,7 @@ fun UpdatesScreen(
                                 ) {
                                     Text(
                                         text = str.pendingBuildsTitle,
-                                        color = Color.White,
+                                        color = HandsetColors.InkPrimary,
                                         fontSize = 20.sp,
                                         fontWeight = FontWeight.Bold,
                                     )
@@ -385,7 +384,7 @@ fun UpdatesScreen(
                                 ) {
                                     Text(
                                         text = str.upToDateTitle,
-                                        color = Color.White,
+                                        color = HandsetColors.InkPrimary,
                                         fontSize = 20.sp,
                                         fontWeight = FontWeight.Bold,
                                     )
@@ -402,12 +401,12 @@ fun UpdatesScreen(
                         }
                     }
 
-                    1 -> {
+                    else -> {
                         if (bookmarkedApps.isEmpty()) {
                             item("saved_empty") {
                                 IosGroupedCard(modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp)) {
                                     Column(modifier = Modifier.padding(22.dp)) {
-                                        Text(str.noSavedAppsTitle, color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                                        Text(str.noSavedAppsTitle, color = HandsetColors.InkPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
                                         Spacer(Modifier.height(4.dp))
                                         Text(
                                             text = str.noSavedAppsSubtitle,
@@ -432,7 +431,7 @@ fun UpdatesScreen(
                                         .drawBehind {
                                             if (idx < bookmarkedApps.lastIndex) {
                                                 drawLine(
-                                                    color = Color.White.copy(alpha = 0.10f),
+                                                    color = HandsetColors.InkPrimary.copy(alpha = 0.10f),
                                                     start = Offset(72.dp.toPx(), size.height + 9.dp.toPx()),
                                                     end = Offset(size.width, size.height + 9.dp.toPx()),
                                                     strokeWidth = 0.5.dp.toPx(),
@@ -441,10 +440,10 @@ fun UpdatesScreen(
                                         },
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    AppIconWell(app = app, sizeDp = 54, sharedKey = "saved:${app.id}", progress = dl)
+                                    AppIconWell(app = app, sizeDp = 54, sharedKey = "upd_icon:${app.id}", progress = dl)
                                     Spacer(Modifier.width(12.dp))
                                     Column(modifier = Modifier.weight(1f)) {
-                                        Text(app.name.removeSuffix("*"), color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(app.name.removeSuffix("*"), color = HandsetColors.InkPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         Text(humanPayoffSubtitle(app), color = HandsetColors.InkSecondary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     }
                                     Spacer(Modifier.width(8.dp))
@@ -467,282 +466,6 @@ fun UpdatesScreen(
                         }
                     }
 
-                    else -> {
-                        item("tools_settings") {
-                            Column(modifier = Modifier.padding(horizontal = 16.dp)) {
-                                IosSectionTitle(str.appearanceLocaleSection)
-                                IosGroupedCard {
-                                    IosGroupedNavigationRow(
-                                        title = str.themeLabel,
-                                        valueText = when (state.themeStyle) {
-                                            AppThemeStyle.LIQUID_GLASS -> str.themeLiquidGlass
-                                            AppThemeStyle.NORMAL -> str.themeNormal
-                                            AppThemeStyle.MATERIAL -> str.themeMaterial
-                                        },
-                                        icon = Icons.Rounded.Palette,
-                                        iconBg = Color(0xFFBF5AF2),
-                                        onClick = onOpenSettings,
-                                    )
-                                    IosGroupedNavigationRow(
-                                        title = "${str.languageLabel} & ${str.currencyLabel}",
-                                        valueText = "${LanguageCatalog.displayName(state.languageTag, str.systemDefaultLabel)} · ${state.currency}",
-                                        icon = Icons.Rounded.Language,
-                                        iconBg = Color(0xFF0A84FF),
-                                        onClick = onOpenLanguageCurrency,
-                                    )
-                                    IosGroupedNavigationRow(
-                                        title = str.uiSounds,
-                                        icon = Icons.Rounded.GraphicEq,
-                                        iconBg = Color(0xFFFF375F),
-                                        showChevron = false,
-                                        trailing = {
-                                            IosLiquidSwitch(checked = state.soundEffects, onCheckedChange = { onToggleSoundEffects() })
-                                        },
-                                    )
-                                    if (state.soundEffects) {
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(horizontal = 16.dp, vertical = 6.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                        ) {
-                                            Text(str.volumeLabel, color = HandsetColors.InkSecondary, fontSize = 14.sp, modifier = Modifier.width(64.dp))
-                                            Slider(
-                                                value = state.soundVolume,
-                                                onValueChange = onSetSoundVolume,
-                                                valueRange = 0f..1f,
-                                                modifier = Modifier.weight(1f),
-                                                colors = SliderDefaults.colors(
-                                                    thumbColor = Color.White,
-                                                    activeTrackColor = HandsetColors.AccentBlue,
-                                                    inactiveTrackColor = Color(0xFF2C2C2E),
-                                                ),
-                                            )
-                                        }
-                                        IosGroupedNavigationRow(
-                                            title = str.listScrollTicks,
-                                            showChevron = false,
-                                            trailing = {
-                                                IosLiquidSwitch(checked = state.soundScrollTicks, onCheckedChange = { onToggleSoundScrollTicks() })
-                                            },
-                                        )
-                                        IosGroupedNavigationRow(
-                                            title = str.respectSilentDnd,
-                                            showChevron = false,
-                                            trailing = {
-                                                IosLiquidSwitch(checked = state.soundRespectSilent, onCheckedChange = { onToggleSoundRespectSilent() })
-                                            },
-                                        )
-                                    }
-                                    IosGroupedNavigationRow(
-                                        title = str.reduceMotion,
-                                        icon = Icons.Rounded.Speed,
-                                        iconBg = Color(0xFF5E5CE6),
-                                        showChevron = false,
-                                        showDivider = false,
-                                        trailing = {
-                                            IosLiquidSwitch(checked = state.reducedMotion, onCheckedChange = { onSetReducedMotion(it) })
-                                        },
-                                    )
-                                }
-
-                                Spacer(Modifier.height(20.dp))
-                                IosSectionTitle(str.installerSafetySection)
-                                val shizukuStatus = remember(state.useShizuku, str) {
-                                    when {
-                                        state.useShizuku && ShizukuInstaller.hasPermission() -> str.statusActive
-                                        ShizukuInstaller.isAvailable() -> str.statusReady
-                                        else -> str.statusOff
-                                    }
-                                }
-                                IosGroupedCard {
-                                    val recommendedAbi = remember { AbiChoice.recommendedForDevice() }
-                                    IosGroupedNavigationRow(
-                                        title = str.abiPreferenceLabel,
-                                        valueText = if (state.abiPreference == AbiChoice.AUTO) {
-                                            "Auto (${recommendedAbi.shortLabel})"
-                                        } else {
-                                            state.abiPreference.shortLabel
-                                        },
-                                        icon = Icons.Rounded.Memory,
-                                        iconBg = Color(0xFF30D158),
-                                        onClick = onOpenSettings,
-                                    )
-                                    IosGroupedNavigationRow(
-                                        title = "${str.shizukuAutoInstall} ($shizukuStatus)",
-                                        icon = Icons.Rounded.Bolt,
-                                        iconBg = Color(0xFFFF9F0A),
-                                        showChevron = false,
-                                        trailing = {
-                                            IosLiquidSwitch(checked = state.useShizuku, onCheckedChange = { onToggleUseShizuku() })
-                                        },
-                                    )
-                                    IosGroupedNavigationRow(
-                                        title = str.virusTotalApiKey,
-                                        valueText = if (state.virusTotalApiKey.isNotBlank()) str.savedLabel else str.notSetLabel,
-                                        icon = Icons.Rounded.Security,
-                                        iconBg = Color(0xFF32ADE6),
-                                        onClick = { editingVtKey = !editingVtKey },
-                                    )
-                                    if (editingVtKey) {
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(horizontal = 16.dp, vertical = 10.dp),
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                        ) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .height(40.dp)
-                                                    .clip(RoundedCornerShape(12.dp))
-                                                    .background(Color(0xFF2C2C2E))
-                                                    .padding(horizontal = 12.dp),
-                                                contentAlignment = Alignment.CenterStart,
-                                            ) {
-                                                if (vtDraftKey.isEmpty()) {
-                                                    Text(str.pasteVtKeyHint, color = HandsetColors.InkTelemetry, fontSize = 14.sp)
-                                                }
-                                                BasicTextField(
-                                                    value = vtDraftKey,
-                                                    onValueChange = { vtDraftKey = it },
-                                                    singleLine = true,
-                                                    textStyle = HandsetType.MonoData.copy(color = Color.White),
-                                                    cursorBrush = SolidColor(HandsetColors.AccentBlue),
-                                                    modifier = Modifier.fillMaxWidth(),
-                                                )
-                                            }
-                                            IosAppActionPill(
-                                                label = str.saveLabel,
-                                                variant = ActionPillVariant.PRIMARY_BLUE,
-                                                onClick = {
-                                                    onSaveVirusTotalApiKey(vtDraftKey.trim())
-                                                    editingVtKey = false
-                                                },
-                                            )
-                                        }
-                                    }
-                                    IosGroupedNavigationRow(
-                                        title = str.refreshCatalogIndex,
-                                        valueText = if (state.isSyncing) str.syncingLabel else null,
-                                        icon = Icons.Rounded.CloudDownload,
-                                        iconBg = Color(0xFF30D158),
-                                        onClick = onSyncCatalog,
-                                    )
-                                    IosGroupedNavigationRow(
-                                        title = str.simulatePhoneAudit,
-                                        icon = Icons.Rounded.PhoneAndroid,
-                                        iconBg = Color(0xFF0A84FF),
-                                        onClick = onOpenManualQuiz,
-                                    )
-                                    IosGroupedNavigationRow(
-                                        title = str.exportBackupJson,
-                                        icon = Icons.Rounded.UploadFile,
-                                        iconBg = Color(0xFF64D2FF),
-                                        showDivider = state.leftoverApkCount > 0,
-                                        onClick = {
-                                            val json = onExportBackupJson()
-                                            val send = Intent(Intent.ACTION_SEND).apply {
-                                                type = "application/json"
-                                                putExtra(Intent.EXTRA_TEXT, json)
-                                            }
-                                            context.startActivity(Intent.createChooser(send, str.exportBackupJson))
-                                        },
-                                    )
-                                    if (state.leftoverApkCount > 0) {
-                                        IosGroupedNavigationRow(
-                                            title = "${str.clearDownloadedApks} (${state.leftoverApkCount})",
-                                            titleColor = HandsetColors.DangerLocked,
-                                            icon = Icons.Rounded.CleaningServices,
-                                            iconBg = HandsetColors.DangerLocked,
-                                            showChevron = false,
-                                            showDivider = false,
-                                            onClick = onCleanApks,
-                                        )
-                                    }
-                                }
-
-                                Spacer(Modifier.height(20.dp))
-                                IosSectionTitle(str.externalFeedsSection)
-                                IosGroupedCard {
-                                    Column(modifier = Modifier.padding(16.dp)) {
-                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(29.dp)
-                                                    .clip(RoundedCornerShape(7.dp))
-                                                    .background(Color(0xFFBF5AF2)),
-                                                contentAlignment = Alignment.Center,
-                                            ) {
-                                                Icon(Icons.Rounded.Extension, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
-                                            }
-                                            Text(str.mountJsonFeed, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Medium)
-                                        }
-                                        Spacer(Modifier.height(10.dp))
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                        ) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .height(40.dp)
-                                                    .clip(RoundedCornerShape(12.dp))
-                                                    .background(Color(0xFF2C2C2E))
-                                                    .padding(horizontal = 12.dp),
-                                                contentAlignment = Alignment.CenterStart,
-                                            ) {
-                                                if (cartridgeUrl.isEmpty()) {
-                                                    Text("https://example.org/apps.json", color = HandsetColors.InkTelemetry, fontSize = 13.5.sp)
-                                                }
-                                                BasicTextField(
-                                                    value = cartridgeUrl,
-                                                    onValueChange = { cartridgeUrl = it },
-                                                    singleLine = true,
-                                                    textStyle = HandsetType.MonoData.copy(color = Color.White),
-                                                    cursorBrush = SolidColor(HandsetColors.AccentBlue),
-                                                    modifier = Modifier.fillMaxWidth(),
-                                                )
-                                            }
-                                            IosAppActionPill(
-                                                label = str.addLabel,
-                                                variant = ActionPillVariant.PRIMARY_BLUE,
-                                                enabled = cartridgeUrl.startsWith("https://"),
-                                                onClick = {
-                                                    if (cartridgeUrl.startsWith("https://")) {
-                                                        onAddCartridge(cartridgeUrl)
-                                                        cartridgeUrl = ""
-                                                    }
-                                                },
-                                            )
-                                        }
-                                        if (state.cartridges.isNotEmpty()) {
-                                            Spacer(Modifier.height(12.dp))
-                                            state.cartridges.forEachIndexed { cIdx, c ->
-                                                IosGroupedNavigationRow(
-                                                    title = "${c.title} (${c.appCount})",
-                                                    showChevron = false,
-                                                    showDivider = cIdx < state.cartridges.lastIndex,
-                                                    trailing = {
-                                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                                            IosLiquidSwitch(checked = c.enabled, onCheckedChange = { onToggleCartridge(c) })
-                                                            IosAppActionPill(
-                                                                label = "✕",
-                                                                variant = ActionPillVariant.MUTED,
-                                                                onClick = { onRemoveCartridge(c) },
-                                                            )
-                                                        }
-                                                    },
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
                 }
             }
 
@@ -768,6 +491,7 @@ private fun LazyListScope.updateLedgerRows(
         val sounds = LocalHandsetSounds.current
         val str = LocalStrings.current
         val progress = state.downloadStates[match.app.id] ?: AppInstallProgress.Idle
+        val source = remember { MutableInteractionSource() }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -776,7 +500,9 @@ private fun LazyListScope.updateLedgerRows(
                     fadeOutSpec = null,
                     placementSpec = HandsetMotion.defaultSpatial(state.reducedMotion),
                 )
-                .clickable {
+                .reveal(idx)
+                .pressSink(source)
+                .clickable(interactionSource = source, indication = LocalIndication.current) {
                     sounds?.tap()
                     onOpenDetail(match.app)
                 }
@@ -784,7 +510,7 @@ private fun LazyListScope.updateLedgerRows(
                 .drawBehind {
                     if (idx < matches.lastIndex) {
                         drawLine(
-                            color = Color.White.copy(alpha = 0.10f),
+                            color = HandsetColors.InkPrimary.copy(alpha = 0.10f),
                             start = Offset(72.dp.toPx(), size.height + 10.dp.toPx()),
                             end = Offset(size.width, size.height + 10.dp.toPx()),
                             strokeWidth = 0.5.dp.toPx(),
@@ -798,7 +524,7 @@ private fun LazyListScope.updateLedgerRows(
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = match.app.name.removeSuffix("*"),
-                    color = Color.White,
+                    color = HandsetColors.InkPrimary,
                     fontSize = 16.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
@@ -807,6 +533,8 @@ private fun LazyListScope.updateLedgerRows(
                 Text(
                     text = when {
                         match.isPendingBuild -> "${match.installedVersion} → Pending build"
+                        // An arrow only where there is something newer to move to.
+                        !match.hasUpdate -> match.installedVersion
                         else -> "${match.installedVersion} → ${match.latestVersion}"
                     },
                     color = if (match.hasUpdate && !match.isPendingBuild) HandsetColors.AccentBlue else HandsetColors.InkSecondary,

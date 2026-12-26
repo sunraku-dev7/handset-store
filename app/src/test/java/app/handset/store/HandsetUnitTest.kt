@@ -1,5 +1,30 @@
 package app.handset.store
 
+import kotlinx.serialization.json.jsonPrimitive
+import app.handset.store.data.model.ResolvedReleaseAsset
+import app.handset.store.data.repo.olderOf
+import app.handset.store.ui.screens.BlockList
+import app.handset.store.ui.components.iconSources
+import app.handset.store.data.repo.ShizukuEntry
+import app.handset.store.data.repo.shizukuShelf
+import app.handset.store.engine.SignatureVerifier
+import app.handset.store.data.repo.LinkInfo
+import app.handset.store.data.repo.PostPart
+import app.handset.store.ui.screens.toggleLine
+import app.handset.store.ui.screens.wrap
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
+import app.handset.store.data.repo.PostSpan
+import app.handset.store.data.repo.PostBlock
+import app.handset.store.data.repo.PostMarkup
+import app.handset.store.ui.theme.renderCue
+import app.handset.store.ui.theme.HandsetSoundEvent
+import app.handset.store.ui.theme.SoundStyle
+import org.junit.Assert.assertNull
+import app.handset.store.data.repo.LinkPreview
+import app.handset.store.data.repo.ReceiptResult
+import app.handset.store.data.repo.ReceiptLineType
+import app.handset.store.data.repo.ReceiptLine
 import app.handset.store.data.local.PlanItemEntity
 import app.handset.store.data.model.AbiChoice
 import app.handset.store.data.model.AppThemeStyle
@@ -23,10 +48,11 @@ import app.handset.store.data.catalog.CatalogDataPlane
 import app.handset.store.data.repo.CatalogRepository
 import app.handset.store.data.repo.QuizInput
 import app.handset.store.data.repo.ReceiptEngine
+import app.handset.store.data.repo.ReleaseAssetNames
 import app.handset.store.data.radar.RadarRepository
 import app.handset.store.engine.ApkDownloadManager
-import app.handset.store.engine.ApkInsights
-import app.handset.store.engine.Bundles
+import app.handset.store.engine.ApkInspectionEngine
+import app.handset.store.engine.SplitArchiveEngine
 import app.handset.store.engine.DeviceScannerEngine
 import app.handset.store.engine.InstallEvent
 import app.handset.store.engine.InstalledAppMatch
@@ -109,7 +135,7 @@ class HandsetUnitTest {
         val prices = mapOf(
             "nova_launcher" to PriceEntry(
                 serviceLabel = "Nova Launcher Prime",
-                lastVerifiedDate = "2026-12-07",
+                lastVerifiedDate = java.time.LocalDate.now().toString(),
                 currencies = mapOf(
                     "INR" to CurrencyPrice(annual = 300.0, oneTime = true, planBasis = "Prime ₹300 one-time"),
                     "USD" to CurrencyPrice(annual = 29.99, oneTime = true, planBasis = "Prime $29.99 one-time"),
@@ -117,7 +143,7 @@ class HandsetUnitTest {
             ),
             "youtube" to PriceEntry(
                 serviceLabel = "YouTube Premium",
-                lastVerifiedDate = "2026-12-07",
+                lastVerifiedDate = java.time.LocalDate.now().toString(),
                 currencies = mapOf(
                     "USD" to CurrencyPrice(monthly = 15.99, planBasis = "Individual at $15.99/mo"),
                 ),
@@ -298,23 +324,198 @@ class HandsetUnitTest {
     }
 
     @Test
-    fun apkEngines_radarSlug_bundlesAbiSelection_andApkInsightsTrackers() {
+    fun releaseAssetPicking_prefersNewestVersionThisDeviceCanRun() {
+        val names = listOf(
+            "youtube-universal-morphe-v21.30.216.apk",
+            "youtube-universal-morphe-v21.35.448.apk",
+            "youtube-x86-morphe-v22.0.1.apk",
+        )
+        val best = CatalogRepository.selectBestApkAsset(
+            assets = names.map { CatalogRepository.CandidateAsset(it, 1L, "https://example.org/$it") },
+            keyword = "youtube-",
+            abiPreference = app.handset.store.data.model.AbiChoice.AUTO,
+            deviceAbis = listOf("arm64-v8a"),
+        )
+        assertEquals("youtube-universal-morphe-v21.35.448.apk", best?.name)
+        assertFalse(ReleaseAssetNames.matches("tiktok_lite-morphe-v47.8.2.apk", "tiktok-"))
+        assertTrue(app.handset.store.data.remote.RemoteControls(blockedPackages = setOf("a.b")).hides("x", "a.b"))
+    }
+
+    @Test
+    fun remotePrompts_respectVersionExpiryAndHandledIds() {
+        val today = java.time.LocalDate.of(2027, 1, 10)
+        fun prompt(id: String, priority: String = "normal", cta: String = "", expires: String = "", max: Int = 100) =
+            app.handset.store.data.remote.Prompt(
+                id = id, title = id, priority = priority, ctaUrl = cta, expiresAt = expires, maxVersionCode = max,
+            )
+        fun pick(vararg prompts: app.handset.store.data.remote.Prompt, handled: Set<String> = emptySet()) =
+            app.handset.store.data.remote.pickPrompt(prompts.toList(), handled, 9, 1, today)?.id
+
+        assertEquals("b", pick(prompt("a"), prompt("b", "blocking", "https://example.org")))
+        assertEquals("b", pick(prompt("b", "blocking", "https://example.org"), handled = setOf("b")))
+        assertEquals(null, pick(prompt("b", "blocking"), handled = setOf("b")))
+        assertEquals(null, pick(prompt("old", expires = "2027-01-09"), prompt("max", max = 8)))
+        assertEquals("a", pick(prompt("a", expires = "2027-01-10")))
+        // Only the newest pops up. Once it has been seen, older ones stay in the list.
+        assertEquals("b", pick(prompt("a"), prompt("b")))
+        assertEquals(null, pick(prompt("a"), prompt("b"), handled = setOf("b")))
+        val dated = listOf(prompt("a").copy(createdAt = "2027-01-01"), prompt("b").copy(createdAt = "2027-01-09"), prompt("c"))
+        assertEquals(setOf("a"), app.handset.store.data.remote.beforeInstall(dated, java.time.LocalDate.of(2027, 1, 5)))
+    }
+
+    @Test
+    fun readingTime_roundsUpAndIsNeverZero() {
+        val minutes = { words: Int -> app.handset.store.data.repo.PostMarkup.readMinutes("word ".repeat(words)) }
+        assertEquals(1, minutes(0))
+        assertEquals(1, minutes(200))
+        assertEquals(2, minutes(201))
+    }
+
+    @Test
+    fun repoIcon_prefersTheStoreListingThenTheLargestLauncherIcon() {
+        val large = "app/src/main/res/mipmap-xxxhdpi/ic_launcher.webp"
+        val files = listOf(
+            "app/src/main/res/mipmap-xhdpi/ic_launcher.webp",
+            "app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.webp",
+            "app/src/debug/res/mipmap-xxxhdpi/ic_launcher.png",
+            large,
+        )
+        assertEquals(large, LinkPreview.iconIn(files))
+        val listing = "fastlane/metadata/android/en-US/images/icon.png"
+        assertEquals(listing, LinkPreview.iconIn(files + listing))
+        assertEquals(null, LinkPreview.iconIn(listOf("docs/logo.png")))
+    }
+
+    @Test
+    fun acceptedApps_joinTheStoreOnlyWhereNothingCoversThem() {
+        fun accepted(id: String, repo: String, kind: String = "github", pkg: String = "") = app.handset.store.data.repo.AcceptedApp(
+            id = id,
+            name = id,
+            `package` = pkg,
+            source = app.handset.store.data.repo.AcceptedSource(kind, repo),
+        )
+        val rows = app.handset.store.data.repo.acceptedRows(
+            listOf(
+                accepted("kite", "Kite/App"),
+                accepted("kite-again", "kite/app"),
+                accepted("reef", "reef/app", kind = "gitlab"),
+                accepted("droid", "", kind = "fdroid"),
+            ),
+            emptyList(),
+        )
+        assertEquals(listOf("kite", "reef"), rows.map { it.id })
+        assertEquals("kite/app", rows[0].repo)
+        assertEquals("#", rows[0].downloadUrl)
+        assertEquals("https://gitlab.com/reef/app", rows[1].downloadUrl)
+        val sent = kotlinx.serialization.json.Json.decodeFromString<app.handset.store.data.repo.AcceptedList>(
+            """{"apps":[{"id":"kite","name":"Kite","added_at":"2026-01-31"}]}""",
+        )
+        assertEquals("2026-01-31", sent.apps.single().addedAt)
+    }
+
+    @Test
+    fun apkMirrorFeed_readsNewestStableVersionAndPackageInput() {
+        val page = "https://www.apkmirror.com/apk/google-inc/youtube"
+        val xml = "<channel><item><title>YouTube 22.0.1 beta by Google LLC</title><link>$page/b/</link></item>" +
+            "<item><title>YouTube 21.50.524 by Google LLC</title><link>$page/s/</link></item></channel>"
+        val apkMirror = app.handset.store.data.radar.ApkMirror
+        assertEquals("21.50.524", apkMirror.parseFeed(xml, includePreReleases = false)?.version)
+        assertEquals("22.0.1", apkMirror.parseFeed(xml, includePreReleases = true)?.version)
+        assertEquals("apkmirror:google-inc/youtube", RadarRepository.parseSlug("$page/"))
+        assertEquals("com.spotify.music", apkMirror.playPackage("https://play.google.com/store/apps/details?id=com.spotify.music&hl=en"))
+        assertEquals(null, apkMirror.playPackage("ImranR98/Obtainium"))
+    }
+
+    @Test
+    fun shareCards_keepOnlyWebLinksAndMatchCatalogRepos() {
+        val cards = app.handset.store.data.cards.ShareCards
+        val card = cards.parse(
+            """{"title":"Top","link":"javascript:alert(1)","items":[
+                {"title":"Ok","url":"https://github.com/Owner/App"},
+                {"title":"Bad","url":"file:///data"}]}""",
+        )
+        assertEquals("", card.link)
+        assertEquals(listOf("Ok"), card.items.map { it.title })
+        val listed = fakeApp("app", "App", "a.b", UpgradeCategory.OPEN_SOURCE).copy(repoSlug = "owner/app")
+        assertEquals("app", cards.match(card.items.first(), listOf(listed))?.id)
+    }
+
+    @Test
+    fun searchRanking_usesVotesOnlyWithinTheSameRelevance() {
+        fun named(name: String, votes: Int) =
+            fakeApp(name.lowercase(), name, "a.$votes", UpgradeCategory.OPEN_SOURCE).copy(votes = votes)
+        val sorted = app.handset.store.data.model.SearchMatcher.sortApps(
+            listOf(named("Music Box", 1), named("Music Player", 9), named("Tidy Music", 99), named("Music", 0)),
+            0,
+            "music",
+            emptySet(),
+        )
+        assertEquals(listOf("Music", "Music Player", "Music Box", "Tidy Music"), sorted.map { it.name })
+    }
+
+    @Test
+    fun debloat_neverOffersProtectedOrUnsafePackages() {
+        val debloat = app.handset.store.data.debloat.Debloat
+        val list = debloat.parse("""{"a.b":{"removal":"Recommended","list":"Oem"},"c.d":{"removal":"Unsafe"}}""")
+        assertEquals(setOf("a.b"), list.keys)
+        assertTrue(debloat.canRemove("a.b", emptySet()))
+        assertFalse(debloat.canRemove("com.android.systemui", emptySet()))
+        assertFalse(debloat.canRemove("a.b", setOf("a.b")))
+        assertFalse(debloat.canRemove("a.b; reboot", emptySet()))
+    }
+
+    @Test
+    fun radarSlugParsing() {
         assertEquals("ImranR98/Obtainium", RadarRepository.parseSlug("https://github.com/ImranR98/Obtainium"))
         assertEquals("maxrave-dev/SimpMusic", RadarRepository.parseSlug("maxrave-dev/SimpMusic"))
         assertEquals("com.maxrave.simpmusic", RadarRepository.parseSlug("https://f-droid.org/packages/com.maxrave.simpmusic"))
 
-        val splits = listOf("base.apk", "split_config.arm64_v8a.apk", "split_config.armeabi_v7a.apk", "split_config.xxhdpi.apk", "split_config.mdpi.apk")
-        val chosen = Bundles.choose(splits, listOf("arm64-v8a"), 480)
-        assertTrue("base.apk" in chosen)
-        assertTrue("split_config.arm64_v8a.apk" in chosen)
-        assertFalse("split_config.armeabi_v7a.apk" in chosen)
-        assertTrue("split_config.xxhdpi.apk" in chosen)
-        assertFalse("split_config.mdpi.apk" in chosen)
+    }
 
-        val trackers = ApkInsights.trackers(setOf("com/google/firebase/analytics", "com/appsflyer/internal", "org/fossify/commons"))
-        assertEquals(2, trackers.size)
-        assertEquals("Google Firebase Analytics", trackers[0].first)
-        assertEquals("AppsFlyer", trackers[1].first)
+    @Test
+    fun splitSelection_picksOneAbiDensityAndLanguage() {
+        val splits = listOf(
+            "split_config.mdpi.apk", "base.apk", "split_config.arm64_v8a.apk", "split_config.armeabi_v7a.apk",
+            "split_config.xxhdpi.apk", "split_config.de.apk", "split_config.en.apk", "split_camera.apk",
+        )
+        val chosen = SplitArchiveEngine.select(splits, listOf("arm64-v8a", "armeabi-v7a"), 440, listOf("fr"))
+        assertEquals("base.apk", chosen.first())
+        assertEquals(
+            setOf("base.apk", "split_camera.apk", "split_config.arm64_v8a.apk", "split_config.xxhdpi.apk", "split_config.en.apk"),
+            chosen.toSet(),
+        )
+
+        val bundletool = listOf("splits/base-master.apk", "splits/base-x86_64.apk", "splits/base-arm64_v8a.apk", "standalones/standalone.apk")
+        assertEquals(
+            listOf("splits/base-master.apk", "splits/base-x86_64.apk"),
+            SplitArchiveEngine.select(bundletool, listOf("x86_64"), 160, listOf("en")),
+        )
+        assertEquals(
+            listOf("a.apk", "config.arm64_v8a.apk"),
+            SplitArchiveEngine.manifestEntries(
+                """{"split_apks":[{"file":"config.arm64_v8a.apk","id":"config.arm64_v8a"},{"file":"a.apk","id":"base"}]}""",
+            ),
+        )
+        assertTrue(runCatching { SplitArchiveEngine.select(listOf("base.apk", "config.x86.apk"), listOf("arm64-v8a"), 160, emptyList()) }.isFailure)
+    }
+
+    @Test
+    fun apkInspection_matchesSdksAndReadsElfAlignment() {
+        val sdks = ApkInspectionEngine.matchSdks(
+            sequenceOf("com/google/firebase/analytics/A", "com/appsflyer/internal/B", "org/fossify/commons/C"),
+        )
+        assertEquals(listOf("Firebase Analytics", "AppsFlyer"), sdks.map { it.name })
+
+        // 64-bit little-endian ELF with one PT_LOAD segment aligned to 16 KB.
+        val elf = java.nio.ByteBuffer.allocate(128).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        elf.put(byteArrayOf(0x7F, 'E'.code.toByte(), 'L'.code.toByte(), 'F'.code.toByte(), 2, 1))
+        elf.putLong(32, 64)
+        elf.putShort(54, 56)
+        elf.putShort(56, 1)
+        elf.putInt(64, 1)
+        elf.putLong(64 + 48, 16_384)
+        assertEquals(16_384L, ApkInspectionEngine.loadAlignment(elf.array()))
+        assertEquals("15", ApkInspectionEngine.releaseName(35))
     }
 
     @Test
@@ -325,7 +526,8 @@ class HandsetUnitTest {
         assertTrue("Expected >150 apps in catalog.json, got ${parsed.size}", parsed.size >= 150)
         assertTrue(parsed.any { it.id == "rikkahub" })
         assertTrue(parsed.any { it.id == "imagetoolbox" })
-        assertTrue(parsed.any { it.id == "book-story" })
+        assertTrue(parsed.any { it.id == "ironfox" })
+        assertEquals(parsed.size, parsed.map { it.id }.distinct().size)
         assertTrue(parsed.any { it.id == "handset-store" && it.packageName == "app.handset.store" })
     }
 
@@ -394,7 +596,7 @@ class HandsetUnitTest {
         val prices = mapOf(
             "youtube" to PriceEntry(
                 serviceLabel = "YouTube Premium",
-                lastVerifiedDate = "2026-12-01",
+                lastVerifiedDate = java.time.LocalDate.now().toString(),
                 currencies = mapOf(
                     "USD" to CurrencyPrice(monthly = 13.99, annual = 139.99, planBasis = "US Individual"),
                     "INR" to CurrencyPrice(monthly = 149.0, annual = 1490.0, planBasis = "India Individual"),
@@ -476,6 +678,13 @@ class HandsetUnitTest {
         assertFalse(DeviceScannerEngine.computeUpdateState("photos-v1.3.72", "1.3.72").first)
         assertFalse(DeviceScannerEngine.computeUpdateState("1.2.3 (12)", "1.2.3").first)
         assertTrue(DeviceScannerEngine.computeUpdateState("photos-v1.3.73", "1.3.72").first)
+        // flavor suffixes, build numbers and date tags are not newer versions
+        assertFalse(DeviceScannerEngine.computeUpdateState("4.2.0", "4.2.0-foss").first)
+        assertFalse(DeviceScannerEngine.computeUpdateState("580", "26.40.5").first)
+        assertFalse(DeviceScannerEngine.computeUpdateState("260804", "89400 (8.9.4)").first)
+        assertFalse(DeviceScannerEngine.computeUpdateState("2.1.0-alpha1", "2.0.3").first)
+        assertTrue(DeviceScannerEngine.computeUpdateState("2.12.0", "2.12.0-dev.4").first)
+        assertTrue(DeviceScannerEngine.computeUpdateState("2.3.0-rc0", "2.2.3-rc0").first)
     }
 
     @Test
@@ -512,7 +721,7 @@ class HandsetUnitTest {
         val core = fakeApp("microG-re", "MicroG-RE", "app.revanced.android.gms", UpgradeCategory.OPEN_SOURCE)
             .copy(downloadUrl = "https://github.com/microg/GmsCore/releases/download/v1/microg.apk")
         val rvbPatch = fakeApp("calm-rvb", "Calm Patch", "com.calm.android", UpgradeCategory.SUBSCRIPTIONS_MEDIA)
-            .copy(downloadUrl = "https://github.com/X-Abhishek-X/Morphe-Automated-Build-Scripts/releases/download/v1/calm.apk")
+            .copy(downloadUrl = "https://github.com/nullcpy/rvb/releases/download/v1/calm.apk")
         val queued = fakeApp("tasker-revanced", "Tasker Morphe", "net.dinglisch.android.taskerm", UpgradeCategory.UTILITIES)
             .copy(downloadUrl = "")
         val cloudstream = fakeApp("cloudstream", "CloudStream", "com.lagradost.cloudstream3", UpgradeCategory.SUBSCRIPTIONS_MEDIA, TrustTier.UNOFFICIAL)
@@ -550,7 +759,6 @@ class HandsetUnitTest {
         assertEquals("org.fossify.filemanager", parsed["fossify-file-manager"]?.packageName)
         assertEquals("dev.patrickgold.florisboard", parsed["florisboard"]?.packageName)
         assertEquals("com.donnnno.arcticons", parsed["arcticons"]?.packageName)
-        assertEquals("com.akshaykadam.pixelboard", parsed["gboard-pixelboard-morphe"]?.packageName)
     }
 
     @Test
@@ -587,7 +795,8 @@ class HandsetUnitTest {
     @Test
     fun themeStyles_cachedFilenames_andConflictDetectionWork() {
         assertTrue(AppThemeStyle.fromId("liquid_glass").usesGlassBlur)
-        assertFalse(AppThemeStyle.fromId("normal").usesGlassBlur)
+        // The Normal theme was removed: a saved choice of it now loads Liquid Glass.
+        assertEquals(AppThemeStyle.LIQUID_GLASS, AppThemeStyle.fromId("normal"))
         assertFalse(AppThemeStyle.fromId("material").usesGlassBlur)
         assertEquals(AppThemeStyle.LIQUID_GLASS, AppThemeStyle.fromId("unknown"))
 
@@ -598,5 +807,213 @@ class HandsetUnitTest {
 
         val conflict = InstallEvent.Failure("org.example", "INSTALL_FAILED_UPDATE_INCOMPATIBLE", "id", statusCode = 5)
         assertTrue(conflict.isSignatureConflict)
+    }
+
+    @Test
+    fun receiptTrackers_countEachReplacedAppOnce() {
+        fun line(key: String) = ReceiptLine(
+            triggerKey = key, appId = key, fromLabel = key, toLabel = key, type = ReceiptLineType.PRIVACY,
+            payoffText = "", basisText = null, priceKey = null, yearlySavings = null, effortTag = "",
+            isUnofficial = false,
+            app = fakeApp(key, key, "new.$key", UpgradeCategory.UTILITIES, replacesLabel = "com.google.android.youtube"),
+        )
+        val receipt = ReceiptResult(listOf(line("youtube"), line("second"), line("gmail")), 0.0, "USD", false, true, "", null)
+        val counted = ReceiptEngine.withTrackerCounts(receipt, mapOf("com.google.android.youtube" to 4))
+        assertEquals(4, counted.totalTrackersAvoided)
+        val none = ReceiptEngine.toggleLineExclusion(ReceiptEngine.toggleLineExclusion(counted, "youtube"), "second")
+        assertEquals(0, none.totalTrackersAvoided)
+    }
+
+    @Test
+    fun linkPreview_readsSupportedLinksAndScreenshotsOnly() {
+        assertEquals("app.apk", LinkPreview.apkIn("""[{"assets":[{"name":"notes.txt"}]},{"assets":[{"name":"app.apk"}]}]"""))
+        assertEquals("", LinkPreview.apkIn("""[{"assets":[]}]"""))
+        assertNull(LinkPreview.apkIn("""{"message":"Not Found"}"""))
+        assertEquals("github.com" to "a/b", LinkPreview.target("https://github.com/a/b.git/releases"))
+        assertEquals("f-droid.org" to "org.example", LinkPreview.target("https://f-droid.org/en/packages/org.example/"))
+        assertNull(LinkPreview.target("http://github.com/a/b"))
+        assertNull(LinkPreview.target("https://evil.example/a/b"))
+        val readme = """![build](https://img.shields.io/screenshot.png) ![one](docs/screenshots/1.png)
+            <img src="https://github.com/a/b/blob/main/preview.jpg"> ![logo](logo.png)"""
+        assertEquals(
+            listOf("https://x.example/r/docs/screenshots/1.png", "https://raw.githubusercontent.com/a/b/main/preview.jpg"),
+            LinkPreview.readmeImages(readme, "https://x.example/r/"),
+        )
+    }
+
+    @Test
+    fun soundStyles_renderEveryCueAudibly() {
+        SoundStyle.entries.forEach { style ->
+            HandsetSoundEvent.entries.forEach { event ->
+                val samples = renderCue(style, event)
+                assertTrue("$style $event is silent", samples.any { kotlin.math.abs(it.toInt()) > 200 })
+                assertEquals("$style $event starts with a click", 0, samples.first().toInt())
+            }
+        }
+    }
+
+    @Test
+    fun dateVersions_compareByTheWholeDate() {
+        assertEquals(true to false, DeviceScannerEngine.computeUpdateState("2026-10-01", "2026-09-17"))
+        assertEquals(false to false, DeviceScannerEngine.computeUpdateState("2026-09-17", "v2026-09-17-release"))
+    }
+
+    @Test
+    fun postMarkup_readsBlocksLinksAndTheCover() {
+        val body = "## Title\nfirst line\nsecond **bold**\n\n- [site](https://a.example/x)\n![cat](https://a.example/c.jpg)"
+        val blocks = PostMarkup.blocks(body)
+        assertEquals(PostBlock.Heading("Title"), blocks[0])
+        assertEquals(PostBlock.Paragraph("first line\nsecond **bold**"), blocks[1])
+        assertEquals("https://a.example/x", PostMarkup.spans((blocks[2] as PostBlock.Item).text).single().url)
+        assertEquals("https://a.example/c.jpg", PostMarkup.cover(body))
+        assertEquals("first line\nsecond bold", PostMarkup.summary(body))
+        assertTrue(PostMarkup.spans("[x](javascript:alert(1))").single().url.isEmpty())
+    }
+
+    @Test
+    fun linkPreview_readsTheDescriptionFromARepositoryPage() {
+        fun page(text: String) = """<meta property="og:description" content="$text" />"""
+        assertEquals("Reads &this", LinkPreview.githubDescription(page("Reads &amp;this - Owner/App"), "owner/app"))
+        assertEquals("", LinkPreview.githubDescription(page("Contribute to owner/app development on GitHub."), "owner/app"))
+    }
+
+    @Test
+    fun postMarkup_readsQuotesNumbersDividersAndNestedStyles() {
+        val blocks = PostMarkup.blocks("### Small\n> said\n\n2. two\n---")
+        assertEquals(
+            listOf(PostBlock.Heading("Small", small = true), PostBlock.Quote("said"), PostBlock.Item("two", 2), PostBlock.Divider),
+            blocks,
+        )
+        assertEquals(
+            listOf(PostSpan("bold ", bold = true), PostSpan("both", bold = true, italic = true)),
+            PostMarkup.spans("**bold *both***"),
+        )
+    }
+
+    @Test
+    fun postParts_keepPicturesBetweenTextAndJoinBack() {
+        val body = "Hello\n\n![cap](https://x.test/a.jpg)\n\nBye"
+        val parts = PostMarkup.parts(body)
+        assertEquals(
+            listOf(PostPart.Words("Hello"), PostPart.Photo("https://x.test/a.jpg", "cap"), PostPart.Words("Bye")),
+            parts,
+        )
+        assertEquals(body, PostMarkup.join(parts))
+        assertEquals(listOf(PostPart.Words("")), PostMarkup.parts(""))
+    }
+
+    @Test
+    fun editorTools_toggleALineAndWrapASelection() {
+        val heading = toggleLine(TextFieldValue("a\nb", TextRange(3)), "## ")
+        assertEquals("a\n## b", heading.text)
+        assertEquals("a\nb", toggleLine(heading, "## ").text)
+        assertEquals("**hi** there", wrap(TextFieldValue("hi there", TextRange(0, 2)), "**", "**").text)
+    }
+
+    @Test
+    fun soundStyle_isWaterDropsUnlessAnotherWasPicked() {
+        assertEquals(SoundStyle.BUBBLE, SoundStyle.fromId(""))
+        assertEquals(SoundStyle.TAP, SoundStyle.fromId("tap"))
+    }
+
+    @Test
+    fun linkCategory_followsTheProjectsOwnWords() {
+        fun of(description: String, topics: String = "") =
+            LinkPreview.category(LinkInfo("App", description, emptyList(), topics = topics))
+        assertEquals(StoreCategory.MANGA, of("Free and open source manga reader"))
+        assertEquals(StoreCategory.MUSIC, of("A player", topics = "music android"))
+        assertEquals(StoreCategory.BROWSERS, of("Privacy focused web browser", topics = "browser"))
+        assertEquals(null, of("Does a thing"))
+    }
+
+    @Test
+    fun addedFeed_cannotReplaceAListedApp() {
+        val byId = mapOf("brave" to "curated")
+        val byPackage = mapOf("com.brave.browser" to "curated")
+        fun overlay(feed: String?) =
+            CatalogRepository.overlayFor(feed, "feed:brave", "com.brave.browser", byId, byPackage)
+        assertEquals("curated", overlay(null))
+        assertNull(overlay("Someone's feed"))
+    }
+
+    @Test
+    fun signingPin_needsTheWholeFingerprint() {
+        val actual = "AB:".repeat(31) + "AB"
+        assertTrue(SignatureVerifier.matches(actual, "ab".repeat(32)))
+        assertFalse(SignatureVerifier.matches(actual, "ab".repeat(16)))
+        assertFalse(SignatureVerifier.matches("UNREADABLE", "ab".repeat(32)))
+    }
+
+    @Test
+    fun shippedPins_areRealSha256OrEmpty() {
+        val pins = Regex(""""signingFingerprint"\s*:\s*"([^"]*)"""")
+            .findAll(java.io.File("src/main/assets/handset_overlay.json").readText())
+            .map { it.groupValues[1].replace(":", "") }
+            .toList()
+        assertTrue(pins.isNotEmpty())
+        assertTrue(pins.all { it.isEmpty() || it.matches(Regex("[0-9A-Fa-f]{64}")) })
+    }
+
+    @Test
+    fun shizukuShelf_keepsTheStoresOwnAppAndPutsPicksFirst() {
+        val entries = listOf(
+            ShizukuEntry("Popular", "a/popular", "Audio", stars = 900),
+            ShizukuEntry("Picked", "a/picked", "Audio", pick = true, stars = 1),
+            ShizukuEntry("Twice", "A/Picked", "Games"),
+        )
+        val own = shizukuShelf(entries, emptyList()).single()
+        assertEquals("Audio", own.first)
+        assertEquals(listOf("sz-a-picked", "sz-a-popular"), own.second.map { it.id })
+        val stored = own.second.last().copy(id = "popular", packageName = "org.popular")
+        assertEquals("popular", shizukuShelf(entries, listOf(stored)).single().second.last().id)
+    }
+
+    @Test
+    fun shippedShizukuList_hasValidEntries() {
+        val text = java.io.File("src/main/assets/shizuku.json").readText()
+        val entries = kotlinx.serialization.json.Json.decodeFromString<List<ShizukuEntry>>(text)
+        assertTrue(entries.size > 100)
+        assertTrue(entries.all { it.repo.count { c -> c == '/' } == 1 && it.category.isNotBlank() })
+    }
+
+    @Test
+    fun shippedCatalog_takesPatchedBuildsFromTheCurrentSourceOnly() {
+        val catalog = java.io.File("src/main/assets/catalog.json").readText()
+        assertTrue(catalog.contains("\"githubRepo\":\"${CatalogRepository.DEFAULT_MORPHE_BUILDS_REPO}\""))
+        CatalogRepository.RETIRED_BUILD_REPOS.forEach { assertFalse(it, catalog.lowercase().contains(it)) }
+        assertTrue(MorpheCatalog.matchesMorpheNaming("waze", "Waze", CatalogRepository.DEFAULT_MORPHE_BUILDS_REPO))
+    }
+
+    @Test
+    fun logos_areFetchedDirectFirstExceptSvgAndPlayPictures() {
+        val png = "https://raw.githubusercontent.com/a/b/HEAD/icon.png"
+        assertEquals(png, iconSources(png).first())
+        val svg = "https://raw.githubusercontent.com/a/b/HEAD/logo.svg"
+        assertEquals(svg, iconSources(svg).last())
+        val play = "https://play-lh.googleusercontent.com/abc=w512"
+        assertTrue(iconSources(play).first().endsWith("=w256-h256-rw"))
+    }
+
+    @Test
+    fun shippedBlockLists_belongToListedApps() {
+        val ids = HttpClientProvider.json
+            .decodeFromString<List<CatalogAppRecord>>(java.io.File("src/main/assets/catalog.json").readText())
+            .mapTo(HashSet()) { it.id }
+        val lists = kotlinx.serialization.json.Json
+            .decodeFromString<Map<String, BlockList>>(java.io.File("src/main/assets/blocks.json").readText())
+        assertTrue(lists.isNotEmpty())
+        assertTrue(lists.keys.all { it in ids })
+    }
+
+    @Test
+    fun olderReleases_skipTheNewestAndUnfinishedOnes() {
+        val releases = HttpClientProvider.json.decodeFromString<kotlinx.serialization.json.JsonArray>(
+            """[{"tag_name":"4","prerelease":true},{"tag_name":"3"},{"tag_name":"2","draft":true},{"tag_name":"1"}]""",
+        )
+        val older = olderOf(releases) { release ->
+            val tag = release.getValue("tag_name").jsonPrimitive.content
+            ResolvedReleaseAsset(tag, "a.apk", "https://x/a.apk", 1, "", "")
+        }
+        assertEquals(listOf("1"), older.map { it.versionTag })
     }
 }

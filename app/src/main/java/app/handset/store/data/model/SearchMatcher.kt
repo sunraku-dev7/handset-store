@@ -108,6 +108,18 @@ object SearchMatcher {
         return false
     }
 
+    /** 3 exact name or id, 2 name starts with it, 1 a word in the name does, 0 any other match. */
+    fun relevanceTier(app: HandsetAppItem, rawQuery: String): Int {
+        val q = rawQuery.trim().lowercase(Locale.ROOT)
+        val name = app.name.removeSuffix("*").lowercase(Locale.ROOT)
+        return when {
+            name == q || app.id.lowercase(Locale.ROOT) == q -> 3
+            name.startsWith(q) -> 2
+            name.split(' ', '-', '_', '.').any { it.startsWith(q) } -> 1
+            else -> 0
+        }
+    }
+
     fun score(app: HandsetAppItem, rawQuery: String): Int {
         val q = rawQuery.trim().lowercase(Locale.ROOT)
         if (q.isEmpty()) return 0
@@ -142,7 +154,12 @@ object SearchMatcher {
     ): List<HandsetAppItem> {
         val q = searchQuery.trim()
         return when {
-            q.isNotEmpty() && sortMode == 0 -> apps.sortedByDescending { score(it, q) }
+            // Votes only order apps that match the text equally well.
+            q.isNotEmpty() && sortMode == 0 -> apps.sortedWith(
+                compareByDescending<HandsetAppItem> { relevanceTier(it, q) }
+                    .thenByDescending { it.votes }
+                    .thenByDescending { score(it, q) },
+            )
             sortMode == 1 -> apps.sortedBy { it.name.removeSuffix("*").lowercase(Locale.ROOT) }
             sortMode == 2 -> apps.sortedByDescending { it.name.removeSuffix("*").lowercase(Locale.ROOT) }
             sortMode == 3 -> apps.sortedWith(

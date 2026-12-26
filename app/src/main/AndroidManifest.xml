@@ -40,8 +40,22 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="handset" android:host="plan" />
                 <data android:scheme="handset" android:host="repo" />
+                <data android:scheme="handset" android:host="card" />
+            </intent-filter>
+            <!-- "Share" a downloaded APK or bundle to install it. -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="application/vnd.android.package-archive" />
+                <data android:mimeType="application/vnd.apkm" />
             </intent-filter>
         </activity>
+
+        <!-- Closed to other apps: only our own notifications can ask for an install. -->
+        <activity-alias
+            android:name=".InstallEntry"
+            android:targetActivity=".MainActivity"
+            android:exported="false" />
 
         <provider
             android:name="androidx.core.content.FileProvider"
