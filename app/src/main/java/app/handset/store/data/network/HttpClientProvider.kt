@@ -178,6 +178,8 @@ object HttpClientProvider {
 
     val MAIN_MIRRORS: List<String> = CatalogSource.mainMirrors
 
+    val FRESH_MIRRORS: List<String> = CatalogSource.freshMirrors
+
     suspend fun fetchWithFailover(mirrors: List<String>, relativePath: String): ByteArray {
         var lastError: Throwable? = null
         val clean = relativePath.trimStart('/')

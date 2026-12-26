@@ -14,7 +14,11 @@ import app.handset.store.ui.theme.SoundStyle
 import android.app.Application
 import android.content.Intent
 import android.net.Uri
+import android.provider.OpenableColumns
 import androidx.core.app.NotificationManagerCompat
+import app.handset.store.engine.ApkDownloadManager
+import app.handset.store.engine.SplitArchiveEngine
+import java.util.zip.ZipFile
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -147,6 +151,8 @@ data class InstallIssuePrompt(
     val message: String,
     val isSignatureConflict: Boolean,
     val hasCachedApk: Boolean,
+    val canUseSystemInstaller: Boolean = false,
+    val needsUnknownSources: Boolean = false,
 )
 
 @Immutable
@@ -591,6 +597,9 @@ class HandsetViewModel(application: Application) : AndroidViewModel(application)
                         sounds.play(HandsetSoundEvent.APP_INSTALL)
                         val pkg = ev.packageName
                         val evAppId = ev.appId
+                        if (evAppId.startsWith("import_")) {
+                            showToast("Installed ${pkg.ifBlank { "package" }}")
+                        }
                         val matchingPlanIds = uiState.value.planApps
                             .filter { (app, done) ->
                                 !done && (
@@ -650,12 +659,19 @@ class HandsetViewModel(application: Application) : AndroidViewModel(application)
                             (evAppId.isNotBlank() && it.id == evAppId) ||
                                 (pkg.isNotBlank() && it.packageName == pkg)
                         }
-                        val cached = if (app != null) {
-                            downloader.findCachedApk(app.id) != null
+                        val cachedFile = if (app != null) {
+                            downloader.findCachedApk(app.id)
                         } else if (evAppId.isNotBlank()) {
-                            downloader.findCachedApk(evAppId) != null
+                            downloader.findCachedApk(evAppId)
                         } else {
-                            false
+                            null
+                        }
+                        val cached = cachedFile != null
+                        val singleApk = cachedFile != null && SplitArchiveEngine.isSingleApkFile(cachedFile.name)
+                        val message = if (cached && !singleApk && !ev.isSignatureConflict && !ev.needsUnknownSourcesPermission) {
+                            "${ev.message} This app uses a split bundle (.xapk/.apkm), so enable Shizuku in Settings or allow install prompts to install it."
+                        } else {
+                            ev.message
                         }
                         navState.update {
                             it.copy(
@@ -663,9 +679,11 @@ class HandsetViewModel(application: Application) : AndroidViewModel(application)
                                     app = app,
                                     appName = app?.name?.removeSuffix("*") ?: pkg.ifBlank { evAppId.ifBlank { "App" } },
                                     packageName = pkg.ifBlank { app?.packageName.orEmpty() },
-                                    message = ev.message,
+                                    message = message,
                                     isSignatureConflict = ev.isSignatureConflict,
                                     hasCachedApk = cached,
+                                    canUseSystemInstaller = singleApk,
+                                    needsUnknownSources = ev.needsUnknownSourcesPermission,
                                 ),
                             )
                         }
@@ -1294,6 +1312,11 @@ class HandsetViewModel(application: Application) : AndroidViewModel(application)
         navState.update { it.copy(installIssuePrompt = null) }
     }
 
+    fun openUnknownSourcesSettings() {
+        navState.update { it.copy(installIssuePrompt = null) }
+        AppInstallManager.openUnknownSourcesSettings(getApplication())
+    }
+
     fun retryIssueWithSystemInstaller() {
         val issue = navState.value.installIssuePrompt ?: return
         val app = issue.app
@@ -1435,7 +1458,8 @@ class HandsetViewModel(application: Application) : AndroidViewModel(application)
         preferFreshRelease: Boolean = false,
         expectedVersions: Map<String, String> = emptyMap(),
         onSettled: (suspend (HandsetAppItem, AppInstallProgress?) -> Unit)? = null,
-    ) {
+    ): Int {
+        var readyWaiting = 0
         for (app in apps) {
             sounds.play(HandsetSoundEvent.DOWNLOAD_START)
             // Also replaces a finished state left over from an earlier run.
@@ -1449,9 +1473,14 @@ class HandsetViewModel(application: Application) : AndroidViewModel(application)
                 val state = states[app.id]
                 state != null && !state.isActiveDownload && state !is AppInstallProgress.Installing
             }
-            onSettled?.invoke(app, settled[app.id])
+            val finalState = settled[app.id]
+            if (finalState is AppInstallProgress.ReadyToInstall) {
+                readyWaiting++
+            }
+            onSettled?.invoke(app, finalState)
             refreshLocalDeviceState()
         }
+        return readyWaiting
     }
 
     fun updateAllBatch(matches: List<InstalledAppMatch>) {
@@ -1477,7 +1506,7 @@ class HandsetViewModel(application: Application) : AndroidViewModel(application)
             navState.update { it.copy(isUpdatingAll = true) }
             showToast("Updating ${ordered.size} app${if (ordered.size == 1) "" else "s"} in queue…")
             try {
-                installSequentially(
+                val waiting = installSequentially(
                     apps = ordered.map { it.app },
                     preferFreshRelease = true,
                     expectedVersions = latestByAppId,
@@ -1485,6 +1514,9 @@ class HandsetViewModel(application: Application) : AndroidViewModel(application)
                     if (result is AppInstallProgress.Installed) {
                         prefs.markUpdateSatisfied(app.packageName, latestByAppId[app.id].orEmpty())
                     }
+                }
+                if (waiting > 0) {
+                    showToast("$waiting update${if (waiting == 1) "" else "s"} ready. Tap Install to finish.")
                 }
                 checkUpdates()
             } finally {
@@ -1557,10 +1589,13 @@ class HandsetViewModel(application: Application) : AndroidViewModel(application)
         executePlanJob = viewModelScope.launch {
             showToast("Installing ${toInstall.size} app${if (toInstall.size == 1) "" else "s"} in queue…")
             try {
-                installSequentially(toInstall) { app, result ->
+                val waiting = installSequentially(toInstall) { app, result ->
                     if (result is AppInstallProgress.Installed) {
                         dao.setPlanCompleted(app.id, true)
                     }
+                }
+                if (waiting > 0) {
+                    showToast("$waiting app${if (waiting == 1) "" else "s"} ready. Tap Install to finish.")
                 }
             } finally {
                 executePlanJob = null
@@ -1609,6 +1644,12 @@ class HandsetViewModel(application: Application) : AndroidViewModel(application)
             return
         }
         val data: Uri = intent?.data ?: return
+        if ((intent.action == Intent.ACTION_VIEW || intent.action == Intent.ACTION_INSTALL_PACKAGE) &&
+            (data.scheme == "content" || data.scheme == "file")
+        ) {
+            installFromFile(data)
+            return
+        }
         if (data.scheme != "handset") return
         when (data.host) {
             "plan" -> viewModelScope.launch {
@@ -1876,25 +1917,82 @@ class HandsetViewModel(application: Application) : AndroidViewModel(application)
     }
 
     /**
-     * Installs an APK or bundle the user picked or shared. It always goes through Android's
-     * own confirmation, never Shizuku, because the file can come from any app.
+     * Installs an APK, XAPK, APKM, APKS, or split ZIP the user picked, opened, or shared.
      */
     fun installFromFile(uri: Uri) {
-        if (uri.scheme != "content") return
+        val scheme = uri.scheme
+        if (scheme != "content" && scheme != "file") return
         viewModelScope.launch(Dispatchers.IO) {
             val context = getApplication<Application>()
-            val staged = java.io.File(context.cacheDir, "imports/picked.apk")
-            showToast("Reading file…")
+            val apksDir = java.io.File(context.cacheDir, "apks").apply { mkdirs() }
+            val cutoff = System.currentTimeMillis() - 2 * 60 * 60 * 1000L
+            apksDir.listFiles()?.filter { it.name.startsWith("import_") && it.lastModified() < cutoff }?.forEach { it.delete() }
+
+            val rawDisplayName = resolveUriFileName(context, uri)
+            val safeBase = ApkDownloadManager.sanitizeToken(rawDisplayName.substringBeforeLast('.', rawDisplayName)).ifBlank { "package" }
+            val rawExt = rawDisplayName.substringAfterLast('.', "").lowercase()
+            val importId = "import_${System.currentTimeMillis()}_${safeBase.take(24)}"
+            val initialExt = if (SplitArchiveEngine.isSupportedPackageFile("f.$rawExt")) rawExt else "bin"
+            var staged = java.io.File(apksDir, "${importId}__$safeBase.$initialExt")
+
+            showToast("Reading $rawDisplayName…")
             runCatching {
-                staged.parentFile?.mkdirs()
-                context.contentResolver.openInputStream(uri).use { input ->
+                val inputStream = if (scheme == "file") {
+                    java.io.File(requireNotNull(uri.path) { "Missing file path" }).inputStream()
+                } else {
+                    context.contentResolver.openInputStream(uri)
+                }
+                inputStream.use { input ->
                     requireNotNull(input) { "The file could not be opened" }
                     staged.outputStream().use { input.copyTo(it) }
                 }
-                AppInstallManager.installApk(context, staged, expectedPackage = "", useShizuku = false).getOrThrow()
-            }.onFailure { showToast(it.message ?: "Could not install that file") }
-            // The installer session holds its own copy by now.
-            staged.delete()
+                require(staged.length() > 0L) { "The file is empty" }
+
+                if (initialExt == "bin") {
+                    val detectedExt = detectPackageExtension(staged)
+                    val renamed = java.io.File(apksDir, "${importId}__$safeBase.$detectedExt")
+                    if (staged.renameTo(renamed)) {
+                        staged = renamed
+                    }
+                }
+                downloader.installLocalPackageFile(importId, rawDisplayName, staged)
+            }.onFailure {
+                staged.delete()
+                showToast(it.message ?: "Could not open that file")
+            }
+        }
+    }
+
+    private fun resolveUriFileName(context: Application, uri: Uri): String {
+        if (uri.scheme == "content") {
+            runCatching {
+                context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        if (idx >= 0) {
+                            val name = cursor.getString(idx).orEmpty().trim()
+                            if (name.isNotBlank()) return name
+                        }
+                    }
+                }
+            }
+        }
+        return uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() } ?: "package.apk"
+    }
+
+    private fun detectPackageExtension(file: java.io.File): String {
+        val zip = runCatching { ZipFile(file) }.getOrNull()
+            ?: error("Unsupported file. Choose an APK, XAPK, APKM, APKS, or split ZIP.")
+        return zip.use { z ->
+            if (z.getEntry("AndroidManifest.xml") != null) {
+                "apk"
+            } else if (z.getEntry("manifest.json") != null) {
+                "xapk"
+            } else if (z.entries().asSequence().any { it.name.endsWith(".apk", ignoreCase = true) }) {
+                "apks"
+            } else {
+                error("No Android APK files found inside ${file.name}")
+            }
         }
     }
 

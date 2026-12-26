@@ -73,7 +73,7 @@ class CatalogRepository(
 
     // What the owner dashboard changes applies at once. Without a server the data host is used.
     private val ownerFiles: List<String>
-        get() = if (HandsetApi.configured) listOf(HandsetApi.fileBase) else HttpClientProvider.MAIN_MIRRORS
+        get() = if (HandsetApi.configured) listOf(HandsetApi.fileBase) else HttpClientProvider.FRESH_MIRRORS
 
     private val controlsCache: File get() = File(context.filesDir, "controls.json")
     private val remoteControls = MutableStateFlow<RemoteControls?>(null)
@@ -86,7 +86,7 @@ class CatalogRepository(
 
     private suspend fun refreshVotes() = withContext(Dispatchers.IO) {
         runCatching {
-            val text = HttpClientProvider.fetchWithFailover(HttpClientProvider.MAIN_MIRRORS, "votes.json")
+            val text = HttpClientProvider.fetchWithFailover(HttpClientProvider.FRESH_MIRRORS, "votes.json")
                 .decodeToString()
             val votes = json.decodeFromString<Map<String, Int>>(text)
             votesCache.writeText(text)
@@ -543,7 +543,7 @@ class CatalogRepository(
      */
     suspend fun fetchSelfUpdateReleaseInfo(): SelfUpdateReleaseInfo? = withContext(Dispatchers.IO) {
         val mirrorRelease = runCatching {
-            val bytes = HttpClientProvider.fetchWithFailover(HttpClientProvider.MAIN_MIRRORS, "release.json")
+            val bytes = HttpClientProvider.fetchWithFailover(HttpClientProvider.FRESH_MIRRORS, "release.json")
             val obj = json.decodeFromString<JsonObject>(bytes.decodeToString())
             val tag = obj["tag_name"]?.jsonPrimitive?.content ?: return@runCatching null
             val body = obj["body"]?.jsonPrimitive?.content.orEmpty().trim()
@@ -607,7 +607,7 @@ class CatalogRepository(
 
     suspend fun fetchFeedbackConfig(): FeedbackPromptConfig? = withContext(Dispatchers.IO) {
         val remote = runCatching {
-            val bytes = HttpClientProvider.fetchWithFailover(HttpClientProvider.MAIN_MIRRORS, "feedback.json")
+            val bytes = HttpClientProvider.fetchWithFailover(HttpClientProvider.FRESH_MIRRORS, "feedback.json")
             json.decodeFromString<FeedbackPromptConfig>(bytes.decodeToString())
         }.getOrNull()
         when {

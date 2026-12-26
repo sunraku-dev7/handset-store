@@ -65,12 +65,12 @@
 
 ---
 
-## Latest release (`v2.0.2`)
+## Latest release (`v2.0.3`)
 
 Sorry for the frequent updates right now, just getting device-specific install bugs fixed as they come in.
 
 - **APK Download:** [Handset Store Latest Release](https://github.com/sunraku-dev7/handset-store/releases/latest)
-- **v2.0.2 SHA-256:** `894fe09f1fee04c8e7a18bbeedc9f40ad76c861c5bbe93b4fc278f2878342056`
+- **v2.0.3 SHA-256:** `0729f71379787ca8585a73f5b5cef9cc71f558579711889c1899f1aba6d5109b`
 
 ---
 

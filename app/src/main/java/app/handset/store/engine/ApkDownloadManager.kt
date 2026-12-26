@@ -117,8 +117,9 @@ class ApkDownloadManager(
 
     companion object {
         private val unsafeFileChars = Regex("[^A-Za-z0-9._-]")
-        private const val PROMPT_VERIFY_DELAY_MS = 3_500L
-        private const val PROMPT_MISSING_TIMEOUT_MS = 20_000L
+        private const val PROMPT_VERIFY_DELAY_MS = 7_000L
+        private const val PROMPT_MISSING_TIMEOUT_MS = 8_000L
+        private const val SELF_OWNED_STALL_TIMEOUT_MS = 25_000L
         private const val INSTALL_CALLBACK_TIMEOUT_MS = 5 * 60 * 1000L
 
         // Catalog and Radar IDs can contain '/' or ':', which would split the cache path into folders.
@@ -140,7 +141,7 @@ class ApkDownloadManager(
             expectedVersion: String = "",
             expectedAbi: String = "",
         ): Boolean {
-            if (!fileName.endsWith(".apk", ignoreCase = true)) return false
+            if (!SplitArchiveEngine.isSupportedPackageFile(fileName)) return false
             val prefix = "${cacheKey(appId)}_"
             if (!fileName.startsWith(prefix)) return false
             val expVer = sanitizeToken(expectedVersion)
@@ -175,7 +176,7 @@ class ApkDownloadManager(
     fun refreshLeftoverApkCount() {
         val activePaths = activeFiles.values.mapTo(HashSet()) { it.absolutePath }
         val count = apksDir().listFiles()
-            ?.count { it.isFile && it.name.endsWith(".apk", ignoreCase = true) && it.absolutePath !in activePaths }
+            ?.count { it.isFile && SplitArchiveEngine.isSupportedPackageFile(it.name) && it.absolutePath !in activePaths }
             ?: 0
         _leftoverApkCount.value = count
     }
@@ -183,7 +184,7 @@ class ApkDownloadManager(
     fun deleteAllLeftoverApks(): Pair<Int, Long> {
         val activePaths = activeFiles.values.mapTo(HashSet()) { it.absolutePath }
         val files = apksDir().listFiles()
-            ?.filter { it.isFile && it.name.endsWith(".apk", ignoreCase = true) && it.absolutePath !in activePaths }
+            ?.filter { it.isFile && SplitArchiveEngine.isSupportedPackageFile(it.name) && it.absolutePath !in activePaths }
             .orEmpty()
         var deleted = 0
         var freedBytes = 0L
@@ -244,7 +245,7 @@ class ApkDownloadManager(
                 val cached = findCachedApk(appId)
                 val seqBeforeSystem = AppInstallManager.foregroundTransitionSeq()
                 val launchedSystemUi = cached != null &&
-                    cached.name.endsWith(".apk", ignoreCase = true) &&
+                    SplitArchiveEngine.isSingleApkFile(cached.name) &&
                     AppInstallManager.installWithSystemInstaller(context, cached, appId)
                 if (launchedSystemUi) {
                     delay(PROMPT_VERIFY_DELAY_MS)
@@ -275,26 +276,32 @@ class ApkDownloadManager(
         }
     }
 
-    // If the system installer never sends a result, drop out of Installing instead of hanging at 98%.
+    // If the system installer never sends a result, recover into ACTION_VIEW or ReadyToInstall instead of hanging at 98%.
     private fun armInstallWatchdog(appId: String, allowQuickPromptFallback: Boolean) {
         installWatchdogs.remove(appId)?.cancel()
         installWatchdogs[appId] = scope.launch {
-            if (allowQuickPromptFallback) {
-                val seqBefore = AppInstallManager.foregroundTransitionSeq()
-                delay(PROMPT_MISSING_TIMEOUT_MS)
-                InstallWatcher.check(context)
-                if (_states.value[appId] != AppInstallProgress.Installing) {
-                    installWatchdogs.remove(appId)
-                    return@launch
-                }
-                if (AppInstallManager.isForegroundResumed() && AppInstallManager.foregroundTransitionSeq() == seqBefore) {
+            val stallDelay = if (allowQuickPromptFallback) PROMPT_MISSING_TIMEOUT_MS else SELF_OWNED_STALL_TIMEOUT_MS
+            val seqBefore = AppInstallManager.foregroundTransitionSeq()
+            delay(stallDelay)
+            InstallWatcher.check(context)
+            if (_states.value[appId] != AppInstallProgress.Installing) {
+                installWatchdogs.remove(appId)
+                return@launch
+            }
+            if (AppInstallManager.isForegroundResumed() && AppInstallManager.foregroundTransitionSeq() == seqBefore) {
+                val cached = findCachedApk(appId)
+                val launchedSystemUi = allowQuickPromptFallback &&
+                    cached != null &&
+                    SplitArchiveEngine.isSingleApkFile(cached.name) &&
+                    AppInstallManager.installWithSystemInstaller(context, cached, appId)
+                if (!launchedSystemUi) {
                     fallbackToReadyOrIdle(appId)
                     installWatchdogs.remove(appId)
                     return@launch
                 }
-                delay(INSTALL_CALLBACK_TIMEOUT_MS - PROMPT_MISSING_TIMEOUT_MS)
+                delay(INSTALL_CALLBACK_TIMEOUT_MS - stallDelay)
             } else {
-                delay(INSTALL_CALLBACK_TIMEOUT_MS)
+                delay(INSTALL_CALLBACK_TIMEOUT_MS - stallDelay)
             }
             InstallWatcher.check(context)
             if (_states.value[appId] == AppInstallProgress.Installing) {
@@ -401,7 +408,45 @@ class ApkDownloadManager(
             expectedVersion = expectedVersion.ifBlank { app.version },
             expectedAbi = repo.abiPreference.id,
         ) ?: findCachedApk(app.id) ?: return false
-        return AppInstallManager.installWithSystemInstaller(context, file, app.id)
+        if (!SplitArchiveEngine.isSingleApkFile(file.name)) return false
+        return AppInstallManager.installWithSystemInstaller(context, file, app.id, app.packageName)
+    }
+
+    /** Installs an already-staged local APK or split bundle (.xapk, .apkm, .apks, .zip). */
+    fun installLocalPackageFile(importId: String, displayName: String, file: File) {
+        scope.launch {
+            activeAppNames[importId] = displayName
+            val archivePkg = runCatching {
+                if (SplitArchiveEngine.isSingleApkFile(file.name)) {
+                    context.packageManager.getPackageArchiveInfo(file.absolutePath, 0)?.packageName
+                } else null
+            }.getOrNull().orEmpty()
+            if (archivePkg.isNotBlank()) {
+                pkgToAppId[archivePkg] = importId
+            }
+            setState(importId, AppInstallProgress.Installing)
+            val result = AppInstallManager.installApk(
+                context = context,
+                apkFile = file,
+                expectedPackage = archivePkg,
+                useShizuku = false,
+                appId = importId,
+                appName = displayName,
+            )
+            result.onFailure { t ->
+                setState(importId, AppInstallProgress.Failed(t.message ?: "Could not install $displayName"))
+                InstallEvents.emit(
+                    InstallEvent.Failure(
+                        packageName = archivePkg,
+                        message = t.message ?: "Could not install $displayName",
+                        appId = importId,
+                    ),
+                )
+            }
+            if (result.isSuccess && _states.value[importId] == AppInstallProgress.Installing) {
+                armInstallWatchdog(importId, allowQuickPromptFallback = true)
+            }
+        }
     }
 
     fun startDownloadAndInstall(
@@ -557,7 +602,7 @@ class ApkDownloadManager(
                     apkDir.listFiles()?.forEach { existing ->
                         if (existing.isFile &&
                             existing.name.startsWith(keyPrefix) &&
-                            existing.name.endsWith(".apk", ignoreCase = true) &&
+                            SplitArchiveEngine.isSupportedPackageFile(existing.name) &&
                             existing.absolutePath != finalTarget.absolutePath
                         ) {
                             existing.delete()

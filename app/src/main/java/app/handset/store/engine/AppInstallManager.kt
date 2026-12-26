@@ -37,6 +37,7 @@ sealed interface InstallEvent {
         val message: String,
         override val appId: String = "",
         val statusCode: Int = PackageInstaller.STATUS_FAILURE,
+        val needsUnknownSourcesPermission: Boolean = false,
     ) : InstallEvent {
         val isSignatureConflict: Boolean
             get() = statusCode == PackageInstaller.STATUS_FAILURE_CONFLICT ||
@@ -133,20 +134,36 @@ class InstallResultReceiver : BroadcastReceiver() {
                     InstallEvents.emit(InstallEvent.Success(pkg, appId))
                 }
                 else -> {
-                    val msg = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)
+                    val rawMsg = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)
                         ?.takeIf { it.isNotBlank() }
-                        ?: when (status) {
-                            PackageInstaller.STATUS_FAILURE_CONFLICT ->
-                                "Signature conflict with the installed app (installed from Play Store or another source). Uninstall the old copy first, then install."
-                            PackageInstaller.STATUS_FAILURE_INCOMPATIBLE ->
-                                "This APK is not compatible with your Android version or CPU ABI. Try another ABI in Settings."
-                            PackageInstaller.STATUS_FAILURE_STORAGE ->
-                                "Not enough free storage space to install."
-                            PackageInstaller.STATUS_FAILURE_ABORTED ->
-                                "Installation was cancelled."
-                            else -> "Installation cancelled or failed ($status)"
-                        }
-                    InstallEvents.emit(InstallEvent.Failure(pkg, msg, appId, statusCode = status))
+                    val needsUnknownSources = !AppInstallManager.canRequestPackageInstalls(context)
+                    val msg = when {
+                        needsUnknownSources ->
+                            "Allow \"Install unknown apps\" for Handset Store in Android Settings, then try again."
+                        rawMsg != null -> rawMsg
+                        status == PackageInstaller.STATUS_FAILURE_CONFLICT ->
+                            "Signature conflict with the installed app (installed from Play Store or another source). Uninstall the old copy first, then install."
+                        status == PackageInstaller.STATUS_FAILURE_BLOCKED ->
+                            "Install was blocked by Android or device security. Allow unknown apps for Handset Store in Settings or accept the security prompt."
+                        status == PackageInstaller.STATUS_FAILURE_INVALID ->
+                            "This file appears damaged or invalid for this device."
+                        status == PackageInstaller.STATUS_FAILURE_INCOMPATIBLE ->
+                            "This app is not compatible with your Android version or CPU ABI. Try another ABI in Settings."
+                        status == PackageInstaller.STATUS_FAILURE_STORAGE ->
+                            "Not enough free storage space to install."
+                        status == PackageInstaller.STATUS_FAILURE_ABORTED ->
+                            "Installation was cancelled."
+                        else -> "Installation cancelled or failed ($status)"
+                    }
+                    InstallEvents.emit(
+                        InstallEvent.Failure(
+                            pkg,
+                            msg,
+                            appId,
+                            statusCode = status,
+                            needsUnknownSourcesPermission = needsUnknownSources,
+                        ),
+                    )
                 }
             }
         } catch (t: Throwable) {
@@ -228,11 +245,49 @@ object AppInstallManager {
         }.getOrDefault(false)
     }
 
+    fun isXiaomiFamily(): Boolean {
+        val m = Build.MANUFACTURER.orEmpty()
+        val b = Build.BRAND.orEmpty()
+        return m.equals("Xiaomi", ignoreCase = true) ||
+            b.equals("Xiaomi", ignoreCase = true) ||
+            b.equals("Redmi", ignoreCase = true) ||
+            b.equals("POCO", ignoreCase = true)
+    }
+
+    fun canRequestPackageInstalls(context: Context): Boolean =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            runCatching { context.packageManager.canRequestPackageInstalls() }.getOrDefault(true)
+        } else {
+            true
+        }
+
+    fun openUnknownSourcesSettings(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false
+        val act = foregroundActivityRef?.get()?.takeIf {
+            foregroundResumed && !it.isFinishing && !it.isDestroyed
+        }
+        val intent = Intent(
+            Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+            Uri.fromParts("package", context.packageName, null),
+        ).apply {
+            if (act == null) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return runCatching {
+            (act ?: context).startActivity(intent)
+            true
+        }.getOrDefault(false)
+    }
+
     /**
      * Launches Android's standard Package Installer activity via FileProvider for a single APK.
      * Useful when PackageInstaller sessions are suppressed or fail silently on some OEM ROMs.
      */
-    fun installWithSystemInstaller(context: Context, apkFile: File, appId: String = ""): Boolean {
+    fun installWithSystemInstaller(
+        context: Context,
+        apkFile: File,
+        appId: String = "",
+        knownPackage: String = "",
+    ): Boolean {
         if (!apkFile.exists() || apkFile.length() <= 0L) return false
         return runCatching {
             val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apkFile)
@@ -246,8 +301,10 @@ object AppInstallManager {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
             }
-            val packageName = context.packageManager.getPackageArchiveInfo(apkFile.absolutePath, 0)?.packageName
-            InstallWatcher.expect(context, appId, packageName.orEmpty(), usedSystemScreen = true)
+            val packageName = knownPackage.ifBlank {
+                context.packageManager.getPackageArchiveInfo(apkFile.absolutePath, 0)?.packageName.orEmpty()
+            }
+            InstallWatcher.expect(context, appId, packageName, usedSystemScreen = true)
             (act ?: context).startActivity(intent)
             true
         }.getOrDefault(false)
@@ -264,28 +321,46 @@ object AppInstallManager {
     ): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
             SplitArchiveEngine.withApks(context, apkFile) { parts ->
+                val resolvedPackage = expectedPackage.ifBlank {
+                    runCatching {
+                        context.packageManager.getPackageArchiveInfo(parts.first().absolutePath, 0)?.packageName
+                    }.getOrNull().orEmpty()
+                }
                 if (useShizuku && ShizukuBridge.hasPermission()) {
                     if (ShizukuBridge.install(context, parts).isSuccess) {
                         DownloadForegroundService.clearReadyNotification(context, appId)
-                        if (expectedPackage.isNotBlank() || appId.isNotBlank()) {
-                            InstallEvents.emit(InstallEvent.Success(expectedPackage, appId))
+                        if (resolvedPackage.isNotBlank() || appId.isNotBlank()) {
+                            InstallEvents.emit(InstallEvent.Success(resolvedPackage, appId))
                         }
                         return@runCatching
                     }
                 }
 
-                if (preferSystemUi && parts.size == 1 && apkFile.name.endsWith(".apk", ignoreCase = true)) {
-                    if (installWithSystemInstaller(context, apkFile, appId)) {
+                if (!canRequestPackageInstalls(context)) {
+                    InstallEvents.emit(
+                        InstallEvent.Failure(
+                            resolvedPackage,
+                            "Allow \"Install unknown apps\" for Handset Store in Android Settings, then try again.",
+                            appId,
+                            statusCode = PackageInstaller.STATUS_FAILURE_BLOCKED,
+                            needsUnknownSourcesPermission = true,
+                        ),
+                    )
+                    return@runCatching
+                }
+
+                if ((preferSystemUi || isXiaomiFamily()) && parts.size == 1 && SplitArchiveEngine.isSingleApkFile(apkFile.name)) {
+                    if (installWithSystemInstaller(context, apkFile, appId, resolvedPackage)) {
                         return@runCatching
                     }
                 }
 
-                InstallWatcher.expect(context, appId, expectedPackage, usedSystemScreen = false)
+                InstallWatcher.expect(context, appId, resolvedPackage, usedSystemScreen = false)
 
                 val pi = context.packageManager.packageInstaller
                 val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    val selfOwned = isInstalledByThisStore(context, expectedPackage)
+                    val selfOwned = isInstalledByThisStore(context, resolvedPackage)
                     params.setRequireUserAction(
                         if (selfOwned) {
                             PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED
@@ -294,13 +369,13 @@ object AppInstallManager {
                         },
                     )
                 }
-                if (expectedPackage.isNotBlank()) {
-                    params.setAppPackageName(expectedPackage)
+                if (resolvedPackage.isNotBlank()) {
+                    params.setAppPackageName(resolvedPackage)
                 }
                 params.setSize(parts.sumOf { it.length() })
 
                 val sessionId = synchronized(writing) {
-                    dropStaleSessions(pi, expectedPackage)
+                    dropStaleSessions(pi, resolvedPackage)
                     pi.createSession(params).also { writing += it }
                 }
                 try {

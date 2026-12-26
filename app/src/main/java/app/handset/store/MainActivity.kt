@@ -581,6 +581,7 @@ private fun HandsetRoot(
                                             UpgradeSection.SYSTEM -> SystemToolsScreen(
                                                 state = state,
                                                 onInspect = vm::openInspect,
+                                                onInstallFile = vm::installFromFile,
                                             )
                                         }
                                     }
@@ -1138,11 +1139,15 @@ private fun HandsetRoot(
                 )
             },
             confirmButton = {
-                if (issue.isSignatureConflict && issue.packageName.isNotBlank()) {
+                if (issue.needsUnknownSources) {
+                    TextButton(onClick = vm::openUnknownSourcesSettings) {
+                        Text("OPEN SETTINGS", style = HandsetType.Telemetry, color = HandsetColors.SignalOrange)
+                    }
+                } else if (issue.isSignatureConflict && issue.packageName.isNotBlank()) {
                     TextButton(onClick = vm::uninstallAndPrepareReinstall) {
                         Text(str.reinstallCleanAction, style = HandsetType.Telemetry, color = HandsetColors.SignalOrange)
                     }
-                } else if (issue.app != null && issue.hasCachedApk) {
+                } else if (issue.canUseSystemInstaller) {
                     TextButton(onClick = vm::retryIssueWithSystemInstaller) {
                         Text(str.openInstallerAction, style = HandsetType.Telemetry, color = HandsetColors.SignalOrange)
                     }
@@ -1154,7 +1159,7 @@ private fun HandsetRoot(
             },
             dismissButton = {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (issue.isSignatureConflict && issue.app != null && issue.hasCachedApk) {
+                    if (issue.isSignatureConflict && issue.canUseSystemInstaller) {
                         TextButton(onClick = vm::retryIssueWithSystemInstaller) {
                             Text(str.openInstallerAction, style = HandsetType.Telemetry, color = HandsetColors.AccentBlue)
                         }

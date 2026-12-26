@@ -20,21 +20,30 @@ object SplitArchiveEngine {
     )
     private val abis = setOf("arm64_v8a", "armeabi_v7a", "armeabi", "x86_64", "x86")
     private val localeShape = Regex("""[a-z]{2,3}(_r?([A-Z]{2}|\d{3}))?""")
-    private val configName = Regex("""^(.*?)config\.([A-Za-z0-9_]+)\.apk$""")
+    private val configName = Regex("""^(.*?)config\.([A-Za-z0-9_-]+)\.apk$""")
 
     // bundletool .apks: splits/<module>-<qualifier>.apk
-    private val bundletoolName = Regex("""^splits/([A-Za-z0-9_]+)-([A-Za-z0-9_]+)\.apk$""")
+    private val bundletoolName = Regex("""^splits/([A-Za-z0-9_]+)-([A-Za-z0-9_-]+)\.apk$""")
+
+    private val packageExtensions = setOf("apk", "xapk", "apkm", "apks", "apkb", "zip")
+
+    fun isSingleApkFile(fileName: String): Boolean =
+        fileName.substringAfterLast('.', "").lowercase(Locale.ROOT) == "apk"
+
+    fun isSupportedPackageFile(fileName: String): Boolean =
+        fileName.substringAfterLast('.', "").lowercase(Locale.ROOT) in packageExtensions
 
     private class Split(val entry: String, val module: String, val qualifier: String?)
 
     private fun parse(entry: String): Split {
         bundletoolName.find(entry)?.let { m ->
-            val (module, qualifier) = m.destructured
-            return Split(entry, module, qualifier.takeUnless { it.startsWith("master") })
+            val (module, rawQualifier) = m.destructured
+            val qualifier = rawQualifier.replace('-', '_').takeUnless { it.startsWith("master") }
+            return Split(entry, module, qualifier)
         }
         configName.find(entry.substringAfterLast('/'))?.let { m ->
-            val (module, qualifier) = m.destructured
-            return Split(entry, module.removeSuffix("."), qualifier)
+            val (module, rawQualifier) = m.destructured
+            return Split(entry, module.removeSuffix("."), rawQualifier.replace('-', '_'))
         }
         return Split(entry, entry, null)
     }
@@ -123,7 +132,7 @@ object SplitArchiveEngine {
                 dpi = context.resources.displayMetrics.densityDpi,
                 languages = context.resources.configuration.locales.toLanguageList(),
             )
-            check(chosen.isNotEmpty()) { "No APK files found in ${archive.name}" }
+            check(chosen.isNotEmpty()) { "No Android APK files found inside ${archive.name}" }
 
             session.mkdirs()
             return chosen.mapIndexed { index, name ->

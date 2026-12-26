@@ -13,8 +13,8 @@ android {
         applicationId = "app.handset.store"
         minSdk = 26
         targetSdk = 35
-        versionCode = 11
-        versionName = "2.0.2"
+        versionCode = 12
+        versionName = "2.0.3"
 
         ksp {
             arg("room.schemaLocation", "$projectDir/schemas")

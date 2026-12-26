@@ -24,15 +24,21 @@ object CatalogSource {
     private fun normalizeBase(raw: String): String =
         raw.trim().trimEnd('/').let { if (it.isEmpty()) "" else "$it/" }
 
-    private fun expandGitHubMirrors(url: String): List<String> = buildList {
+    private fun expandGitHubMirrors(url: String, rawFirst: Boolean = false): List<String> = buildList {
         val norm = normalizeBase(url)
         if (norm.isNotEmpty()) {
-            add(norm)
             val jsdelivrMatch = Regex("""^https://cdn\.jsdelivr\.net/gh/([^/@]+)/([^/@]+)@([^/]+)/$""")
                 .matchEntire(norm)
-            if (jsdelivrMatch != null) {
-                val (owner, repo, branch) = jsdelivrMatch.destructured
-                add("https://raw.githubusercontent.com/$owner/$repo/$branch/")
+            val rawUrl = jsdelivrMatch?.let { m ->
+                val (owner, repo, branch) = m.destructured
+                "https://raw.githubusercontent.com/$owner/$repo/$branch/"
+            }
+            if (rawFirst && rawUrl != null) {
+                add(rawUrl)
+                add(norm)
+            } else {
+                add(norm)
+                if (rawUrl != null) add(rawUrl)
             }
         }
     }
@@ -41,6 +47,16 @@ object CatalogSource {
         addAll(expandGitHubMirrors(configuredBase))
         normalizeBase(configuredBackup).takeIf { it.isNotEmpty() }?.let(::add)
         addAll(expandGitHubMirrors(configuredLegacy))
+    }.toList()
+
+    /**
+     * Mirror order for small live files (release.json, controls, prompts, votes): worker backup
+     * and raw GitHub first so CDN edge caches never delay updates or notices.
+     */
+    val freshMirrors: List<String> = linkedSetOf<String>().apply {
+        normalizeBase(configuredBackup).takeIf { it.isNotEmpty() }?.let(::add)
+        addAll(expandGitHubMirrors(configuredBase, rawFirst = true))
+        addAll(expandGitHubMirrors(configuredLegacy, rawFirst = true))
     }.toList()
 
     val dataMirrors: List<String> = owned

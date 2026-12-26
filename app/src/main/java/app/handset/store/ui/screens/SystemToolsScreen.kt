@@ -1,6 +1,10 @@
 package app.handset.store.ui.screens
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.FileOpen
 import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Storage
@@ -108,8 +112,15 @@ private fun permissionCounts(context: Context): List<Pair<String, String>> {
 }
 
 @Composable
-fun SystemToolsScreen(state: HandsetUiState, onInspect: (HandsetAppItem) -> Unit) {
+fun SystemToolsScreen(
+    state: HandsetUiState,
+    onInspect: (HandsetAppItem) -> Unit,
+    onInstallFile: (Uri) -> Unit = {},
+) {
     val context = LocalContext.current
+    val pickFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) onInstallFile(uri)
+    }
     val facts by produceState(emptyList<Pair<String, String>>()) {
         value = withContext(Dispatchers.IO) { deviceFacts(context) }
     }
@@ -156,6 +167,19 @@ fun SystemToolsScreen(state: HandsetUiState, onInspect: (HandsetAppItem) -> Unit
                         Stat(label, count, icon, tint)
                     },
                     perRow = 3,
+                )
+            }
+        }
+        item("local_installer") {
+            IosSectionTitle("Local package installer")
+            IosGroupedCard(modifier = Modifier.padding(horizontal = HandsetDimens.ScreenPad)) {
+                IosGroupedNavigationRow(
+                    title = "Install APK, XAPK, APKM, or ZIP",
+                    valueText = "Choose file",
+                    icon = Icons.Rounded.FileOpen,
+                    iconBg = HandsetColors.SignalOrange,
+                    showDivider = false,
+                    onClick = { pickFile.launch(arrayOf("*/*")) },
                 )
             }
         }

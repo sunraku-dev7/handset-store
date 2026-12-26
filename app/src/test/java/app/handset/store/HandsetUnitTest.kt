@@ -1047,4 +1047,42 @@ class HandsetUnitTest {
         assertFalse(promptEvent.backgroundNotificationPosted)
         assertEquals(4L, promptEvent.promptTransitionSeq)
     }
+
+    @Test
+    fun splitArchiveEngine_handlesBundleExtensionsAndHyphenatedAbis() {
+        assertTrue(SplitArchiveEngine.isSingleApkFile("Sample.APK"))
+        assertFalse(SplitArchiveEngine.isSingleApkFile("Sample.xapk"))
+        assertTrue(SplitArchiveEngine.isSupportedPackageFile("app.xapk"))
+        assertTrue(SplitArchiveEngine.isSupportedPackageFile("app.apkm"))
+        assertTrue(SplitArchiveEngine.isSupportedPackageFile("app.apks"))
+        assertTrue(SplitArchiveEngine.isSupportedPackageFile("app.zip"))
+        assertFalse(SplitArchiveEngine.isSupportedPackageFile("notes.pdf"))
+
+        val picked = SplitArchiveEngine.select(
+            entries = listOf(
+                "base.apk",
+                "split_config.arm64-v8a.apk",
+                "split_config.armeabi-v7a.apk",
+                "split_config.xxhdpi.apk",
+                "split_config.en.apk",
+            ),
+            deviceAbis = listOf("arm64-v8a"),
+            dpi = 480,
+            languages = listOf("en"),
+        )
+        assertTrue("base.apk" in picked)
+        assertTrue("split_config.arm64-v8a.apk" in picked)
+        assertFalse("split_config.armeabi-v7a.apk" in picked)
+
+        val xapkCacheName = ApkDownloadManager.buildCachedFileName("camscanner", "7.2", "arm64", "bundle.xapk")
+        assertTrue(ApkDownloadManager.matchesCachedFileName(xapkCacheName, "camscanner"))
+
+        val permFailure = InstallEvent.Failure(
+            packageName = "pkg.a",
+            message = "Need permission",
+            appId = "app",
+            needsUnknownSourcesPermission = true,
+        )
+        assertTrue(permFailure.needsUnknownSourcesPermission)
+    }
 }
