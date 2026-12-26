@@ -16,6 +16,14 @@ See <https://www.gnu.org/licenses/gpl-3.0.txt>.
 Third-party data, libraries, fonts, and upstream projects
 ---------------------------------------------------------------------------
 
+Original inspiration and catalog baseline
+    Inspired by Orion Store, with the catalog JSON schema (githubRepo, gitlabRepo,
+    gitlabDomain, codebergRepo, releaseKeyword) and baseline entries and descriptions
+    in app/src/main/assets/catalog.json and catalog-pipeline/sources.json derived
+    from Orion-Data by RookieEnough, licensed under GPL-3.0.
+    https://github.com/RookieEnough/Orion-Store
+    https://github.com/RookieEnough/Orion-Data
+
 Device bloatware package classification
     Uses community safety data from Universal Android Debloater Next Generation (UAD-ng),
     licensed GPL-3.0.

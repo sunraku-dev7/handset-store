@@ -104,6 +104,7 @@ node worker/test.mjs
 
 Handset Store is licensed under **GPL-3.0**. See [LICENSE](LICENSE) and [NOTICE](NOTICE) for full notices and third-party license text.
 
+- **Inspiration & catalog baseline:** Inspired by [RookieEnough/Orion-Store](https://github.com/RookieEnough/Orion-Store); the catalog JSON schema and baseline entries in `app/src/main/assets/catalog.json` and `catalog-pipeline/sources.json` are derived from [RookieEnough/Orion-Data](https://github.com/RookieEnough/Orion-Data) (GPL-3.0).
 - **UI and effects:** [Kyant0/AndroidLiquidGlass](https://github.com/Kyant0/AndroidLiquidGlass), [Kyant0/Backdrop](https://github.com/Kyant0/Backdrop), and [chrisbanes/haze](https://github.com/chrisbanes/haze) (Apache-2.0)
 - **System & data sources:** [Shizuku](https://github.com/RikkaApps/Shizuku) (Apache-2.0), [awesome-shizuku](https://github.com/timschneeb/awesome-shizuku) (CC BY-SA 3.0), [Universal Android Debloater Next Generation (UAD-ng)](https://github.com/Universal-Debloater-Alliance/universal-android-debloater-next-generation) (GPL-3.0), and [Exodus Privacy](https://reports.exodus-privacy.eu.org)
 - **Fonts:** [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono), [Plus Jakarta Sans](https://github.com/tokotype/PlusJakartaSans), and [Space Grotesk](https://github.com/floriankarsten/space-grotesk) (SIL OFL-1.1)
