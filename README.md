@@ -100,6 +100,11 @@ node worker/test.mjs
 
 ---
 
-## License
+## License and credits
 
-Handset Store is licensed under **GPL-3.0**. See [LICENSE](LICENSE) and [NOTICE](NOTICE) for third-party data and library notices.
+Handset Store is licensed under **GPL-3.0**. See [LICENSE](LICENSE) and [NOTICE](NOTICE) for full notices and third-party license text.
+
+- **UI and effects:** [Kyant0/AndroidLiquidGlass](https://github.com/Kyant0/AndroidLiquidGlass), [Kyant0/Backdrop](https://github.com/Kyant0/Backdrop), and [chrisbanes/haze](https://github.com/chrisbanes/haze) (Apache-2.0)
+- **System & data sources:** [Shizuku](https://github.com/RikkaApps/Shizuku) (Apache-2.0), [awesome-shizuku](https://github.com/timschneeb/awesome-shizuku) (CC BY-SA 3.0), [Universal Android Debloater Next Generation (UAD-ng)](https://github.com/Universal-Debloater-Alliance/universal-android-debloater-next-generation) (GPL-3.0), and [Exodus Privacy](https://reports.exodus-privacy.eu.org)
+- **Fonts:** [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono), [Plus Jakarta Sans](https://github.com/tokotype/PlusJakartaSans), and [Space Grotesk](https://github.com/floriankarsten/space-grotesk) (SIL OFL-1.1)
+- **Upstream apps & builds:** Downloads link directly to upstream developers and community build projects including F-Droid, Morphe, NullForge, Reseam, and MicroG-RE without rehosting third-party binaries.
