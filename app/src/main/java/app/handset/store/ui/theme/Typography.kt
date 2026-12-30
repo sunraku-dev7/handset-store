@@ -79,6 +79,22 @@ object HandsetType {
         lineHeight = 34.sp,
         letterSpacing = (-0.4).sp,
     )
+    /** The name of the app or person a page is about, next to their picture. */
+    val PageTitle = TextStyle(
+        fontFamily = PlusJakartaFamily,
+        fontWeight = FontWeight.Bold,
+        fontSize = 24.sp,
+        lineHeight = 29.sp,
+        letterSpacing = (-0.4).sp,
+    )
+    /** One of a few short facts side by side. */
+    val FactValue = TextStyle(
+        fontFamily = PlusJakartaFamily,
+        fontWeight = FontWeight.Bold,
+        fontSize = 15.sp,
+        lineHeight = 20.sp,
+        letterSpacing = (-0.2).sp,
+    )
     val CardTitle = TextStyle(
         fontFamily = PlusJakartaFamily,
         fontWeight = FontWeight.Bold,

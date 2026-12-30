@@ -6,7 +6,17 @@ compatibility_date = "2026-12-01"
 # `wrangler d1 execute handset-api --remote --file=schema.sql`.
 # Secrets: `wrangler secret put ADMIN_TOKEN` (your dashboard key, 16 characters or more) and
 # `wrangler secret put RATE_SALT`. The dashboard is at /admin.
+# Optional: `wrangler secret put GITHUB_TOKEN` (read-only, public repos) for the release cache at /gh.
+# The signed notices phones read from GitHub need NEWS_KEY (`node news-key.mjs`) and NEWS_TOKEN
+# (`wrangler secret put NEWS_TOKEN`, a fine-grained GitHub token with Contents: write on NEWS_REPO only).
 [[d1_databases]]
 binding = "DB"
 database_name = "handset-api"
 database_id = "YOUR_D1_DATABASE_ID"
+
+[vars]
+SITE = "https://handset-api.handset-store.workers.dev"
+NEWS_REPO = "sunraku-dev7/handset-news"
+
+[triggers]
+crons = ["*/10 * * * *"]

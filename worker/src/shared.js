@@ -75,6 +75,55 @@ export function projectUrl(value) {
   if (!["github.com", "gitlab.com", "codeberg.org"].includes(host)) {
     throw new ApiError(400, "Use a GitHub, GitLab, Codeberg or F-Droid link");
   }
-  if (parts.length < 2) throw new ApiError(400, "Link to the project, not just the site");
-  return `https://${host}/${parts[0]}/${parts[1].replace(/\.git$/, "")}`.toLowerCase();
+  // GitLab projects can sit inside subgroups; "-" starts the pages within a project.
+  const dash = parts.indexOf("-");
+  const projectParts = host === "gitlab.com" ? parts.slice(0, dash < 0 ? parts.length : dash) : parts.slice(0, 2);
+  if (projectParts.length < 2) throw new ApiError(400, "Link to the project, not just the site");
+  return `https://${host}/${projectParts.join("/").replace(/\.git$/, "")}`.toLowerCase();
+}
+
+// Pictures shown to everyone may only come from the places the projects themselves live.
+export const PICTURE_HOSTS = [
+  "github.com",
+  "raw.githubusercontent.com",
+  "avatars.githubusercontent.com",
+  "user-images.githubusercontent.com",
+  "private-user-images.githubusercontent.com",
+  "gitlab.com",
+  "codeberg.org",
+  "f-droid.org",
+  "apt.izzysoft.de",
+  "play-lh.googleusercontent.com",
+];
+
+// This server's address, noted per request, so pictures uploaded here count too.
+export const OWN = { origin: "" };
+
+export function pictureUrl(value) {
+  try {
+    const url = new URL(String(value).trim());
+    const uploaded = url.origin === OWN.origin && /^\/img\/[a-f0-9]{24}$/.test(url.pathname);
+    return url.protocol === "https:" && (uploaded || PICTURE_HOSTS.includes(url.hostname)) && url.href.length <= 500 ? url.href : "";
+  } catch {
+    return "";
+  }
+}
+
+export function cleanShots(value) {
+  const raw = Array.isArray(value)
+    ? value
+    : typeof value === "string"
+      ? value.split(/[\n,\s]+/)
+      : [];
+  const seen = new Set();
+  const out = [];
+  for (const item of raw) {
+    const clean = pictureUrl(item);
+    if (clean && !seen.has(clean)) {
+      seen.add(clean);
+      out.push(clean);
+      if (out.length >= 6) break;
+    }
+  }
+  return out;
 }

@@ -149,7 +149,7 @@ fun ShizukuShelfScreen(
         itemsIndexed(apps, key = { _, app -> app.id }) { index, app ->
             CleanAppStoreRow(
                 app = app,
-                isInstalled = app.packageName.isNotBlank() && app.packageName in state.installedPackageNames,
+                isInstalled = app in state.onPhone,
                 progress = state.downloadStates[app.id] ?: AppInstallProgress.Idle,
                 origin = "stores",
                 showDivider = index < apps.lastIndex,
@@ -357,7 +357,7 @@ private fun CategoryHeader(category: String, count: Int) {
             Modifier.size(32.dp).clip(CircleShape).background(HandsetColors.SignalOrangeDim),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(shizukuIcon(category), contentDescription = null, tint = HandsetColors.AccentBlue, modifier = Modifier.size(18.dp))
+            Icon(shizukuIcon(category), contentDescription = null, tint = HandsetColors.Accent, modifier = Modifier.size(18.dp))
         }
         Text(category, style = HandsetType.CardTitle, color = HandsetColors.InkPrimary, modifier = Modifier.weight(1f).padding(start = 12.dp))
         Text("$count", style = HandsetType.BodySmall, color = HandsetColors.InkSecondary)

@@ -115,3 +115,38 @@ CREATE TABLE IF NOT EXISTS poll_votes (
   choice TEXT NOT NULL,
   PRIMARY KEY (prompt_id, voter)
 );
+-- Private talks between one person and the owner. The voter is an account or a phone's salted hash.
+CREATE TABLE IF NOT EXISTS dev_messages (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  voter TEXT NOT NULL,
+  from_dev INTEGER NOT NULL,
+  body TEXT NOT NULL,
+  about TEXT NOT NULL DEFAULT '',
+  phone TEXT NOT NULL DEFAULT '',
+  seen INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS github_cache (
+  path TEXT PRIMARY KEY,
+  body TEXT NOT NULL,
+  fetched_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_submissions_status_id ON submissions(status, id);
+CREATE INDEX IF NOT EXISTS idx_submissions_user_id ON submissions(user_id, id);
+CREATE INDEX IF NOT EXISTS idx_submissions_url ON submissions(url);
+CREATE INDEX IF NOT EXISTS idx_request_votes_voter ON request_votes(voter, submission_id);
+CREATE INDEX IF NOT EXISTS idx_request_owners_voter ON request_owners(voter, submission_id);
+CREATE INDEX IF NOT EXISTS idx_request_reports_voter ON request_reports(voter, submission_id);
+CREATE INDEX IF NOT EXISTS idx_request_comments_sub ON request_comments(submission_id);
+CREATE INDEX IF NOT EXISTS idx_request_comments_user ON request_comments(user_id);
+CREATE INDEX IF NOT EXISTS idx_blog_posts_status_id ON blog_posts(status, id);
+CREATE INDEX IF NOT EXISTS idx_blog_posts_user_id ON blog_posts(user_id, id);
+CREATE INDEX IF NOT EXISTS idx_post_likes_voter ON post_likes(voter, post_id);
+CREATE INDEX IF NOT EXISTS idx_rate_limits_resets_at ON rate_limits(resets_at);
+CREATE INDEX IF NOT EXISTS idx_dev_messages_voter ON dev_messages(voter, id);
+CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON sessions(user_id);
+CREATE INDEX IF NOT EXISTS idx_share_cards_user_id ON share_cards(user_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_app_votes_app_id ON app_votes(app_id);
+CREATE INDEX IF NOT EXISTS idx_images_user_created ON images(user_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_github_cache_fetched_at ON github_cache(fetched_at);

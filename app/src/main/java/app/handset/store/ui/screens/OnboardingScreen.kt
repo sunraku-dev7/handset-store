@@ -126,7 +126,7 @@ fun OnboardingScreen(
         Box(Modifier.fillMaxWidth().height(52.dp)) {
             if (step > 0) {
                 IconButton(onClick = { step-- }, modifier = Modifier.align(Alignment.CenterStart)) {
-                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = str.backLabel, tint = HandsetColors.AccentBlue)
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = str.backLabel, tint = HandsetColors.Accent)
                 }
             }
             Row(
@@ -139,7 +139,7 @@ fun OnboardingScreen(
                             .animateContentSize()
                             .size(width = if (index == step) 22.dp else 8.dp, height = 8.dp)
                             .clip(CircleShape)
-                            .background(if (index == step) HandsetColors.AccentBlue else HandsetColors.BgElevated),
+                            .background(if (index == step) HandsetColors.Accent else HandsetColors.BgElevated),
                     )
                 }
             }
@@ -193,7 +193,7 @@ fun OnboardingScreen(
                                     onValueChange = { query = it },
                                     singleLine = true,
                                     textStyle = HandsetType.Body.copy(color = HandsetColors.InkPrimary),
-                                    cursorBrush = SolidColor(HandsetColors.AccentBlue),
+                                    cursorBrush = SolidColor(HandsetColors.Accent),
                                     modifier = Modifier.weight(1f),
                                     decorationBox = { field ->
                                         Box {
@@ -234,7 +234,7 @@ fun OnboardingScreen(
 
         Button(
             onClick = { if (step < STEPS - 1) step++ else onDone(languageTag, chosenCurrency, themeStyle) },
-            colors = ButtonDefaults.buttonColors(containerColor = HandsetColors.AccentBlue, contentColor = HandsetColors.OnAccent),
+            colors = ButtonDefaults.buttonColors(containerColor = HandsetColors.Accent, contentColor = HandsetColors.OnAccent),
             shape = RoundedCornerShape(HandsetDimens.CardRadius),
             modifier = Modifier
                 .fillMaxWidth()
@@ -273,7 +273,7 @@ private fun Header(icon: ImageVector, title: String, subtitle: String) {
                     .fillMaxSize()
                     .graphicsLayer { rotationZ = turn?.value ?: 0f }
                     .clip(badge)
-                    .background(HandsetColors.AccentBlue),
+                    .background(HandsetColors.Accent),
             )
             Icon(icon, contentDescription = null, tint = HandsetColors.OnAccent, modifier = Modifier.size(40.dp))
         }
@@ -293,20 +293,20 @@ private fun Choice(title: String, detail: String, selected: Boolean, icon: Image
             .heightIn(min = 56.dp)
             .clip(shape)
             .background(HandsetColors.BgSurface)
-            .border(1.5.dp, if (selected) HandsetColors.AccentBlue else HandsetColors.BgSurface, shape)
+            .border(1.5.dp, if (selected) HandsetColors.Accent else HandsetColors.BgSurface, shape)
             .clickable(role = Role.RadioButton, onClick = onClick)
             .semantics { this.selected = selected }
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (icon != null) {
-            Icon(icon, contentDescription = null, tint = HandsetColors.AccentBlue, modifier = Modifier.size(26.dp))
+            Icon(icon, contentDescription = null, tint = HandsetColors.Accent, modifier = Modifier.size(26.dp))
             Spacer(Modifier.width(14.dp))
         }
         Column(Modifier.weight(1f)) {
             Text(title, style = HandsetType.CardTitle, color = HandsetColors.InkPrimary)
             if (detail.isNotBlank()) Text(detail, style = HandsetType.BodySmall, color = HandsetColors.InkSecondary)
         }
-        if (selected) Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = HandsetColors.AccentBlue)
+        if (selected) Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = HandsetColors.Accent)
     }
 }

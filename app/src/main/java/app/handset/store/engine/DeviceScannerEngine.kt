@@ -7,10 +7,14 @@ import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import app.handset.store.data.repo.FileApp
+import app.handset.store.data.local.EVERY_VERSION
 import app.handset.store.data.model.HandsetAppItem
 import app.handset.store.data.model.TrustTier
-import app.handset.store.data.repo.QuizInput
 import java.security.MessageDigest
+import app.handset.store.data.repo.TrustBook
+import app.handset.store.data.repo.sourceName
+import app.handset.store.data.repo.updateSource
 import java.util.Locale
 
 data class InstalledAppMatch(
@@ -19,7 +23,16 @@ data class InstalledAppMatch(
     val latestVersion: String,
     val hasUpdate: Boolean,
     val isPendingBuild: Boolean = false,
-)
+    /** There is an update, but the person skipped it. */
+    val heldBack: Boolean = false,
+    /** The other store this copy came from, when it is not known to share a key with the store's build. Or empty. */
+    val updatedBy: String = "",
+    /** Signed with a key none of the store's builds have, so an update means replacing the copy. */
+    val otherKey: Boolean = false,
+) {
+    /** Installs over the copy on the phone without a question about its key. */
+    val fitsCopy: Boolean get() = !otherKey && updatedBy.isEmpty()
+}
 
 data class DeviceScanReport(
     val oemKey: String,
@@ -28,15 +41,11 @@ data class DeviceScanReport(
     val enabledPackageSet: Set<String>,
     val defaultBrowserPkg: String?,
     val defaultBrowserLabel: String,
-    val flaggedBrowserTrigger: String?,
-    val subscriptionTriggers: Set<String>,
-    val trackerTriggers: Set<String>,
-    val alreadyUpgradedCount: Int,
-) {
-    val subscriptionCount: Int get() = subscriptionTriggers.size
-    val trackerAndBrowserCount: Int get() = trackerTriggers.size + (if (flaggedBrowserTrigger != null) 1 else 0)
-    val replaceableTotalCount: Int get() = subscriptionCount + trackerAndBrowserCount
-}
+    val originals: Set<String>,
+    val paidCount: Int = 0,
+    val otherCount: Int = 0,
+    val alreadyUpgradedCount: Int = 0,
+)
 
 /**
  * 100% offline, zero-network diagnostic scanner powered by QUERY_ALL_PACKAGES.
@@ -44,102 +53,26 @@ data class DeviceScanReport(
  */
 object DeviceScannerEngine {
 
-    private val PRIVACY_BROWSERS = setOf(
-        "com.brave.browser",
-        "org.mozilla.firefox",
-        "org.mozilla.fennec_fdroid",
-        "org.cromite.cromite",
-        "net.mullvad.mullvadbrowser",
-        "org.torproject.torbrowser",
-        "com.duckduckgo.mobile.android",
-    )
-
-    private val REPLACEMENT_EQUIVALENTS: Map<String, Set<String>> = mapOf(
-        "youtube" to setOf("app.morphe.android.youtube", "org.schabi.newpipe", "InfinityLoop1309.NewPipeEnhanced", "app.revanced.android.youtube"),
-        "yt_music" to setOf("app.morphe.android.apps.youtube.music", "com.dd3boh.outertune", "com.metrolist.music", "com.maxrave.simpmusic"),
-        "spotify" to setOf("com.dd3boh.outertune", "com.metrolist.music", "oss.krtirtho.spotube", "com.maxrave.simpmusic", "app.morphe.android.apps.youtube.music"),
-        "apple_music" to setOf("com.dd3boh.outertune", "com.metrolist.music", "app.morphe.android.apps.youtube.music"),
-        "audible" to setOf("de.ph1b.audiobook", "de.danoeh.antennapod"),
-        "poweramp" to setOf("org.oxycblt.auxio"),
-        "netflix" to setOf("com.stremio.one", "com.lagradost.cloudstream3", "pro.watchwave.app", "org.jellyfin.mobile", "dev.jdtech.jellyfin", "org.xbmc.kodi"),
-        "prime_video" to setOf("com.stremio.one", "com.lagradost.cloudstream3", "org.jellyfin.mobile", "dev.jdtech.jellyfin", "org.xbmc.kodi"),
-        "hotstar" to setOf("com.lagradost.cloudstream3", "org.xbmc.kodi", "com.stremio.one"),
-        "sonyliv" to setOf("com.lagradost.cloudstream3", "org.xbmc.kodi"),
-        "zee5" to setOf("com.lagradost.cloudstream3", "org.xbmc.kodi"),
-        "crunchyroll" to setOf("ani.dantotsu", "xyz.jmir.tachiyomi.mi"),
-        "twitch" to setOf("com.github.andreyasadchy.xtra"),
-        "chatgpt" to setOf("com.pocketpalai"),
-        "claude" to setOf("com.pocketpalai"),
-        "gemini" to setOf("com.pocketpalai"),
-        "ynab" to setOf("com.budget.tracker_app"),
-        "moon_reader" to setOf("org.koreader.launcher", "com.foobnix.pro.pdf.reader"),
-        "adobe_scan" to setOf("com.akylas.documentscanner"),
-        "camscanner" to setOf("com.akylas.documentscanner"),
-        "wps_office" to setOf("dev.libreon.app", "com.collabora.libreoffice"),
-        "google_photos" to setOf("app.morphe.android.apps.photos", "io.ente.photos.independent", "io.ente.photos", "org.fossify.gallery"),
-        "truecaller" to setOf("spam.blocker", "org.fossify.contacts", "org.fossify.phone"),
-        "ticktick" to setOf("org.tasks", "com.superproductivity.superproductivity"),
-        "strava" to setOf("de.dennisguse.opentracks", "de.tadris.fitness", "org.runnerup.free"),
-        "gmail" to setOf("de.tutao.tutanota", "ch.protonmail.android", "net.thunderbird.android"),
-        "google_maps" to setOf("app.organicmaps", "net.osmand.plus"),
-        "google_drive" to setOf("com.nextcloud.client", "org.cryptomator"),
-        "chrome" to setOf("com.brave.browser", "org.cromite.cromite", "org.mozilla.firefox", "org.ironfoxoss.ironfox"),
-        "samsung" to setOf("com.brave.browser", "org.cromite.cromite", "org.mozilla.firefox", "org.ironfoxoss.ironfox"),
-        "edge" to setOf("com.brave.browser", "org.cromite.cromite", "org.mozilla.firefox", "org.ironfoxoss.ironfox"),
-    )
-
-    /** The app each receipt trigger stands for, as installed on the phone. */
+    /** The apps someone can name by hand, as installed on a phone. */
     val ORIGINAL_PACKAGES: Map<String, String> = mapOf(
         "youtube" to "com.google.android.youtube",
         "yt_music" to "com.google.android.apps.youtube.music",
         "spotify" to "com.spotify.music",
-        "apple_music" to "com.apple.android.music",
-        "audible" to "com.audible.application",
-        "poweramp" to "com.maxmpz.audioplayer",
-        "jiosaavn" to "com.jio.media.jiobeats",
         "netflix" to "com.netflix.mediaclient",
-        "prime_video" to "com.amazon.avod.thirdpartyclient",
         "hotstar" to "in.startv.hotstar",
-        "sonyliv" to "com.sonyliv",
-        "zee5" to "com.graymatrix.did",
-        "crunchyroll" to "com.crunchyroll.crunchyroid",
-        "twitch" to "tv.twitch.android.app",
+        "prime_video" to "com.amazon.avod.thirdpartyclient",
         "chatgpt" to "com.openai.chatgpt",
-        "claude" to "com.anthropic.claude",
-        "gemini" to "com.google.android.apps.bard",
         "canva" to "com.canva.editor",
-        "adobe_scan" to "com.adobe.scan.android",
-        "wps_office" to "cn.wps.moffice_eng",
         "truecaller" to "com.truecaller",
         "smart_launcher" to "ginlemon.flowerfree",
         "nova_launcher" to "com.teslacoilsw.launcher",
-        "niagara" to "bitpit.launcher",
+        "solid_explorer" to "pl.solidexplorer2",
+        "camscanner" to "com.intsig.camscanner",
         "duolingo" to "com.duolingo",
-        "photomath" to "com.microblink.photomath",
         "lightroom" to "com.adobe.lrmobile",
         "strava" to "com.strava",
-        "hevy" to "com.hevy",
-        "camscanner" to "com.intsig.camscanner",
         "ticktick" to "com.ticktick.task",
-        "xodo" to "com.xodo.pdf.reader",
-        "solid_explorer" to "pl.solidexplorer2",
-        "fx_explorer" to "nextapp.fx",
-        "file_manager" to "ru.zdevs.zarchiver.pro",
-        "ynab" to "com.youneedabudget.evergreen.app",
-        "tasker" to "net.dinglisch.android.taskerm",
-        "macrodroid" to "com.arlosoft.macrodroid",
         "google_photos" to "com.google.android.apps.photos",
-        "gmail" to "com.google.android.gm",
-        "google_maps" to "com.google.android.apps.maps",
-        "google_drive" to "com.google.android.apps.docs",
-        "instagram" to "com.instagram.android",
-        "facebook" to "com.facebook.katana",
-        "reddit" to "com.reddit.frontpage",
-        "pinterest" to "com.pinterest",
-        "twitter" to "com.twitter.android",
-        "tiktok" to "com.zhiliaoapp.musically",
-        "discord" to "com.discord",
-        "whatsapp" to "com.whatsapp",
         "chrome" to "com.android.chrome",
         "samsung" to "com.sec.android.app.sbrowser",
         "edge" to "com.microsoft.emmx",
@@ -189,7 +122,8 @@ object DeviceScannerEngine {
         }.getOrNull()
     }
 
-    fun scanDevice(context: Context): DeviceScanReport {
+    /** [originals] are the apps still as their maker released them, from [originalsOnPhone]. */
+    fun scanDevice(context: Context, originals: Set<String>): DeviceScanReport {
         val oemKey = detectBrandKey()
         val mfgLabel = oemKey.uppercase(Locale.ROOT)
         val deviceDisplay = "$mfgLabel · ANDROID ${Build.VERSION.RELEASE}"
@@ -202,16 +136,7 @@ object DeviceScannerEngine {
             .map { it.packageName }
             .sortedBy { if (it.startsWith("com.android")) 1 else 0 }
 
-        var alreadyUpgraded = 0
-        fun isAlreadyUpgraded(triggerKey: String): Boolean {
-            val replacements = REPLACEMENT_EQUIVALENTS[triggerKey] ?: return false
-            val hit = replacements.any { it in enabledSet }
-            if (hit) alreadyUpgraded++
-            return hit
-        }
-
         val defaultBrowser = resolveDefaultBrowserPackage(context)
-        val hasPrivacyBrowser = PRIVACY_BROWSERS.any { it in enabledSet }
         val defaultBrowserLabel = when (defaultBrowser) {
             "com.android.chrome" -> "Google Chrome"
             "com.sec.android.app.sbrowser" -> "Samsung Internet"
@@ -225,70 +150,6 @@ object DeviceScannerEngine {
             "org.ironfoxoss.ironfox" -> "IronFox (Private)"
             else -> defaultBrowser?.substringAfterLast('.')?.replaceFirstChar { it.uppercase() } ?: "Chrome / System"
         }
-        val browserTrigger = when {
-            defaultBrowser == "com.android.chrome" -> "chrome"
-            defaultBrowser == "com.sec.android.app.sbrowser" -> "samsung"
-            defaultBrowser == "com.microsoft.emmx" -> "edge"
-            defaultBrowser in setOf("com.opera.browser", "com.opera.mini.native", "com.UCMobile.intl") -> "chrome"
-            defaultBrowser == null && !hasPrivacyBrowser && "com.android.chrome" in enabledSet -> "chrome"
-            else -> null
-        }
-
-        val subs = mutableSetOf<String>()
-        if ("com.google.android.youtube" in enabledSet && !isAlreadyUpgraded("youtube")) subs += "youtube"
-        if ("com.google.android.apps.youtube.music" in enabledSet && !isAlreadyUpgraded("yt_music")) subs += "yt_music"
-        if ("com.spotify.music" in enabledSet && !isAlreadyUpgraded("spotify")) subs += "spotify"
-        if ("com.apple.android.music" in enabledSet && !isAlreadyUpgraded("apple_music")) subs += "apple_music"
-        if ("com.audible.application" in enabledSet && !isAlreadyUpgraded("audible")) subs += "audible"
-        if (("com.maxmpz.audioplayer.unlock" in enabledSet || "com.maxmpz.audioplayer" in enabledSet) && !isAlreadyUpgraded("poweramp")) subs += "poweramp"
-        if ("com.jio.media.jiobeats" in enabledSet && !isAlreadyUpgraded("spotify")) subs += "jiosaavn"
-        if ("com.netflix.mediaclient" in enabledSet && !isAlreadyUpgraded("netflix")) subs += "netflix"
-        if ("com.amazon.avod.thirdpartyclient" in enabledSet && !isAlreadyUpgraded("prime_video")) subs += "prime_video"
-        if ("in.startv.hotstar" in enabledSet && !isAlreadyUpgraded("hotstar")) subs += "hotstar"
-        if ("com.sonyliv" in enabledSet && !isAlreadyUpgraded("sonyliv")) subs += "sonyliv"
-        if ("com.graymatrix.did" in enabledSet && !isAlreadyUpgraded("zee5")) subs += "zee5"
-        if ("com.crunchyroll.crunchyroid" in enabledSet && !isAlreadyUpgraded("crunchyroll")) subs += "crunchyroll"
-        if ("tv.twitch.android.app" in enabledSet && !isAlreadyUpgraded("twitch")) subs += "twitch"
-        if ("com.openai.chatgpt" in enabledSet && !isAlreadyUpgraded("chatgpt")) subs += "chatgpt"
-        if ("com.anthropic.claude" in enabledSet && !isAlreadyUpgraded("claude")) subs += "claude"
-        if ("com.google.android.apps.bard" in enabledSet && !isAlreadyUpgraded("gemini")) subs += "gemini"
-        if ("com.canva.editor" in enabledSet) subs += "canva"
-        if ("com.adobe.scan.android" in enabledSet && !isAlreadyUpgraded("adobe_scan")) subs += "adobe_scan"
-        if ("cn.wps.moffice_eng" in enabledSet && !isAlreadyUpgraded("wps_office")) subs += "wps_office"
-        if ("com.truecaller" in enabledSet && !isAlreadyUpgraded("truecaller")) subs += "truecaller"
-        if ("ginlemon.flowerfree" in enabledSet) subs += "smart_launcher"
-        if ("com.teslacoilsw.launcher" in enabledSet || "com.teslacoilsw.launcher.prime" in enabledSet) subs += "nova_launcher"
-        if ("bitpit.launcher" in enabledSet) subs += "niagara"
-        if ("com.duolingo" in enabledSet) subs += "duolingo"
-        if ("com.microblink.photomath" in enabledSet) subs += "photomath"
-        if ("com.adobe.lrmobile" in enabledSet) subs += "lightroom"
-        if ("com.strava" in enabledSet && !isAlreadyUpgraded("strava")) subs += "strava"
-        if ("com.hevy" in enabledSet) subs += "hevy"
-        if ("com.intsig.camscanner" in enabledSet && !isAlreadyUpgraded("camscanner")) subs += "camscanner"
-        if ("com.ticktick.task" in enabledSet && !isAlreadyUpgraded("ticktick")) subs += "ticktick"
-        if ("com.xodo.pdf.reader" in enabledSet) subs += "xodo"
-        if ("pl.solidexplorer2" in enabledSet) subs += "solid_explorer"
-        if ("nextapp.fx" in enabledSet) subs += "fx_explorer"
-        if ("ru.zdevs.zarchiver.pro" in enabledSet) subs += "file_manager"
-        if ("com.youneedabudget.evergreen.app" in enabledSet && !isAlreadyUpgraded("ynab")) subs += "ynab"
-        if (("com.flyersoft.moonreaderp" in enabledSet || "org.readera.premium" in enabledSet) && !isAlreadyUpgraded("moon_reader")) subs += "moon_reader"
-        if ("net.dinglisch.android.taskerm" in enabledSet) subs += "tasker"
-        if ("com.arlosoft.macrodroid" in enabledSet) subs += "macrodroid"
-
-        val trackers = mutableSetOf<String>()
-        if ("com.google.android.apps.photos" in enabledSet && !isAlreadyUpgraded("google_photos")) trackers += "google_photos"
-        if ("com.google.android.gm" in enabledSet && !isAlreadyUpgraded("gmail")) trackers += "gmail"
-        if ("com.google.android.apps.maps" in enabledSet && !isAlreadyUpgraded("google_maps")) trackers += "google_maps"
-        if (("com.google.android.apps.docs" in enabledSet || "com.google.android.apps.docs.editors.docs" in enabledSet) && !isAlreadyUpgraded("google_drive")) trackers += "google_drive"
-        if ("com.instagram.android" in enabledSet) trackers += "instagram"
-        if ("com.facebook.katana" in enabledSet) trackers += "facebook"
-        if ("com.reddit.frontpage" in enabledSet) trackers += "reddit"
-        if ("com.pinterest" in enabledSet) trackers += "pinterest"
-        if ("com.twitter.android" in enabledSet) trackers += "twitter"
-        if ("com.zhiliaoapp.musically" in enabledSet) trackers += "tiktok"
-        if ("com.discord" in enabledSet) trackers += "discord"
-        if ("com.whatsapp" in enabledSet) trackers += "whatsapp"
-
         return DeviceScanReport(
             oemKey = oemKey,
             deviceDisplay = deviceDisplay,
@@ -296,18 +157,9 @@ object DeviceScannerEngine {
             enabledPackageSet = enabledSet,
             defaultBrowserPkg = defaultBrowser,
             defaultBrowserLabel = defaultBrowserLabel,
-            flaggedBrowserTrigger = browserTrigger,
-            subscriptionTriggers = subs,
-            trackerTriggers = trackers,
-            alreadyUpgradedCount = alreadyUpgraded,
+            originals = originals,
         )
     }
-
-    fun reportToQuizInput(report: DeviceScanReport): QuizInput = QuizInput(
-        selectedApps = report.subscriptionTriggers + report.trackerTriggers,
-        browser = report.flaggedBrowserTrigger,
-        brand = report.oemKey,
-    )
 
     private val STOCK_STORE_INSTALLERS = setOf(
         "com.android.vending",
@@ -321,6 +173,22 @@ object DeviceScannerEngine {
         "com.huawei.appmarket",
         "com.amazon.venezia",
     )
+
+    /** Stores and managers that bring updates themselves. Anything else, a browser or a chat for one, only opened a file. */
+    private val KEEP_UP_TO_DATE = STOCK_STORE_INSTALLERS + setOf(
+        "org.fdroid.fdroid", "org.fdroid.basic", "com.machiav3lli.fdroid", "com.looker.droidify", "com.aurora.store",
+        "dev.imranr.obtainium", "dev.imranr.obtainium.fdroid", "app.accrescent.client", "app.morphe.manager", "app.handset.store",
+    )
+
+    /** The apps people installed from a file, which nothing on the phone updates. */
+    fun fromFiles(context: Context): List<FileApp> {
+        val pm = context.packageManager
+        return getInstalledPackagesInfo(context).mapNotNull { info ->
+            val app = info.applicationInfo ?: return@mapNotNull null
+            if (!app.enabled || app.flags and ApplicationInfo.FLAG_SYSTEM != 0 || getInstallerPkg(pm, info.packageName) in KEEP_UP_TO_DATE) return@mapNotNull null
+            FileApp(info.packageName, app.loadLabel(pm).toString(), info.versionName.orEmpty(), SignatureVerifier.onPhone(context, info.packageName))
+        }
+    }
 
     private val KNOWN_STOCK_PLAY_SIGNATURES = setOf(
         // Meta (Instagram / Facebook / Messenger) & major stock Play Store apps
@@ -340,13 +208,15 @@ object DeviceScannerEngine {
 
     private val preRelease = Regex("""-(alpha|beta|rc|dev|pre|preview|nightly|snapshot|canary)""", RegexOption.IGNORE_CASE)
 
+    private val dated = Regex("""(20\d\d)-(\d\d)-(\d\d)""")
+
     private fun isBuildNumber(number: List<Long>, other: List<Long>): Boolean =
         number.size == 1 && other.size > 1 && number[0] >= 100 && number[0] > other[0] * 2
 
     private fun parseNumericParts(version: String): List<Long>? {
         val trimmed = version.trim()
         if (trimmed.isEmpty()) return null
-        Regex("""(20\d\d)-(\d\d)-(\d\d)""").find(trimmed)?.let { date ->
+        dated.find(trimmed)?.let { date ->
             return date.groupValues.drop(1).map { it.toLong() }
         }
         val dotted = Regex("""(\d+(?:\.\d+)+)""").find(trimmed)?.groupValues?.get(1)
@@ -445,42 +315,141 @@ object DeviceScannerEngine {
         }
     }.getOrNull()
 
+    /** Whether the phone came with this app, updated since or not. */
+    fun isBuiltIn(context: Context, packageName: String): Boolean = runCatching {
+        context.packageManager.getApplicationInfo(packageName, 0).flags and ApplicationInfo.FLAG_SYSTEM != 0
+    }.getOrDefault(false)
+
+    /** Packages the store lists a patched build of, while the phone has the app as its maker released it. */
+    fun originalsOnPhone(context: Context, catalogApps: List<HandsetAppItem>, trust: TrustBook): Set<String> {
+        val pm = context.packageManager
+        val patched = catalogApps.filter { it.trustTier == TrustTier.UNOFFICIAL }
+        val patchers = trust.signersOf(patched.mapTo(HashSet()) { it.id })
+        val infos = getInstalledPackagesInfo(context).associateBy { it.packageName }
+        return patched.distinctBy { it.packageName }.filter { item ->
+            val info = infos[item.packageName] ?: return@filter false
+            val isSys = ((info.applicationInfo?.flags ?: 0) and ApplicationInfo.FLAG_SYSTEM) != 0
+            val installer = getInstallerPkg(pm, item.packageName)
+            isOriginal(
+                packageName = item.packageName,
+                phone = SignatureVerifier.onPhone(context, item.packageName),
+                patchers = patchers,
+                installer = installer,
+                stock = isStockAppCollisionForMod(item.trustTier, isSys, installer, getInstalledCertSha256(pm, item.packageName), item.signingFingerprint),
+            )
+        }.mapTo(HashSet()) { it.packageName }
+    }
+
+    // The key that comes with Android's source code. Many patching tools sign with it, and no maker releases with it.
+    private const val TEST_KEY = "a40da80a59d170caa950cf15c18c454d47a39b26989d8b640ecd745ba71bf5dc"
+
+    // Names patchers give a copy so that it installs beside the original, which therefore never has them.
+    private val RENAMED = Regex("morphe|reseam|revanced|anddea|hush|piko|larry", RegexOption.IGNORE_CASE)
+
+    /**
+     * Whether an installed copy is the maker's own. Only the key can tell, because a patched app may keep the name.
+     * One with a key nobody knows is taken for the original, so that the store never calls it patched by mistake.
+     */
+    fun isOriginal(packageName: String, phone: Set<String>, patchers: Set<String>, installer: String?, stock: Boolean): Boolean = when {
+        phone.any { key -> key == TEST_KEY || patchers.any(key::startsWith) } -> false
+        stock -> true
+        installer == "app.morphe.manager" || RENAMED.containsMatchIn(packageName) -> false
+        else -> phone.isNotEmpty() && patchers.isNotEmpty()
+    }
+
     fun matchInstalledCatalogApps(
         context: Context,
         catalogApps: List<HandsetAppItem>,
         latestVersions: Map<String, String>,
         satisfiedUpdates: Map<String, String> = emptyMap(),
+        heldUpdates: Map<String, String> = emptyMap(),
+        sources: Map<String, String> = emptyMap(),
+        trust: TrustBook = TrustBook(),
     ): List<InstalledAppMatch> {
         val pm = context.packageManager
         val allInfos = getInstalledPackagesInfo(context)
             .filter { it.applicationInfo?.enabled != false }
             .associateBy { it.packageName }
 
-        return catalogApps.mapNotNull { item ->
-            val info = allInfos[item.packageName] ?: return@mapNotNull null
-            val instVer = info.versionName ?: ""
-            if (item.trustTier == TrustTier.UNOFFICIAL) {
-                val isSys = ((info.applicationInfo?.flags ?: 0) and ApplicationInfo.FLAG_SYSTEM) != 0
-                val installer = getInstallerPkg(pm, item.packageName)
-                val cert = getInstalledCertSha256(pm, item.packageName)
-                if (isStockAppCollisionForMod(item.trustTier, isSys, installer, cert, item.signingFingerprint)) {
-                    return@mapNotNull null
-                }
-            }
-            val rawLatest = latestVersions[item.id]?.ifBlank { item.version } ?: item.version
-            val (rawHasUpdate, pendingBuild) = computeUpdateState(rawLatest, instVer)
+        val originals = originalsOnPhone(context, catalogApps, trust)
+        val mine = catalogApps.filter { item ->
+            item.packageName in allInfos && !(item.trustTier == TrustTier.UNOFFICIAL && item.packageName in originals)
+        }
+        val builds = mine.groupBy { it.packageName }
+        val keys = builds.mapValues { (pkg, _) -> SignatureVerifier.onPhone(context, pkg) }
+        fun newest(item: HandsetAppItem) = latestVersions[item.id]?.ifBlank { item.version } ?: item.version
+        val source = builds.mapValues { (pkg, same) ->
+            val phone = keys.getValue(pkg)
+            // A project the person follows was chosen by them, so it goes before the catalog where nothing else decides.
+            updateSource(same.sortedByDescending { it.id.startsWith("radar:") }, sources[pkg]) { trust.fits(it, phone) }
+        }
+        return mine.mapNotNull { item ->
+            val picked = source[item.packageName]
+            val same = builds.getValue(item.packageName)
+            val installed = allInfos.getValue(item.packageName).versionName.orEmpty()
+            val row = picked ?: replacement(same, installed, ::newest) ?: same.first()
+            val followed = item.id.startsWith("radar:")
+            // One row for each app on the phone. What the person follows keeps its own.
+            if (item !== row && !followed) return@mapNotNull null
+            val rawLatest = newest(item)
+            val (newer, pendingBuild) = computeUpdateState(rawLatest, installed)
+            val rawHasUpdate = newer && item === row && (picked != null || replacement(listOf(item), installed, ::newest) != null)
             val satisfiedTag = satisfiedUpdates[item.packageName]
             val alreadySatisfied = !satisfiedTag.isNullOrBlank() &&
                 satisfiedTag.trim().removePrefix("v").removePrefix("V")
                     .equals(rawLatest.trim().removePrefix("v").removePrefix("V"), ignoreCase = true)
-            val hasUpdate = rawHasUpdate && !alreadySatisfied
+            val held = isHeld(heldUpdates[item.packageName], rawLatest)
+            val mayInstallOver = trust.fits(item, keys.getValue(item.packageName)) == true || sources[item.packageName] == item.id
+            val otherStore = when {
+                picked != null && item !== picked -> sourceName(picked)
+                (newer || picked == null) && !mayInstallOver -> otherStore(getInstallerPkg(pm, item.packageName), item.downloadUrl)
+                else -> ""
+            }
             InstalledAppMatch(
                 app = item,
-                installedVersion = instVer.ifBlank { "installed" },
+                installedVersion = installed.ifBlank { "installed" },
                 latestVersion = if (pendingBuild) "Building" else rawLatest,
-                hasUpdate = hasUpdate,
+                hasUpdate = rawHasUpdate && !alreadySatisfied && !held,
                 isPendingBuild = pendingBuild,
+                heldBack = rawHasUpdate && !alreadySatisfied && held,
+                updatedBy = otherStore,
+                otherKey = picked == null,
             )
         }
     }
+
+    /**
+     * The build to offer in place of a copy no build can be installed over: the first with a newer version. A patched
+     * one never is, because the copy may be the app as its maker released it.
+     */
+    fun replacement(builds: List<HandsetAppItem>, installed: String, newest: (HandsetAppItem) -> String): HandsetAppItem? =
+        builds.firstOrNull {
+            val latest = newest(it)
+            it.trustTier != TrustTier.UNOFFICIAL && dated.containsMatchIn(latest) == dated.containsMatchIn(installed) &&
+                computeUpdateState(latest, installed).first
+        }
+
+    /** A skipped version stays hidden until a newer one appears. */
+    fun isHeld(held: String?, latest: String): Boolean =
+        held == EVERY_VERSION || (!held.isNullOrBlank() && held.equals(latest, ignoreCase = true))
+
+    /**
+     * The store this copy came from. Its files are often signed with another key than the project's
+     * own release, and Android refuses to install one over the other.
+     */
+    fun otherStore(installer: String?, link: String): String = when (installer) {
+        "com.android.vending" -> "Google Play"
+        "org.fdroid.fdroid", "org.fdroid.basic", "com.machiav3lli.fdroid", "com.looker.droidify" ->
+            if ("f-droid.org" in link) "" else "F-Droid"
+        "app.morphe.manager" -> "Morphe"
+        else -> ""
+    }
 }
+
+/** The app that provides the package [app] needs, when the phone does not have it and the store does. */
+fun missingHelper(app: HandsetAppItem, listed: List<HandsetAppItem>, installed: Set<String>): HandsetAppItem? =
+    if (app.needs.isBlank() || app.needs in installed) null else listed.firstOrNull { it.packageName == app.needs && it.id != app.id }
+
+/** [apps] to install one after the other, starting with what they need and the phone lacks, such as MicroG. */
+fun withHelpersFirst(apps: List<HandsetAppItem>, listed: List<HandsetAppItem>, installed: Set<String>): List<HandsetAppItem> =
+    (apps.mapNotNull { missingHelper(it, listed, installed) } + apps).distinctBy { it.id }

@@ -2,8 +2,10 @@ package app.handset.store.data.model
 
 import android.os.Build
 import androidx.compose.runtime.Immutable
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonNames
 
 /**
  * Rendering mode for Handset Store surfaces & chrome.
@@ -172,19 +174,7 @@ enum class TrustTier {
     EXTERNAL_CARTRIDGE,
 }
 
-// Feed index models (HS1 + apps.json)
-
-@Serializable
-data class CatalogIndex(
-    val schema: Int = 1,
-    val format: String = "HS1",
-    val generated_at: String = "",
-    val apps: Int = 0,
-    val repos: Int = 0,
-    val part_bytes: Int = 1,
-    val parts: Int = 256,
-    val categories: Map<String, Int> = emptyMap(),
-)
+// Catalog models
 
 @Immutable
 @Serializable
@@ -192,58 +182,60 @@ data class AppTierDetail(
     val description: String = "",
     val screenshots: List<String> = emptyList(),
     val officialSite: String = "",
+)
+
+/** One APK of a release. The url is left out when it sits next to the catalog's own link. */
+@Serializable
+data class ReleaseFile(val name: String, val bytes: Long = 0L, val url: String = "")
+
+/** One maker's patched build of an app. */
+@Immutable
+@Serializable
+data class PatchChoice(
+    val key: String,
+    val by: String,
+    val apk: String,
+    val version: String = "",
+    val bytes: Long = 0L,
+    @SerialName("package") val packageName: String = "",
+    /** The MicroG package this build signs in through. */
+    val needs: String = "",
     val patches: List<String> = emptyList(),
-    val telegram: String = "",
+    /** How many patches there are beyond the ones named. */
+    val more: Int = 0,
 )
 
-@Serializable
-data class CompactAsset(
-    val n: String = "",
-    val s: Long = 0L,
-    val u: String = "",
-    val c: Long = 0L,
-)
-
-@Serializable
-data class CompactRelease(
-    val t: String = "",
-    val n: String = "",
-    val p: Int = 0,
-    val d: Long = 0L,
-    val b: String = "",
-    val a: List<CompactAsset> = emptyList(),
-)
-
-@Serializable
-data class ReleaseBucketEntry(
-    val p: String = "",
-    val r: List<CompactRelease> = emptyList(),
-)
-
+/** One app in the catalog. The second names are the plain ones cartridges written for 2.0.3 and older use. */
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class CatalogAppRecord(
     val id: String = "",
     val name: String = "",
-    val description: String = "",
+    @SerialName("about") @JsonNames("description") val description: String = "",
     val icon: String = "",
     val version: String = "Latest",
-    val latestVersion: String = "Latest",
-    val downloadUrl: String = "#",
-    val repoUrl: String = "",
-    val githubRepo: String? = null,
-    val gitlabRepo: String? = null,
-    val gitlabDomain: String? = null,
-    val codebergRepo: String? = null,
-    val releaseKeyword: String? = null,
-    val packageName: String = "",
+    @SerialName("apk") @JsonNames("downloadUrl") val downloadUrl: String = "#",
+    /** Every APK of the release, when there is more than one. */
+    val files: List<ReleaseFile> = emptyList(),
+    /** Every maker's build of a patched app, ours first. Empty when there is only one. */
+    val choices: List<PatchChoice> = emptyList(),
+    /** The release page that says what changed, when it is not the project's own. */
+    val notes: String = "",
+    val needs: String = "",
+    val stars: Int = 0,
+    @SerialName("page") @JsonNames("repoUrl", "officialSite") val officialSite: String = "",
+    /** "github", "gitlab" or "codeberg" when [repo] is set. */
+    val host: String = "",
+    val repo: String = "",
+    /** Picks the right file when one release holds several. */
+    @SerialName("match") val fileMatch: String = "",
+    @SerialName("package") @JsonNames("packageName") val packageName: String = "",
     val category: String = "Utility",
-    val platform: String = "Android",
     val size: String = "Varies",
     val author: String = "",
-    val screenshots: List<String> = emptyList(),
-    val officialSite: String = "",
-    val addedAt: String = "",
-    val updatedAt: String = "",
+    @SerialName("shots") @JsonNames("screenshots") val screenshots: List<String> = emptyList(),
+    @SerialName("added") val addedAt: String = "",
+    @SerialName("updated") val updatedAt: String = "",
 )
 
 // Overlay and local asset models
@@ -270,7 +262,6 @@ data class HandsetOverlay(
     val tradeoffLoss: String = "",
     val trustTier: String = "VERIFIED_SOURCE",
     val signingFingerprint: String = "",
-    val savingsKey: String? = null,
     val fallbackName: String = "",
     val fallbackAuthor: String = "",
     val fallbackSummary: String = "",
@@ -293,8 +284,12 @@ data class CurrencyPrice(
 @Serializable
 data class PriceEntry(
     val serviceLabel: String,
+    /** Package of the app that sells it. */
+    val app: String = "",
     val lastVerifiedDate: String,
     val currencies: Map<String, CurrencyPrice> = emptyMap(),
+    /** Catalog ids checked by hand to give what this plan sells. No other app may claim its price. */
+    val saves: List<String> = emptyList(),
 )
 
 @Immutable
@@ -330,7 +325,7 @@ data class HandsetAppItem(
     val sizeLabel: String,
     val repoSlug: String,
     val downloadUrl: String,
-    val releaseKeyword: String,
+    val fileMatch: String,
     val screenshots: List<String>,
     val replaces: List<String>,
     val replacesLabel: String,
@@ -351,8 +346,32 @@ data class HandsetAppItem(
     val updatedAt: String = "",
     /** Upvotes from accounts, as of the last catalog build. */
     val votes: Int = 0,
+    /** GitHub stars, rounded. 0 when unknown. */
+    val stars: Int = 0,
+    val notesUrl: String = "",
+    val patchChoices: List<PatchChoice> = emptyList(),
+    /** The maker whose build this is, when there are several. */
+    val patchKey: String = "",
+    /** A package that has to be installed too, such as the MicroG this build signs in through. */
+    val needs: String = "",
+    /** The project's page as the catalog names it. */
+    val page: String = "",
 ) {
-    val searchBlob: String by lazy(LazyThreadSafetyMode.NONE) {
+    /** Followed from Google Play by this person. It is in their Radar and nowhere else in the store. */
+    val isFromPlay: Boolean get() = id.startsWith("radar:play:")
+
+    /** Where the project lives, or empty. A name alone does not say which site it is on. */
+    val projectUrl: String
+        get() = when {
+            isFromPlay -> downloadUrl
+            repoSlug.isBlank() -> ""
+            page.startsWith("https://") && page.trimEnd('/').endsWith("/$repoSlug", ignoreCase = true) -> page
+            downloadUrl.startsWith("https://codeberg.org/", true) -> "https://codeberg.org/$repoSlug"
+            downloadUrl.startsWith("https://gitlab.com/", true) -> "https://gitlab.com/$repoSlug"
+            else -> "https://github.com/$repoSlug"
+        }
+
+    val searchBlob: String by lazy(LazyThreadSafetyMode.PUBLICATION) {
         "$name $author $summary $packageName $replacesLabel ${SearchMatcher.semanticTagsFor(this)}".lowercase()
     }
 }
@@ -368,7 +387,12 @@ data class ResolvedReleaseAsset(
     val fallbackDownloadUrl: String = "",
     /** Picked from the older releases, so a failed download must not be swapped for the newest. */
     val older: Boolean = false,
+    /** All the files, for an app that comes in several. */
+    val parts: List<ApkPart> = emptyList(),
 )
+
+@Immutable
+data class ApkPart(val name: String, val url: String, val sizeBytes: Long, val sha256: String)
 
 @Immutable
 data class SelfUpdateReleaseInfo(
@@ -402,6 +426,8 @@ data class FeedbackPromptState(
     val submitting: Boolean = false,
     val error: String? = null,
     val isManual: Boolean = false,
+    /** Opened from the hall of credits, so it asks about the app itself and for a name. */
+    val join: Boolean = false,
 )
 
 /**
@@ -409,7 +435,7 @@ data class FeedbackPromptState(
  * ensuring Store's Morphe filter and the dedicated Morphe tab show the exact same apps and counts.
  */
 object MorpheCatalog {
-    val CORE_COMPANION_IDS: Set<String> = setOf("microG-re", "morphe")
+    val CORE_COMPANION_IDS: Set<String> = setOf("microg-re", "morphe")
 
     fun isBlockedBuild(id: String, name: String): Boolean =
         id == "upm" ||
@@ -436,4 +462,14 @@ object MorpheCatalog {
 
     fun isStoreMorpheFilterMatch(app: HandsetAppItem): Boolean =
         app.id in CORE_COMPANION_IDS || isRunnableReleaseBuild(app)
+}
+
+/**
+ * What is installed. A patched app often keeps the name of the app it was made from, so [originals] are the packages
+ * whose copy is still the one its maker released. Those do not count as the patched app.
+ */
+data class OnPhone(val packages: Set<String> = emptySet(), val originals: Set<String> = emptySet()) {
+    fun hasOriginalOf(app: HandsetAppItem): Boolean = app.trustTier == TrustTier.UNOFFICIAL && app.packageName in originals
+
+    operator fun contains(app: HandsetAppItem): Boolean = app.packageName in packages && !hasOriginalOf(app)
 }

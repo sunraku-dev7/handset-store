@@ -78,8 +78,8 @@ fun DiagnosticSweepOverlay(
     }
 
     val progress = (stepIndex / 14f).coerceIn(0f, 1f)
-    val subDisplay = ((report.subscriptionCount * progress).toInt()).coerceAtMost(report.subscriptionCount)
-    val trackerDisplay = ((report.trackerAndBrowserCount * progress).toInt()).coerceAtMost(report.trackerAndBrowserCount)
+    val subDisplay = ((report.paidCount * progress).toInt()).coerceAtMost(report.paidCount)
+    val trackerDisplay = ((report.otherCount * progress).toInt()).coerceAtMost(report.otherCount)
     val cleanDisplay = ((report.alreadyUpgradedCount * progress).toInt()).coerceAtMost(report.alreadyUpgradedCount)
 
     // Window of 5 real scanned package names scrolling fast
@@ -142,9 +142,9 @@ fun DiagnosticSweepOverlay(
 
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 TelemetryCounterRow("DEVICE", report.deviceDisplay, HandsetColors.InkPrimary)
-                TelemetryCounterRow("SUBSCRIPTION APPS", "$subDisplay FOUND", if (subDisplay > 0) HandsetColors.SignalOrange else HandsetColors.TrustVerified)
-                TelemetryCounterRow("TRACKERS & BROWSER", "$trackerDisplay FOUND", if (trackerDisplay > 0) HandsetColors.CatDeGoogle else HandsetColors.TrustVerified)
-                TelemetryCounterRow("ALREADY UPGRADED", "$cleanDisplay CLEAN", HandsetColors.TrustVerified)
+                TelemetryCounterRow("PAID APPS", "$subDisplay FOUND", if (subDisplay > 0) HandsetColors.SignalOrange else HandsetColors.TrustVerified)
+                TelemetryCounterRow("OTHER APPS TO SWAP", "$trackerDisplay FOUND", if (trackerDisplay > 0) HandsetColors.CatDeGoogle else HandsetColors.TrustVerified)
+                TelemetryCounterRow("ALREADY SWAPPED", "$cleanDisplay DONE", HandsetColors.TrustVerified)
             }
 
             Spacer(Modifier.height(18.dp))

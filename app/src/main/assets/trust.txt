@@ -1,0 +1,1437 @@
+2048-open-fun-game		44735b394aba	at
+2fas-android		b1950ed556e1	
+aaaaxy		aae0be2a6590	at
+aaad		a26a4cd742df	
+aard-2		501c5880c5b4	at
+ab-download-manager		895deca5e035	
+ablemusicplayer		e5f3126b1484	
+acalendar-morphe	binarymend	637c226c67ae	
+acalendar-morphe	hxreborn	f7ebda591f43	
+accrescent		067a40c4193a	
+accuweather-morphe		f7ebda591f43	
+acode		87d9cf785f53	at
+actionnotch-morphe		f7ebda591f43	
+activity-launcher		76add486a275	at
+activity-manager		b7db162cb750	at
+ad-free		006c2fcf0a97	vat
+ad-silence		ce85a4f2d43f	vat
+adaptive-theme		1a21e8104bce	vat
+adaway		d647fdac4296	at
+adguard-content-blocker		bdcc3c69c26d	at
+adguard-morphe		637c226c67ae	
+adns		194917a53d1c	v
+adobe-lightroom-morphe		637c226c67ae	
+adobeacrobat-morphe		637c226c67ae	
+adobescan-morphe		f7ebda591f43	
+advanceddownloadmanager-morphe		f7ebda591f43	b
+aegis-authenticator		c6db80a8e14e	vat
+aerial-views-screensaver		383b3b2df6d2	
+aerium-browser-core		bded2812df1d	
+afreerdp		b10856928c4c	vat
+afwall		715e26c1254e	at
+agenui		7eed58891e90	
+agora		5de26f263163	vat
+ai-hub		71f852084c89	vat
+aigroupapp		9f02af2ded27	
+airguard		98b9e18918db	a
+airhand		013d3c0fcb7b	
+airplanes-live-flight-tracker		63866b8aa69d	v
+airplay-server		64ca1fa39ddf	vat
+albosaveorganize-morphe		f7ebda591f43	
+aliasvault		7a65d1cc8568	at
+aliexpress-morphe	hxreborn	f7ebda591f43	bc
+aliexpress-morphe	quantro100	637c226c67ae	
+alkaa		ba1222d5d0c9	
+amarok		892283816c4d	vat
+amaze-file-manager		aff656d7ca84	vat
+amazonindia-morphe		f7ebda591f43	bc
+amazonshopping-morphe		f7ebda591f43	bc
+amber		e8ab8c69333b	at
+amethyst		c2d0aa86bcb6	vat
+anchor-notes		bd687e69f094	
+andbible		8bf5168a0194	at
+andcode		f036e07002d8	vat
+androbd		60d7575f56e8	vat
+android-code-studio		7798c2c51a1f	
+android-ip-camera		1111be81c861	vat
+android-native-root-detector		63c5c229ebd0	
+androidaps		40d295c2aae2	
+androidmic		34b2b2dc7773	vat
+aneko-reborn		7e54674582b3	vat
+anemo		0b264e1331f9	vat
+anihyou		996ce09e45e3	vat
+anikku		cbec121aa82e	
+animestream		8c3b854c81ee	
+animity		e9addbe2524c	
+anizen		0ec88734f379	
+ankidroid		2071534f0f4b	at
+anlinux		507c1f5838ad	vat
+another-notes-app		2f579d5e0989	at
+another-widget		2680cfd4d501	
+antennapod		179430565a4a	vat
+anthology		e1bd86066830	v
+antigem		ccf2c681063b	
+antisplit-m		f9500bafce43	
+anubis		14c61d751b3b	
+anx-reader		fa1ac5a60c5b	at
+anyapk		bc3339d88403	
+anymex		5aa562ee8aaf	
+anysoftkeyboard		b826547aa579	at
+anytime-podcast-player		f02b7519e401	vat
+anytype-kotlin		890b65c406e8	
+anywherelan		74dd8b2638f7	vat
+apatch		d71dadc0ca07	v
+apk-explorer-editor		b4a4ed79c28a	vat
+apkupdater		7294a15b12ef	v
+aplayer		c7cf0940ef65	v
+apm		3b7f5361748f	t
+app-manager		320c0c0fe8ce	vat
+appflowy		52edfb935f40	
+appsales-morphe		f7ebda591f43	
+appteka		a0443150b6dd	v
+appvolmgr		74cdd6422595	v
+arcanechat-private-messenger		a2ed516babc5	vat
+archivetune		6269f57ae152	
+arcile		4fd93dce721c	
+arcticons		299bb9312e39	vat
+ardp-free		8da46e51384b	v
+ares		475baf431b16	vat
+aria-for-misskey		b47f49781b7d	vat
+aria2app		7f9997203b81	vat
+arman-vpn-client		3fe60b0df1b9	
+armsx3		f942d6bbcf5c	
+arrmatey		766224eac5df	vat
+artefact		92fa506003c3	vat
+ashell		dc4217203a72	vat
+asoft-ios-android		d412a33bde75	
+astra-crypt		6964aa59abfa	v
+astra-mobile		a23178008927	
+at4klauncher-morphe		637c226c67ae	
+athan-morphe		f7ebda591f43	bc
+athena		3dac74ea57cb	at
+athena-sebaubuntu		3d3d6d87be3c	vat
+atmo-engine		f6e6ea56e6cd	at
+atrium		5ebad1ff2f9c	vat
+atvtools-morphe		f7ebda591f43	
+audio-recorder		6330eec27614	at
+audio-source		02f25f26fd68	vat
+audio-spectrum-analyzer		df8f63d30634	vat
+audire		29da10943162	v
+auditor		990e04f0864b	
+aurora-droid		b5315cb1906a	vat
+aurora-store		5c83c7672b92	va
+ausweisapp		b02ac76b50a4	at
+authnkey		bbf5d7bed82b	vat
+authpass		9aefb21e7aed	
+auto-dev			
+automate-morphe		f7ebda591f43	
+autopie		4cf76da7c537	vat
+autosync-morphe		f7ebda591f43	
+auxio		da84e2534c1a	at
+aves		f4794727e454	at
+avnc		c34e6f64500f	at
+axmanager		dc2a228f354d	
+azahar		5ba2563e0d13	
+backdrops-morphe		f7ebda591f43	
+badge-magic		b31029780400	at
+bangumi		8c3b2848b3ef	at
+bangumi-xiaoyvyv		eea324cf335f	
+bare-browser		ae2a0e7fb7a1	
+baresip		fecc79c20ab7	at
+basicsync		08f8267bbd88	vat
+batteryguru-morphe		637c226c67ae	
+bcr-gui		9fdfeabea89f	v
+betamaniac-morphe		f7ebda591f43	
+bettbox		9f7f0a57e3a2	
+bettervia		9d83742f70ba	
+bilimiao		d30ba38d50a8	vat
+binary-eye		dda921965057	at
+birday		3e02dfd71610	vat
+bitchat		3b03fa66a545	
+bitchord		b5895722346f	
+bitwarden		24e06c04c208	
+blazify		9e258aa00ad2	vat
+ble-radar		dcadddb8632d	vat
+blockads		229ea4958436	vat
+blockblast-morphe		f7ebda591f43	b
+blocker		4b9f7f5390a1	at
+bloomee		7df992b9643a	v
+bluesky		40058ec68a35	
+bluetoothkeyboardmouse-morphe		f7ebda591f43	
+bluewallet-bitcoin-wallet		f0573fec6d1a	
+boinc		1d83e2d056a1	vat
+book-s-story		a661a0c81f13	vat
+booming-music		971e4ea01b40	vat
+boostforreddit-morphe		f7ebda591f43	
+bowel		96cc5c59baba	
+box		8346b1a70d09	
+braincup		51db6caa954a	vat
+brave-browser		9c2db7051351	
+bravebrowser-morphe	heval99	f7ebda591f43	bc
+bravebrowser-morphe	kveld9	f7ebda591f43	
+breathly		5d255431cbff	vat
+breezy-weather		29d435f70aa9	vat
+brouter		d19e793ba69a	vat
+browser		85ca929ba5b7	at
+bubble		234ebfa74fee	vat
+buckwheat		2a9f9a890877	vat
+buddy		5d9ab7ef9518	vat
+buge-app-manager		4b0e44463305	vat
+bura		76c20914d191	vat
+butler		d6cc28fa61ef	
+bvd		176fa4ca4abf	at
+byair-morphe		f7ebda591f43	
+byebyedpi		77451075acea	
+c-geo		3db1dd8443b9	v
+cache-cleaner		28fa393354f1,dc6957da548f	vat
+cake-wallet		c54053ab0f10	
+calcyou		b3bc73b117df	vat
+calibraw		e28eab3d79d3	at
+calibre-web-companion		aafacf1ee48c	vat
+calm-morphe		f7ebda591f43	
+caloriecounter-morphe		f7ebda591f43	
+camera		6436b155b917	
+camerafilecopy		b9d144b64793	at
+camscanner-morphe		637c226c67ae	c
+canta		0a2640317c43	vat
+capcut-morphe	durgesh0505	f7ebda591f43	
+capcut-morphe	kveld9	f7ebda591f43	
+capcut-morphe	riky	f7ebda591f43	
+capod		6729f9de72b4	vat
+capturesposed		724069454af6	vat
+capy-reader		67437375a161	vat
+casio-g-shock-smart-sync		74d4edf6c0b5	at
+catima		d405cd69ede4	vat
+catshare		febb51ba2fd1	vat
+chaldea		323abd30aec1	
+change-detection		1e731cabeffe	at
+chatgpt-morphe		f7ebda591f43	bc
+chatmcp		2e55001c9282	
+cherry-studio		22cf5a9d731e	
+cherrygram		a9d5ba4a1aa0	
+chess		e0c0cbdeebe7	vat
+chesscom-morphe	hyzor	f7ebda591f43	
+chesscom-morphe	prathxm	f7ebda591f43	
+chesscom-morphe	quwis	f7ebda591f43	
+chill-list-tv-show-tracker		c248b65f3ef3	
+chitralaya-cloudgallery-app		f0a783ebe9ed	vat
+chocola		7ad65abb70c3	vat
+chogan		c3f70a1af8a4	vat
+chora		e9bb5b8ae10a	vat
+chromext		b10b03393e1f	v
+cifs-documents-provider		fc5fd8c43ce4	at
+circletosearch-app		f0a783ebe9ed	vat
+cirrus		7cb8326b359f	vat
+citymapper-morphe		f7ebda591f43	
+ciyue		cd22b5c47ac2	vat
+clash-meta-for-android		5f5571af767f	at
+clashmi		1c2f3e8b5c23	
+classipod		f1050844ee65	at
+clean-your-tv		eaf7af3867bb	vat
+cleanmytv		cf511447bac0	
+cleverkeys		3c70de8852fc	vat
+clintgecko		a903882df5b6	
+clipcascade		d058bcfae7c9	
+clippy		756f92c44ea9	
+clock		958ecbd23cf3	vat
+clock-you		b3bc73b117df	vat
+cloudflarewarp-morphe		f7ebda591f43	c
+cloudstream		9b4f6c87eeb7	
+code-lfa		e5eaff565c52	
+coffee		90431b465b44	at
+cofi		ce3af77abb25	at
+colorblendr		4af4ffa12ce9	vat
+colota		f1e0bbfeaaa1	vat
+columba		022b12204863	
+comaps		4894e8e69636	v
+commet		d7e3616dc3c3	
+commons		31c2603678df	vat
+compass		a9970530d946	at
+compressor		f053aa52fb8e	v
+conduit		1ec69a2e7750	
+conduit-gwitko		4ed20142cd62	vat
+connect-you		b3bc73b117df	vat
+connectbot		aa43746a4612,d24913b692db	at
+continuum		4f34bfd20cc4	
+conversations		9c2e57c85c27	vat
+converter-now		072303e8cfb7	at
+convx		8413d58068d7	
+copy-sms-code		832d24302aea	vat
+corepatch		c47e57eb8749	
+cpu-info		1a7057023b8e	vat
+cricbuzz-morphe		637c226c67ae	b
+croc			at
+cromite		633fa41d8211	
+cryptomator		f7c3ec3b0d58	v
+curbox		c35601755756	vat
+currencies		3532ce86503f	vat
+customiuizer		0bec108ccfab	v
+cutecalc		fd2d95cdb348	vat
+da-translator		9d4ab3c7fdf9	at
+daily-you		b9a1e2b7dd63	vat
+dailyal		a9a2d626263a	at
+dankchat		bc77e88336e8	at
+danxi		8d3a9a8ec837	at
+databackup		7fb9ec207705	vat
+davx		b39e7b77ec85	vat
+de-bloater		b427a24788ce	vat
+de1984		bab21cbef4a2	vat
+deepr		fea819bc3aff	vat
+defyx-vpn		e8ab7e027cdd	
+dekusms		dee0522c2f17	vat
+delta		1bfce50143ea	v
+delta-chat		355be2c38ec6	at
+delta-icon-pack		e072d5b76d41	vat
+detoxdroid		9fcbbf26e5c8	at
+dextop		847833703f59	
+dhizuku		8934df3b402d	vat
+diary		48277c5c97d0	vat
+dicio-android		f3c6b6ddf4f4	at
+diktafon		aead234b9083	vat
+discord-morphe		f7ebda591f43	c
+discord-reseam		d6cfbe8b18a8	c
+disky		17eb5fe85b9d	vat
+dnsnet		d76f6207d818	vat
+dolphin-emulator		4014f9169e3f	vat
+donotnotify		96b682e1a0e3	at
+dragon-launcher		63068d94e01e	vat
+drawpile		0af2ce71188e	at
+droid-ify		ed8859c55af3	vat
+droid-pad		cec73bbafd52	vat
+droiddesk		74c93922d73d	
+droidfs		689b029758e6	at
+droidos-launcher		064cd7159f6a	at
+droidpod		4ac24d82b120	
+droidspaces-oss		ed9e2fec17cb	
+droidvm		8b071ee936ee	
+droidvnc-ng		79a7b6922e8a	at
+dropsauce		b84bc7c70a5c	at
+duckduckgo-privacy-browser		bb7bb31c573c	at
+dungeon-crawl-stone-soup		b1dd92dfda99	vat
+duolingo-morphe	hoodles	637c226c67ae	
+duolingo-morphe	hyzor	f7ebda591f43	
+e-passport-reader		4ee41f0eef8c	at
+easter-eggs		2e9e0ce7c37d	vat
+easy-diary		34fdd8aace2d	at
+easy-watermark		b3bf505957d1	vat
+easynotes		fce87da97f79	vat
+echo		cccdbf794b50	vat
+echo-music		20a46a808cb7	
+edge		caa26077cd14	
+edge-seek		fdfab44ae3e4	v
+editor		dc44ca63efa2	vat
+eglantine		9d09b2001be0	
+ehviewer			
+electrum-bitcoin-wallet		e543d576fa0f	vat
+element-classic		f3ff38d2e5a6	at
+element-x		c6db9b9c8cbd	at
+emufii		21ef2dd611e0	
+enforcedoze		50c3301e1819	vat
+ente-photos		35ed5681b70b	
+episteme		4d77f5574574	vat
+equalizer314		7a8368d18ad6	vat
+escape-launcher		5885e474344c	at
+essentials		85aa83a98620	
+etar		3f3176c3ce18	vat
+etchdroid-iso-to-usb-writer		b4f88540b92c	at
+etesync		16e801ca2e38	at
+every-door		16c81c743f75	at
+exclave		e9fe39e1ce25	vat
+exiferaser		d910867ce2cf	v
+exodus		c9a406bd8e61	vat
+eyecon-morphe		637c226c67ae	
+f-droid		43238d512c1e	vat
+f-droid-basic		ef7f822b7653	vat
+facebook-morphe	andrewliang25	f7ebda591f43	
+facebook-morphe	froggo	637c226c67ae	b
+facebook-morphe	hushfacebook	f7ebda591f43	
+facebook-reseam		d6cfbe8b18a8	bc
+facerwatchfaces-morphe		f7ebda591f43	c
+fadcam		999e27d8ee66	vat
+fadocx		3a4f17eace84	
+fairemail		e02067249f5a	vat
+fairemail-morphe		f7ebda591f43	at
+fairscan		820710961328	at
+faketraveler		fa1b47d62ebe	vat
+fast-n-fitness		97675404854a	vat
+fauxx		d6120013c441	at
+fcitx5		e4db1e9edff1	vat
+fdroid-morphe		f7ebda591f43	at
+fedilab		c3e653ab3009	at
+feeder		c5eeff224881	at
+feedflow		90efeb4f0423	vat
+ffshare		46d6406639d1	at
+fieldwatch		72f0da99823c	
+filament		4e858eb3437f	
+file-explorer-compose		830166b8bea6	v
+file-navigator		e22bed7909bc	vat
+filepipe		6437e8be9451	vat
+finamp		2061c5c9289c	at
+findroid		ecc12086dbdd	vat
+fing-morphe		637c226c67ae	
+fintunes		bf6b4d07c862	at
+firefox-translator		2b3806e745d8	vat
+firsty-morphe		f7ebda591f43	
+fitotrack		53cbfc6be712	at
+fladder		31a661819236	
+flare		187b976ae067	vat
+flare-flareteam		593188f2ff67	vat
+flashdim		ea78691cba41	at
+flauth		6f089f1171a0	vat
+flclash		2859e236b6c1	
+flectar-mail		bcb5c36dd869	
+flexify		011ee1a6e4e5	
+flicky		4aed2f691df6	vat
+flipkart-morphe		f7ebda591f43	
+flipper-mobile-app		fa558e0b11a8	at
+floccus-bookmark-sync		ffed2778ff07	vat
+florid		8486d1cb98e0	v
+florisboard		0b807164508e	vat
+flow		4322294ed4ca	v
+fluent-reader-lite		a65119f8e096	
+fluffychat-matrix-messenger		5edb5c4395b2	at
+flut-renamer		72ac99b3f32e	v
+flutter-catalog		e2a17037af3a	
+flutter-easy-refresh		e688d022479a	
+flutterunit		8ffbc9b1ad1b	
+flux		bdccca30ae93	vat
+fluxlinux		34f011660e5b	vat
+fluxtube		16a2748e22c3	v
+flying-carpet		b6b7891c141f	vat
+fokus-launcher		79351d7edaa5	vat
+foldcraftlauncher		be114d96613f	
+foldersync-morphe	hooman	637c226c67ae	
+foldersync-morphe	hyzor	f7ebda591f43	
+folkpatch		a9eba5b702eb	
+food-you		cd74b0aedd8e	vat
+forecastie			at
+forkgram		00aa6a469b94	vt
+fossify-calculator-beta		affdb124d3f4	vat
+fossify-calendar		affdb124d3f4	vat
+fossify-camera		affdb124d3f4	vat
+fossify-clock-beta		affdb124d3f4	vat
+fossify-contacts		affdb124d3f4	vat
+fossify-file-manager		affdb124d3f4	vat
+fossify-gallery		affdb124d3f4	vat
+fossify-keyboard-beta		affdb124d3f4	vat
+fossify-launcher		affdb124d3f4	vat
+fossify-messages		affdb124d3f4	vat
+fossify-music-player		affdb124d3f4	vat
+fossify-notes		affdb124d3f4	vat
+fossify-paint-beta		affdb124d3f4	vat
+fossify-phone		affdb124d3f4	vat
+fossify-voice-recorder-beta		affdb124d3f4	vat
+fosswallet		bf8af6d89e55	vat
+fractal		1a198f9f9633	
+frapp		a8165b58eb1f	
+fread		b8fef14580c6	at
+free-browser		b24eb3bfc0f4	vat
+freedium-app		1caab2e4e4c7	
+freeminer		c5f6623659f2	vat
+freeotp		ec54f194f75c	vat
+freeotp-helloworld1		8eda2356ad35	at
+freetube-android		4d9664daae8a	v
+frosty		422ab9ddb760	
+ftp-server		1141115127d2	vat
+fushi		a57b72ff506f	
+futo-keyboard		743fad5864ab	
+futon		ef48b22ef2c5	vat
+g-dealz		ac3cd0de2b9b	
+gadgetbridge		01cce9316fcb	vat
+gallery		b33f1926a54c	
+gallery-for-photoprism		e7da1b20559b	vat
+gama		e35846130752	vat
+gamenative		3f746fa67737,84f18931feba	
+gander		5b5cf64a9423	
+gcam-services-provider		357c243c84da	vat
+gem-wallet		b57d7024a923	vat
+geoshare		1b27b17a9df0	vat
+getfoss		7a547f8e58f6	
+geto		94a9d87cc8f0	vat
+github-morphe		637c226c67ae	
+gitnex-for-forgejo-and-gitea		c3896336d725	vat
+gitsync		f5cd024f134c	vat
+glmark2		f22875d7b822	vat
+gmail-morphe		f7ebda591f43	bc
+gmaps-wv		9f7f366e7e5c	vat
+godot-editor		a6dcbbcf7cfa	at
+goodreads-morphe		637c226c67ae	b
+goodtime		5f7228014459	vat
+google-photos-morphe	akashsriram	f7ebda591f43	
+google-photos-morphe	k4z3x0r	f7ebda591f43	
+google-photos-morphe	kasimeka	f7ebda591f43	
+google-photos-morphe	rushiranpise	f7ebda591f43	
+googlekeyboard-morphe		f7ebda591f43	
+googlemaps-morphe		f7ebda591f43	bc
+googlenews-morphe		637c226c67ae	
+googlephone-morphe	balu100	f7ebda591f43	
+googlephone-morphe	hooman	637c226c67ae	
+gopeed		70b6cba6a8c4	
+gotify		ec876eb96009	at
+gproxy		80b7795d2d55	vat
+gps-logger		7c4d9c5e0797	v
+gpslogger		04f1e3d59afb	at
+gpstest		67e04383a96a	vat
+gptassist		b707dbca61c2	vt
+gptmobile		ad787e4bf867	vat
+grace-launcher		fe5a57db8627	vat
+gramophone		f451197ad7b8	vat
+greenstash		5dfe06da0fe3	vat
+grid		ef681bd586c6	
+grit		0fe1b9f44a4d	vat
+grocy		17eefb619f64	at
+gsygithubappflutter		374ef6e428eb	v
+gymmane		3bc3a9b2f650	vat
+habit-maker		ea7195cfce63	vat
+habo		12c07be0332a	v
+hacki-for-hacker-news		48130ef874a2	at
+hail		17c2463c1e00	at
+hammer		66a4da23c900	vat
+handset-store		4c6dc2e32e2d	
+harmonic		fb12dbf6d069	v
+harmony-music		085109d2687d	
+hauk		6e85af77d74b	vat
+haven		ea03a3a70e1c	at
+hazel		0377e9c8352c	vat
+headwind-mdm-agent		7d58793d7c3e	vat
+heliboard		5ec0a5313aa4	vat
+helio		5a9b79cdf9df	vat
+hellochinese-morphe		637c226c67ae	
+hermes-mobile		b512258d20fd	vat
+hermit-morphe	lain	637c226c67ae	
+hermit-morphe	mwbra130	f7ebda591f43	
+hghub		cda610783fd3	
+hiddify		454bf1f622d0	
+holavpn-morphe		637c226c67ae	
+home-assistant		11194ba809b4	at
+home-medicine-cabinet		d5f652d2ec10	vat
+homedroid		6c88b998279b	
+http-request-shortcuts		260069207148	at
+httpsms		d0e8499a4af8	
+husi		55d8507c1b28	
+hwloc-lstopo		9ed9a2e78e80	vat
+hypatia		1b008d64bb95	v
+hyper-bridge		bb64189dcc8f	
+hyperrogue		f83f95b2eb5d	vat
+i2pd		fcc3c7349e22	at
+ibispaintx-morphe		637c226c67ae	
+iceraven-browser		9c0d22379f48	
+iconify		4af4ffa12ce9	v
+iconpacker-morphe		637c226c67ae	
+icsx		b39e7b77ec85	at
+ideamemo		d8a8aa7f138f	
+idle-fantasy		99a980a934cb	vat
+idroid		dbd0325a7548	
+idtech4a		4e156787540c	at
+iitc-ce-mobile		22c5495c669e	a
+ilovepdf-morphe		f7ebda591f43	
+image-toolbox		20d7689de087	vat
+imagevideodatefixer-morphe		f7ebda591f43	
+imd		37d3da6f421a	vat
+imdb-morphe		f7ebda591f43	bc
+immich		86c5c455dfaf	at
+infinity-for-reddit		6f1c3123d9b4	
+inkos		3b2dbdab77c9	v
+inshorts-morphe		f7ebda591f43	b
+inshot-morphe		637c226c67ae	
+instagram-morphe	brosssh	637c226c67ae	
+instagram-morphe	hushgram	f7ebda591f43	
+instagram-morphe	piko	f7ebda591f43	b
+instagram-reseam		d6cfbe8b18a8	b
+install-with-options		e6565e92740a	v
+installerx-revived		48260df784f9	
+internetspeedmeterlite-morphe		f7ebda591f43	bc
+intra		777d6de4161d	vat
+inure-app-manager		4a3f71114225	vat
+invizible-pro		977d4ca02ca0	vat
+ipvio-stream		e447a64b67fa	
+ir-blaster-remote		3ba2192df221	at
+ireader		f4527fa6edd6	
+ironfox		c5e291b5a571	
+ivpn		becd2e0ef458	at
+j2me-loader		de1bd54dfc5a	at
+jellybook		addf55f0360b	
+jellyfin-android		d881796ed2a6	vat
+jellyfin-for-android-tv		d881796ed2a6	vat
+jerboa		ea7195cfce63	vat
+jhentai		5b4464ee97d7	
+jiohotstar-morphe		f7ebda591f43	b
+jitsi-meet		41605393b4a0	vat
+joplin		48a1cf9201b9	vat
+jtx-board-journals-notes-tasks		8c524fe3cf6c	at
+june		e82101fcc220	vat
+just		3cb97dba57d3	at
+kahon		a40da80a59d1	at
+kai-9000		9963a272dc38	vat
+karing		cec8ad03d42f	
+kashcal		b0476c128828	vat
+kazumi		f4633dcf19ca	vat
+keep-alive		c45567b712d6	vat
+keepass2android		0bf8056d3a39	
+keepassdroid		692ed2f00824	at
+keepassdx		7d55b8af2103	vat
+kelivo		00cdebef7829	
+kernelsu		c371061b19d8	v
+kernelsu-next		79e590113c4c	
+key-mapper		2f41a816b8d6	t
+keypass		44697c7eff94	at
+keysync		8d122d05b340	
+kick-morphe		f7ebda591f43	bc
+kinestop-morphe		637c226c67ae	
+kiosk-satellite		2a77134ce11f	
+kiss-launcher		efc8223bd3cb	at
+kitchenowl		279fc916253b	at
+kitshn		5d1a9ad41624	vat
+kiwix		6dfbfc62e165	vat
+kizzy		006cf57063d2	v
+klick-r		286873f2e082	at
+klyx		7dbc58aa5b9d	
+kodi		13268f04efdc	vat
+koler		c1446c5c358e	at
+komelia		3017239956a7	at
+komi-store		b7f28e198e48	vat
+komikku		cbec121aa82e	
+komoot-morphe		637c226c67ae	
+koreader		fd492a4fe001	
+kori		a349f331542e	
+kotatsu-redo		ffd9c9910664	
+kototoro		572e4a38c90c	
+kreate		1bd03a8de5df	vat
+kurocat		9e3e8c30b80f	
+kvaesitso		bf65bbd61799	
+kwgt-morphe		f7ebda591f43	
+l-box		7987aec41d65	vat
+l-on		3e94e0c5894c	vat
+labcoat		5c5d79b4a2cc	vat
+lantern		108f612ae553	
+lasrecomp		121ad480fa92	
+lastwave-native		ed79fe6fd316	
+launcher		0b5ee04000b2	vat
+lavender-photos		b26e8acd20d2	vat
+lawnchair		47ac92631c60	
+lawnicons		747c3645b357	v
+leantype-keyboard		ac7360ae311a	vat
+legado		e2400519df26	
+legado-with-md3		ddc9ebf7c8a7	
+lemuroid		4fa1cb59ea4d	at
+les-pas		45b0be53dd8e	at
+let-me-downgrade		ad9f71bc93d2	vat
+letterboxd-morphe		f7ebda591f43	b
+levyra		90221b5db83e	vat
+libchecker		b12e1cfbfe28	vat
+libre-camera		6b4a9d5f5679	at
+librecuts-beta		b4781b178da1	vat
+libreon		27d30715ce31	
+librepods		b1b8511c0ff7	
+librera-reader		cdf4e1c31c41	at
+libretorrent		b088d472a980	at
+libretube		720c4fcecf73	vat
+lichess		5b624bbf9d72	at
+lifedots		62769cb98ce0	
+liftlog		a807c26c2174	
+lightcraft		7356d58ae344	vat
+lightnovelreader		a4dba6428027	vat
+linkedin-morphe	lokesh	f7ebda591f43	bc
+linkedin-morphe	michii	f7ebda591f43	
+linkhub		66c1797933ec	vat
+linkora		f3efd4da30e2	vat
+linux-command-library		01767ff92517	at
+linwood-butterfly		a8648637cac7	at
+liseur		394e04130244	vat
+lissen		1ae550ab712b	a
+listen-moe		534534910aff	
+litube		9e58a7bce79d	at
+livebridge		c3cbdd40041d	
+livegalgame		cb731d5ed396	vat
+livi		38524a109607	
+lnreader		fac61745dc09	
+local-dream		efb49ad49819	
+localgpt		8008f70a03d2	
+localsend		3220c353a73c	vat
+logcat-reader		f5c5a2bb5443	at
+logfox		741f819a4c21	vat
+logger		70ab61a64edb	vat
+logseq		e2ea95dfb01d	at
+lolisnatcher		e1b0cf8cf51b	v
+look4sat		a4f61decb4f0	at
+loop-habit-tracker		b2f2fa6f868b	at
+lotti		049b22919240	
+lspatch		b10b03393e1f	
+ltecleanerfoss		7a40d5ce5dc4	
+ltvlauncher		df819e5940a5	v
+luanti		5323d1a1b4f6	at
+luci-mobile		65258b784e16	v
+lulireddit		f3f3ebe362b5	
+luminawallpapers-morphe		637c226c67ae	
+lumo		a5769b88d3c5	vat
+lune		cc085cb3fe94	vat
+ma-pdf		176fcb252557	vat
+macless-haystack		50263e152d4f	
+macrodroid-morphe	paresh	637c226c67ae	
+macrodroid-morphe	rushiranpise	f7ebda591f43	
+magisk		b4cb83b4dad9	vat
+maglev		c8e15bd47fb3	
+maid		835ed22ed895	vat
+makeacopy		ae322d3fb71a	vat
+mako		8d29ccec70f0	vat
+markdown-editor		8d8c4d516d59	at
+markor		57d106d0cfa8	at
+mastodon		a3f19b26da3f	vat
+material-files		873b9b60c77c	at
+material-photo-widget		3a3630f5eb47	v
+materialious		881c3469cb54	vat
+materializr		093c8aa8c570	at
+mattermost-beta			at
+mauth		434396ba5f0d	at
+mbcompass		5a7910e22abe	vat
+med		be0f702188d8	
+medium-morphe		f7ebda591f43	
+medtimer		69bc7c72e499	vat
+meesho-morphe		f7ebda591f43	
+meetube		b2f94a9a0952	
+melonds-android		0493bb874928	
+memories		d1aa38b33405	vat
+mercurygram		1e73de100e26	t
+merriamwebsterdictionary-morphe		637c226c67ae	
+meshenger		45f09689356b	at
+meshtastic		a93b456568c1	vat
+messages		b8bfa22abacb	vat
+messenger-morphe	hushmessenger	f7ebda591f43	b
+messenger-morphe	rushiranpise	f7ebda591f43	
+messenger-reseam		d6cfbe8b18a8	bc
+metiq		66b3797da88c	vat
+metrodroid		4ac4b5b981b1	vat
+metrolist		e32c4f2efd7e	v
+microg-7		0b6c9515afb1	
+microg-re		0b6c9515afb1	
+micromathematics-plus		ad057be50682	at
+microsoftedge-morphe		f7ebda591f43	c
+microsoftswiftkey-morphe		637c226c67ae	c
+microsoftword-morphe	kveld9	f7ebda591f43	
+microsoftword-morphe	rushiranpise	f7ebda591f43	
+micts		21eddc00ff8b	
+mifare-classic-tool		5e0381acf0b2	at
+mihon		9add655a78e9	
+mika		11d822669d53,83a8dbc6ba68	
+mindustry		fbd07935ef2e	vat
+mindwtr		1a3e0ab42178	va
+minus		d4d41200a045	v
+missingcore-music		5d660be3b2d5	
+mj-pdf		61f9981ba0d6	vat
+mmrl		102c2579a177	v
+mobile-harness		d364b1edd80b	at
+mochy-music		76660fe9afde	
+moememos		fa36f1ca849f	vat
+molly		6aa80fdf4a8c	
+mona		bc409dacfbec	v
+monekin		37d999a89b82	
+money-manager-ex		e88fc4af5a6f	a
+moneymanager-morphe		637c226c67ae	
+monica		ee18951f09e8	
+monstermusic		d71ec62f1bbb	vat
+moodiary		3b040fea02f9	vat
+moonfin		7d00411fa20a	
+moonlight-game-streaming		d6ce3a4df150	at
+moonreader-morphe	binarymend	637c226c67ae	
+moonreader-morphe	hxreborn	f7ebda591f43	
+morphe		0b6c9515afb1	
+mousedroid		50cdcd3e18a3	v
+mp-manager		f9500bafce43	
+mpv-android		fae7f9d02385	at
+mpvex		68690654e3ee	v
+mpvrx		b7374d32aa32	
+mtg-familiar		de72f1db4c1f	vat
+mullvad-vpn		7be21930c3b4	at
+multi-launcher-home-screen		431361eebc9d	vat
+multiplatform-markdown-renderer		ed11b259e2a1	
+multivnc		6fdbe350e90b	vat
+murine-launcher		4ee045489a40	vat
+musicolet-morphe		f7ebda591f43	
+musicoletcastplugin-morphe		f7ebda591f43	
+musicrecognizer		a5a1dc1d78d7	at
+musify		a3fdd79dae93	v
+muzei		a51615040e46	vat
+muzza		c3e2d10fa7eb	
+my-expenses		cc73d1af732c	vat
+mybrain		5298666990bc	
+myexpenses-morphe		f7ebda591f43	at
+myfitnesspal-morphe	heval99	f7ebda591f43	
+myfitnesspal-morphe	hoodles	637c226c67ae	
+myne		5dfe06da0fe3	vat
+n-zik		b473991ec08a	vat
+nagram		88a8afe3ccbe	
+nagramxf		1a05a230b7d3	
+namida		cb8c070cbdb5	
+nanomuse		6ee1c9f37594	
+navit		733732d84e85	at
+nboard		f7d462ef9ef8	
+nearby-glasses		62453841a481	at
+nectarlink		c7c09a125ca5	
+neko		126b1f50861b	
+nekogram		5ce932b97019	
+neo-backup		c94f10243c14	vat
+neo-store		c5860146138b	vat
+neoqn		687a86c0b816	
+neostumbler		7f839ac7afc4	
+netguard		e4a260a2dce7	vat
+network-scanner		cf89913c18dc	vat
+network-survey		abf5ad2911fe	vat
+network-switch		0a7dd8e30ff8	v
+neutrinote-ce		c96d54fd8b05	vat
+newpipe		cb84069bd681	vat
+newpipe-bravepipeproject		2f0c31d07f70	
+newsblur		af3e76e90dbd	vat
+newtube		2ef99d76edfa	
+nextcloud		fb009522f65e	at
+nextcloud-deck		ea929cafc33a	vat
+nextcloud-news		882a21d5c7ad	at
+nextcloud-notes		3e25dd1288f6	at
+nextcloud-talk		fb009522f65e	at
+nextdns-manager		ae706ac9942e	at
+nexting		54d09917665e	
+nextplayer		d37cabf3676c	vat
+nfcgate		a47ca974d0e5	vat
+nga		c67a9941407c	at
+niagara-launcher-morphe		637c226c67ae	
+ning		114b2b5cde7d	vat
+ninjavpn-morphe		f7ebda591f43	
+nomorebackground		c4ed560e0980	at
+nononsense-notes		5e15c9c2e52b	vat
+nora		d377b8ae9a31	at
+notally		8048268f9dcb	vat
+notallyx		d214b6057b79	vat
+notely-voice		ebdd1d201b50	vat
+notesnook		d80383528a16	vat
+notesnook-morphe		f7ebda591f43	at
+nothingk		9196480bd9b6	v
+noutube		d377b8ae9a31	at
+nova-launcher-morphe	hoodles	637c226c67ae	
+nova-launcher-morphe	hyzor	f7ebda591f43	
+nova-launcher-morphe	springfurst	f7ebda591f43	
+nova-video-player		05af6804bcad	vat
+nowakelock		d86aeff598bc	vat
+ns-usbloader		e51e53e6b09c	at
+ntfy		6e145d7ae685	at
+nullgram		b5702d75ffb2	
+nuvio		1cba06fbdf97	
+nuvio-morphe		f7ebda591f43	
+nuviomobile-enhanced		67bf9a374826	
+nuviotv		1cba06fbdf97	
+nymvpn		3c98a016aa4f	vat
+oblivion-vpn		c58b45eaf71a	
+obs-blade		dacd5fe5e0e0	vat
+obtainium		b353601f6a1d	v
+obtainx		6437e8be9451	vat
+ocr		bcfa321c9fc0	at
+octi		34612657afae	v
+octodroid		f3cefa265d18	at
+octogram		9bd25f08e031	
+off-grid-ai		2a882a689a03	
+offlinegames-morphe		f7ebda591f43	
+oinkoin		0558a50c3590	at
+olauncher		a2bd5f2443fd	vat
+olib-mobile		82fb8f4fbf39	
+omalauncher		5a1dccf23ec0	
+omni-browser		254acce56af4	
+omni-notes		1c38a6911043	a
+omnivore		e74fc1ded5d7	
+onair-sdr		1489d70e9e6a	
+onebox		d9fae06e9084	vat
+onekey		f5cc38b706a5	
+oneos		37560f7ba9e8	
+open-android-backup-companion		bf78b5fd1639	v
+open-headunit		615bc3c7a748	
+open-pdf-studio		260f1ce47cb7	
+open-sstp-client		35a0107f1c39	v
+open-surge		68e408fa6562	at
+openbot		d1a5009c6510	
+opencalc		21050fd6d367	vat
+openclaw-android		e6f53e8e9e94	
+openclaw-android-assistant		3bce05f26b7b	
+openclaw-termux		80e0fde7377b	
+opendisplay		194831ed7736	
+opendocument-reader		afe76477a9e4	at
+opendroid		45e7e11c6476	
+openfoodfacts		fddfc653ad25	a
+opengym		0d22a49e1f60	
+openhab		cdcf6484f088	at
+opennutritracker		84e86074ec7e	
+openorienteering-mapper		a812195860d5	v
+openpods		17d0828f475a	vat
+openreads		db860418d61f	at
+openscale		c21c041939ed	at
+openscan		58c2f0a39850	v
+openscq30		b4593c2f98c1	v
+openshelf		e574aa49fb04	
+openspot-music-app		6517af6bdd2e	
+opentune		23e77142d7f0	
+openvpn-for-android		b26483ea68fb	at
+openwrt-manager		3392cdfde73b	vat
+orbot		a454b87a1847	
+organic-maps		b9c7ae79a5a9	at
+orgro		d9423d31b482	vat
+orgzly		f0bf5b9c3e48	
+orgzly-revived		6fc9c2e22d07	vat
+origin-player		128994d141a8	
+orion-viewer		911c13c400f1	at
+osmand		38294eaac95c	va
+osmtracker		ab661eca4607	at
+oss-documentscanner		0d10aa10e03a	v
+otraku		c457425b3509	v
+outertune		acdd871a3de2	vat
+outline		874c0b01b74c	vat
+overmorrow-weather		9a3c9557aaf3	v
+owncloud		a1b7bfc3cd5d	at
+owndroid		e5d5db176a74	v
+owntracks		1fc4de52d0da	vat
+owntv		e8fbd2f2f7d0	
+oxproxion		3f3af0c2b724	vat
+pachli		f0cd1f5cff49	vat
+package-manager		1bc999768774	at
+pairfree		338c33bcdcb8	vat
+pandora-morphe		637c226c67ae	b
+pano-scrobbler		9e68ab6bd611	v
+paperize		deda8675d637	vat
+paperknife		aee95e35a247	v
+paperknife-potatameister		6bad1d719a8b	vat
+paperless-mobile		55b18f9ca408	vat
+paranoid-s-pal		9b1c77a2063e	vat
+paseo		421698bdca5b	
+password-store		ca3ad7c5f990	vat
+path		5e4c3403e16c	vat
+payload-dumper		24cb175eab56	v
+pcapdroid		ca59622be5fe	vat
+pcapdroid-mitm		ac701125e653	v
+pdf-toolkit		3e870626be09	at
+pdfcraft		7356d58ae344	vat
+pdfviewer		eea4b37d46e3	
+pebrel		93587953edfe	
+pedometer		d64c08813ebc	
+pennywise		b6c4aa9f0376	at
+perfice		78e5bc9e4486	at
+peristyle		4a3f71114225	vat
+permission-manager-x		76f9e11c24ba	at
+permission-pilot		a9ad5c885501	vat
+persian-calendar		32a0cd7db7a5	at
+personaldnsfilter		71e7861746c1	at
+pho		27280cf9c6f4	
+phocid		ed20b176709c	vat
+phonebox		756909a22c89	
+phoneprofilesplus		3ef43286ba71	v
+phonograph-plus		01654eb9348b,5daca926c8e9	vat
+photo-editor		124b62c501b7	vat
+photok		b704a2d2d58a	vat
+photon-gallery		e63c2d20f979	
+phyphox		de2141760030	vat
+pi		aceaf837da71	v
+picocrypt-ng		e2f2a971231a	vat
+picsart-morphe	rushiranpise	f7ebda591f43	b
+picsart-morphe	waggbr	f7ebda591f43	
+pie-launcher		dda921965057	at
+pikatorrent		4397ded12ce5	
+piliplus		38a7f1047f60	
+pinepods		7007ea7ba23c	v
+pinky		7a0faaef3462	
+pinterest-morphe	browzomje	f7ebda591f43	bc
+pinterest-morphe	hushpinterest	f7ebda591f43	
+pinterest-reseam		d6cfbe8b18a8	b
+pipepipe		dec73429ce25	vat
+pipixiv		2ed0f436b521	vat
+pix-ezviewer		ac182023392a	at
+pixel-volte-patch		da952ed6afcd	
+pixel-wheels		8a8ff484fdd7	at
+pixelix		6a23d7a34702	vat
+pixelplayer		aaf401a3d9ae	
+pixelplayeross		5f38679ae4ce	vat
+pixez		932bc3027fd2	v
+pixiv-morphe	fripe070	637c226c67ae	
+pixiv-morphe	piracola	f7ebda591f43	
+plainapp		1ebcd416690e	at
+plant-it		0eb87fb7f22b	vat
+plexus		f02b66e8e618	vat
+plus-plus-battery		f56668591b5e	vat
+plusmessenger-morphe		637c226c67ae	bc
+plutotv-morphe		f7ebda591f43	b
+pocket-casts		ce0825f4ca78	
+pocket-paint		194b4b802554	at
+pocketcasts-morphe		f7ebda591f43	
+pocketpal-ai		f55acacb1015	
+pocketwhip-morphe		f7ebda591f43	b
+podaura		370ee0ac18f0	vat
+podcast-addict-morphe		637c226c67ae	
+podroid		6ce250ce670f	
+pokeclaw		e000d1d6555b	
+ponymusic		82aa7f7ab25b	
+potify		554e992b1a03	
+poweramp-morphe		637c226c67ae	
+ppsspp		19ed8afe0520	vat
+primitive-ftpd		7151ae6d56f1	at
+principia		45637639a699	at
+prism		cbc462bc32f2	
+privacium		5e4303afd0d8	v
+privacy-flip		67bd90caf57e	vat
+private-dns-quick-toggle		1347c51f78d0	v
+procraft		75c802d44872	
+productivity-system		693415944996	vat
+projectivylauncher-morphe		f7ebda591f43	c
+proton-mail		dcc9439ec1a6	
+proton-mail-morphe	dhrubonai	f7ebda591f43	
+proton-mail-morphe	hxreborn	f7ebda591f43	
+proton-mail-morphe	rushiranpise	637c226c67ae	
+proton-mail-morphe	satanmerde	f7ebda591f43	
+proton-vpn		dcc9439ec1a6	a
+proton-vpn-morphe	hoodles	637c226c67ae	a
+proton-vpn-morphe	hxreborn	f7ebda591f43	ac
+protonlumo-morphe		f7ebda591f43	at
+protonpass-morphe		f7ebda591f43	
+proxy-turn-vk-android		1f3c19094101	
+proxydroid		5248e388f642	
+proxypin		de58fd043d5b	
+pslab		88ed37abce4b	at
+punch-hole-download-progress		32b98dc709a7	vat
+puppygit		48a23ec089cb	v
+puzzle-games		5e4c3403e16c	at
+pysolfc		82a05e2c0a0e	vat
+qalculate		356f9980e2c8	vat
+qart		8e172bcb2504	
+qbitcontroller		366038e51ee4	vat
+qr-scanner		466d66dc058f	at
+qralarm		9d8890e19716	vat
+quick-search		2149d96b24b9	at
+quick-tile-settings		9766c5535715	vat
+quickdic		3cad6990cc8a	at
+quicknovel		9b4f6c87eeb7	
+quik		528b89a67e25	
+quillpad		3c2b48eeceed	vat
+quran		80773743b5ee	v
+quranapp		bd604d1f57e3	v
+quranify-morphe		f7ebda591f43	
+rain		213a67e48d6e	v
+rar-morphe		f7ebda591f43	
+rattlegram		b68ff5248273	v
+readera-morphe		f7ebda591f43	
+readest		652d11677612	
+readrops		fffa1bcfd262	at
+readyou		715696914a35,721e4043c439	at
+realsr-ncnn-android		e2e3af65108a	
+rebootnya		f28a4e14d2a2	v
+recurring-expense-tracker		3430fd44cfaf	vat
+reddit-morphe	adobo	f7ebda591f43	
+reddit-morphe	morphe	f7ebda591f43	bc
+reddit-reseam		d6cfbe8b18a8	bc
+redomi		d59a225e7165	vat
+redreader		d9496a86f995	at
+reef		3cc7dd92ee3c	v
+refra-iacobionut01		784605dd5075	vat
+reikai		b986734ccedf	
+remindme		9bea8b0910d9	vat
+remoteforandroidtv-morphe		f7ebda591f43	b
+repostore		dbddc76bf705	vat
+reseam-gmscore		b44f56e6f336	
+reseam-manager		5477950e7cc3	
+rethink-app		80e15f1ed5a1	at
+retro-music		873f9e49f6ee	at
+retroarch		f2b1eabcde44	vat
+revanced-manager		b6362c6ea788	
+revenge-manager		6be2a3551998	
+revengi-app		eba115d65774	v
+rex-player		9c71f2ac4efd	
+rf-analyzer		b67ae6476f61	vat
+rhvoice		10790273b7c5	vat
+rhythm		cb9045124f6f	vat
+ridmikkeyboard-morphe		f7ebda591f43	b
+rikardonemlopot-morphe		f7ebda591f43	
+rikkahub		2ab3ecd515c2	
+riplay		9762e9ab732b	vat
+ripple		927f7e38b6ac	vat
+rknhardering		4411856721b2	vat
+rme-pdf-scanner		0c55b1fb31e3	
+robosats		21a2cef69f8a	v
+robot36		f9e58904c451	at
+rocket-chat-reactnative		d41c48797ba4	
+roubao		91300ba10fd8	
+roxum-ide		a6ac926a54f1	
+rsaf		b2506499bea1	vat
+rssaid		d62b56c73667	at
+rtl-sdr-driver		000f4fff70ca	at
+rtranslator		7c6f9012c15f	
+ruffle		294d74ce86d1	vat
+rufin		a301198ec2b6	at
+rumble-morphe	hooman	637c226c67ae	
+rumble-morphe	lurk	f7ebda591f43	bc
+runnerup		6b1b9bf63d84	vat
+running-services-monitor		1eb447280255	vat
+rush		0fe1b9f44a4d	vat
+rustdesk		e92d44ba9b65	a
+saber		cc8fd688fa55	at
+safe-space		944169ad7bb4	vat
+samsungbrowser-morphe		f7ebda591f43	c
+samsunggallery-morphe		f7ebda591f43	c
+save-locally		2a0b90541cf2	vat
+schildichat-legacy		5d473a5169ef	vat
+schildichat-next		6612ade7e931	vat
+scrcpyforandroid		42f52b525154	v
+screenshot-tile		c1fc886a9128	vat
+screenstream		6a847e503791	at
+sd-maid-se		f490032be538	vat
+sdai		8974efc853e2	vat
+sdk-monitor		1e731cabeffe	at
+sdmaid2se-morphe	kveld9	f7ebda591f43	at
+sdmaid2se-morphe	paresh	637c226c67ae	at
+seafile		6e89bba340fc	at
+seal		4493582a4148	at
+seeker		73345e7d43fe	v
+sefirah		03abaaad6c5b	v
+sendfilestotv-morphe		f7ebda591f43	b
+sensor-server		cec73bbafd52	at
+seriesguide		340653f1df23	
+serverbox		5e8b245185aa	vat
+session		f2a0ecf70686	
+shader-editor		dda921965057	at
+shadowsocks		92416ea41664	at
+shattered-pixel-dungeon		d45f760b8960	vat
+shelf		3e2d6f2866c8	vat
+sherpa-ncnn		3521038192d5	
+sherpatts		ed934ec71b86	at
+shevery		f1673c7e4ecd	
+shirokhorshid-android		f2198d241b6c	
+shizako		515baf0c727f	at
+shizucallrecorder		9d3565f7c56e	vat
+shizuku		268b5590e868	v
+shizustore		e762ffc15d2f	va
+shizuwall		6dedbdd903c5	vat
+shonenx		c32cce3ee8cf	
+showcase		fff2ac2bbfea	vat
+showly		2fe87c92b196	v
+showly-morphe		f7ebda591f43	c
+sigma		93a28468b0f6	
+signal-android		29f34e5f27f2,4be4f6cd5be8	
+silence		006aff63e603	at
+silent-hill-pc		4ea3420582e0	
+silentnotes		c5ae2e601e53	v
+simon-tatham-s-puzzles		f71581ec7d70	at
+simple-keyboard		12f0750bf160	vat
+simple-notes-sync		42a1c613bbc6	vat
+simple-time-tracker		9f2241eaf78b	vat
+simplehook		15d6a5703f9d	
+simplenote		b026087f08da	
+simplex-chat		3c52c4fd3cad	at
+simplexray		7b78dbf42ed7	vat
+simpmusic		76c53bd813ae	vat
+sing-box		32250a4b5f3a	vat
+singcast		3c11109a1321	
+siyuan		187b9fcbe20f	vat
+sketchware-pro		a40da80a59d1	
+sky-map		6e7e3a74a4d7	at
+skyemu		15c1f0e5ecdf	
+skykeep		610a64506d95	
+skyphone		e8a9363ed3b6	
+skystream		5556cebb68f6	
+skytube		29c0c53e56fc	
+slimsocial-for-facebook		b643ac791272	at
+slint-viewer		eddd7a51dcb0	vat
+slipnet		daf191df7ace	
+smart-card-emulator		d062aaae9bae	vat
+smart-dock		518ec946cdfd	vat
+smart-edge		c0747f88d806	vat
+smart-launcher-6-morphe		637c226c67ae	
+smartscan		56d6cba6156a	vat
+smartspacer		f207a4a20b84	
+smarttube		109735aa24fe	
+sms-import-export		c105e6d96755	vat
+sms-to-url-forwarder		0b484c227778	at
+snaptick		682530974504	v
+sockstun		431ab1448593	vat
+sofascore-morphe		f7ebda591f43	bc
+solid-explorer-morphe		637c226c67ae	
+solipsism			at
+solomd		f617c2129639	
+songtube		5e0a11820203	v
+sonymusic-morphe		f7ebda591f43	
+sossoldi		1bc94d702fab	vat
+soulbeet		5bb67600c093	
+soundcloud-morphe	hoodles	637c226c67ae	c
+soundcloud-morphe	kondratjev	f7ebda591f43	
+soundcrowd		739d5cff68de	v
+spamblocker		7b1ce727856f	vat
+speedtest-morphe		f7ebda591f43	b
+spmp		38d400eb7d8f	
+spotify-morphe	pablobaro	f7ebda591f43	
+spotify-morphe	spicetify	f7ebda591f43	b
+spotube		38da7c142790	at
+squawker		39fbaeaff1d5	at
+standard-notes		f5dee5e65381	vat
+star		a40da80a59d1	
+stash		8e124695be83	
+status		64fd80527f62	va
+stealthcalc-secret-notes-calculator-app		c0130c826b60	
+stellar		1a60ac1cf0fd	
+stendhal-game		091c5dfaa7e0	vat
+stepsy		91e4cd099c31	vat
+stingle-photos		4fd883992b28	vat
+stradaos		1b8baec0fdb9	
+stratum		b975b325e4f3	v
+streak		27b548f18df7	vat
+stream-goat		4bd6323e9009	
+stream-tube-desktop		f244500e56c3	
+streamyfin		16d9fd71477f	
+street-complete		995ca1dc02bd	at
+stremio		59f97d0bea67	
+stride		a516348f1154	
+strongswan-vpn-client		fbedb4835370	vat
+strykerapp		5902e93660bf	
+studyontv		5c800ca4b199	
+subtracks		02da2cb7b821	at
+sukisu-nova		947ae944f3de	
+sumire-japanese-keyboard-lite-f-droid		ec676c30f05f	
+suntimes		8f72a91f270f	vat
+super-launcher		c92ced45bd5c	vat
+super-productivity		163c876b917d	at
+supertuxkart		326b6dc20bfe	at
+superx-video-downloader		e5f3cc13209b	vat
+swampattack-morphe		f7ebda591f43	b
+swampattack2-morphe		f7ebda591f43	b
+swiftbackup-morphe	byehi98	f7ebda591f43	
+swiftbackup-morphe	heval99	637c226c67ae	
+swiftslate		5e0746f51987	vat
+switchai		756f92c44ea9	
+symfonium-morphe		637c226c67ae	
+syncthing-android		d374b8de5057	vat
+synkplay		cfeed0f6458d	v
+syslog		b93a6e6edf6c	at
+table-habit		4a31e799063f	vat
+tachiyomij2k		cdd3b74db501	
+tachiyomisy		5286b9045443	
+tack		5c6c89e298e9	v
+tadami		403a300c55a8	
+tagspaces		c82d9443f539	v
+tailscale		5cdb295551bf	a
+tapbar		a2a687a144f8	vat
+tarnhelm		e507f8c1dfe0	at
+tasker-morphe		f7ebda591f43	
+taskmanager		8ad6b593b077	v
+tasks-org		9f78eeb27c90	at
+tawc		0b2262d221a9	vat
+teledrive		4af4ffa12ce9	
+telegram-reseam		d6cfbe8b18a8	b
+telegram-x		eb801a303294	at
+tellyscope		9ddc8225404a	
+tempus		b78501b934d0	vat
+terabox-morphe		f7ebda591f43	b
+termius-morphe		f7ebda591f43	
+termux		228fb2cfe908	vat
+termux-api		228fb2cfe908	vat
+termux-float		228fb2cfe908	vat
+termux-tasker		228fb2cfe908	vat
+termux-widget		228fb2cfe908	vat
+termux-x11		b6da01480eef	
+termuxhub		511696b7a4a2	vat
+tetherfusenet		cc6fec7d426e	v
+textbee		280d3c30f3ba	
+tg-ws-proxy		1db8f7a7d20c	vat
+tgmonet-theme		5ab8fb142ecf	v
+the-battle-for-wesnoth		3ff2fa4abe9a	vat
+theweatherchannel-morphe		f7ebda591f43	
+threads-morphe	chiggi	f7ebda591f43	bc
+threads-morphe	hushthreads	f7ebda591f43	
+threads-reseam		d6cfbe8b18a8	b
+threema-libre		0508b53ff102	vat
+throneforandroid		c53ec83b9a63	
+thumb-key		ea7195cfce63	vat
+thunder-for-lemmy		6192d8dd8705	v
+thunderbird-android		b6524779b3db	vat
+thysttv		7f8a843b9256	va
+tic-80		05c4629ef97c	at
+ticktick-morphe		f7ebda591f43	
+tiktok-lite-morphe	hushfeed	f7ebda591f43	
+tiktok-lite-morphe	kurageno8156	f7ebda591f43	
+tiktok-morphe	hushfeed	f7ebda591f43	
+tiktok-morphe	hxreborn	637c226c67ae	
+tiktok-morphe	icysymmetra	f7ebda591f43	
+tiktok-morphe	kveld9	f7ebda591f43	bc
+tiktok-reseam		d6cfbe8b18a8	b
+timelapsecam		c15bb4a8cce6	vat
+timeline-visualizer-original		9099f22e5ffb	
+timeplanner		8706f51a3665	vat
+timer-machine		efa5cfcab966	vat
+tine		41b7c0ed2890	at
+tiny-container		0645668e9ca2	
+titaniumbrowser-morphe		f7ebda591f43	
+today-stocks		9b16210a0ff9	vat
+todoist-morphe		637c226c67ae	
+tomato		07bef30581ba	vat
+toolkit-tiles		756f92c44ea9	
+torrent-search		629a46192b89	vat
+torrserve		6cbc24b62d7c	at
+tower-collector		a4d76d2e27d8	at
+track-graph		af1a0d859661	vat
+trackercontrol		7f48f7478163	v
+trackhop		21eadf268c72	vat
+tradingview-morphe		f7ebda591f43	bc
+traditional-t9		57f09ab8dcfe	vat
+traffic-light		5dc00106c77c	vat
+trail-sense		d3b7cbbc633f	at
+trakttv-morphe	hyzor	f7ebda591f43	
+trakttv-morphe	imxeren	f7ebda591f43	
+trakttv-morphe	proteus	f7ebda591f43	
+trale		a26e7b1bc19f	vat
+transdroid		0018eeb2edf5	at
+transfer		c437518abbc8	v
+translate-you		b3bc73b117df	vat
+transportr		663743a0e4d5	vat
+tremotesf		58d31abac7f7	at
+trifa		e4c876c7dc62	at
+triliumdroid		37a80a0b7ae0	v
+trime		39f51b81bc3e	at
+trudido		83f4b7635506	at
+truecaller-morphe	bufferk	f7ebda591f43	
+truecaller-morphe	heval99	f7ebda591f43	bc
+truecaller-morphe	paresh	637c226c67ae	
+trustdevice-fingerprint		31ef11b9cb3b	v
+tsacdop		de1b0830e764	at
+tubi-morphe		f7ebda591f43	b
+tumblr-morphe		f7ebda591f43	b
+tuner		60ea8cc852cd	at
+tusky		9510eada78ea	at
+tutanota		b454c176f90a	at
+tv-bro		1e5124be7e7f	
+twindesk		51ea1dabf4b4	
+twine		e04b9411c5f1	v
+twire		6f088e0f2b23	at
+twitter-morphe	larry	f7ebda591f43	
+twitter-morphe	piko	f7ebda591f43	b
+twitter-reseam		d6cfbe8b18a8	bc
+tyr		5bae87767727	v
+uiautomator2		020a545ca25d	
+umihi-music		f1f83fa5ebf5	vat
+uncensored-local-ai-multiplatform		f08615249fae	
+unchained		e61eb9c3c94d	va
+unciv		7d6e6bea7681	at
+unexpected-keyboard		0fd96daf7a70	vat
+unicanta		b08333e17aa2	
+unicodepad		0d398f5bdbc8	at
+unifiedremote-morphe		f7ebda591f43	
+unipatcher		d7fd9058ef94	at
+unitto		b2d9938c97fa	at
+universal-installer		40e1d86c6228	vat
+universal-patch-manager		cfc997eba6d3	
+unstoppable-crypto-wallet		c1899493e440	at
+untracker		39186b0baff1	at
+upgradeall		7821d7693586	at
+urik-keyboard		1c116f879c3b	vat
+urlcheck		bf1b69c14da2	vat
+usagi		4c0bd9188836	vat
+usb-hid-client		2fb511247808	v
+usque-app		087cce9ace99	
+utag		f207a4a20b84	
+v2flyng		b7dc883e7678	
+v2ray-plugin		92416ea41664	at
+v2rayng		b7dc883e7678	
+vault-explorer		0bde9d3b0ee3	vat
+vcmi		26207925962c	at
+vector-pinball		0e7b403c101b	vat
+vectras-vm-android		87f0381574cb	
+vela		29938b485806	
+velune		efb09603a455	v
+vendetta		46ad2214096d	
+vendroid		e0d0c2297d1d	
+ventoid		a802e63697c4	at
+ventusky-morphe		637c226c67ae	
+vernet		8a60c6cd248e	at
+vespucci		47098a3f8d18	at
+veto		a15a5319480a	vat
+vheditor-android		c8b5ab1be31c	
+victoria-launcher		66af81f470aa	vat
+vivi-music		e0581bab0b93	v
+vix-morphe		f7ebda591f43	b
+vlc		80535be61eed	vat
+voice		11a4caee0ba3	vat
+voyager-for-lemmy		8b4d5cf69eaf	vat
+vpnhood-client		07491d8a6547	v
+vpnhotspot		724fffe17e11	
+vpnify-morphe		f7ebda591f43	
+vyxel-apps		dc35babb0ee2	
+waenhancer		524556f5a54c	
+waistline		3716b39a0711	at
+wall-you		b3bc73b117df	vat
+wallabag		ba0be9a56f80	at
+wallcraft-morphe		637c226c67ae	
+waller		88f54ea48f80	
+warpinator-for-android		35dc38f1e46f	vat
+watchwave		fc6338a369a9	
+waterfly-iii		b3b639d89f1b	vat
+wattz		c88e4eeb08c2	vat
+waze-morphe		f7ebda591f43	bc
+weathermaster		c97f592ad5a4	v
+web-to-app		9560c2ed104d	
+weblibre		8f526e1e53d6	at
+webvideocast-morphe		f7ebda591f43	
+webview-kiosk		2fe10de0ec70	vat
+weechat-android		1f4c4f34edd5	at
+weread		129481f210f7	v
+wg-tunnel		5204d82e766e	v
+wger-workout-manager		0462b37d33de	at
+whatsapp-morphe		f7ebda591f43	
+whatsapp-web-to-go		479362f1bce3	vat
+whatsappcleaner		0e72f41af20d	vat
+whisper		6190b7b09608	vat
+whisper-woheller69		22e38ad05e16	vat
+whitedns-android		60b38f804988	
+whobird		319b21566954	vat
+wholphin		e54fda99b452	
+whph-work-hard-play-hard		4b0de165375b	vat
+widgets-anywhere		2ed2e38cd7f5	v
+wifi-password-manager		34ffa2ee658f	vat
+wifi-widget		e22bed7909bc	vat
+wifianalyzer		17ea63a0601c	at
+wigle-wifi-wardriving-foss		699dbee59479	vat
+wikipedia		f540e937419a	a
+wikireader		07bef30581ba	vat
+windscribe		9fb357ca2d7f	at
+windscribevpn-morphe		f7ebda591f43	at
+wizestream		6773ba294b81	v
+wm-keyboard		d6c1f30a6116	vat
+wordpress		f2d7acc12614	
+wps-office-morphe		637c226c67ae	
+xcertplay		10e41088ad00	
+xcsoar		440df45beb7a	at
+xdyou		6ac4b42c92c3	vat
+xed-editor		8ad6b593b077	vat
+xiaomirecorder-morphe		f7ebda591f43	
+xiaomiscreenrecorder-morphe		f7ebda591f43	
+xime-ime		48f3d427d35d	vat
+xnotes		2164e552e10d	vat
+xodo-morphe		637c226c67ae	
+xplorefilemanager-morphe		f7ebda591f43	c
+xray		1658411ab977	vat
+xrecorder-morphe		637c226c67ae	
+xstreaming		43acc2ee39cc	
+xtmapper		387def27f381	v
+xtra		70f4c9d05103	a
+yagni-launcher		1eaea35caae6	vat
+yetcalc		d1870c695f5c	vat
+youtube-morphe	anddea	f7ebda591f43	
+youtube-morphe	lavinhoque33	f7ebda591f43	
+youtube-morphe	morphe	f7ebda591f43	b
+youtube-music-morphe	anddea	f7ebda591f43	
+youtube-music-morphe	lavinhoque33	f7ebda591f43	
+youtube-music-morphe	morphe	f7ebda591f43	b
+youtube-music-reseam		d6cfbe8b18a8	b
+youtube-reseam		d6cfbe8b18a8	b
+ytdlnis		263645cb5272	vat
+ytpro		a40da80a59d1	
+yubico-authenticator		3e21da5acaa8	at
+yukafoodcosmeticscanner-morphe		f7ebda591f43	
+yumebox		46814d06410c	
+zalo-morphe		f7ebda591f43	bc
+zangetsu		db5787f2bece	
+zapstore		99e33b0c2d07	
+zedsecure		38cecf37c0b9	
+zenconverter		7aead9c2476d	
+zenith		0b8277c43fab	v
+zest		812834f0a188	v
+zeus-wallet		2af8e20ac944	
+zfdang-android-touch-helper		874cc89bea9e	vat
+zipxtract		fff2ac2bbfea	v
+zorin-connect		590368b1e329	vat
+zulip		504d35e9b969	at

@@ -8,7 +8,12 @@ import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
-import androidx.datastore.preferences.preferencesDataStore
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.datastore.preferences.core.mutablePreferencesOf
+import androidx.datastore.preferences.preferencesDataStoreFile
+import androidx.room.ColumnInfo
 import androidx.room.Dao
 import androidx.room.Database
 import androidx.room.Entity
@@ -22,12 +27,62 @@ import androidx.room.Transaction
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import app.handset.store.data.model.CurrencyCatalog
+import androidx.datastore.preferences.core.Preferences
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import java.util.Locale
 
-private val Context.dataStore by preferencesDataStore(name = "handset_prefs")
+@Volatile
+private var settings: DataStore<Preferences>? = null
+private val settingsLock = Any()
+
+private val Context.dataStore: DataStore<Preferences>
+    get() = settings ?: synchronized(settingsLock) {
+        settings ?: applicationContext.let { app ->
+            PreferenceDataStoreFactory.create(
+                // A settings file damaged by a dead battery comes back from the copy; without this the app could not open again.
+                corruptionHandler = ReplaceFileCorruptionHandler { preferencesFrom(app.settingsCopy().all) },
+                produceFile = { app.preferencesDataStoreFile("handset_prefs") },
+            ).also { settings = it }
+        }
+    }
+
+private fun Context.settingsCopy() = getSharedPreferences("handset_prefs_copy", Context.MODE_PRIVATE)
+
+internal fun preferencesFrom(copy: Map<String, *>): Preferences = mutablePreferencesOf().apply {
+    copy.forEach { (name, value) ->
+        when (value) {
+            is Boolean -> this[booleanPreferencesKey(name)] = value
+            is Int -> this[intPreferencesKey(name)] = value
+            is Float -> this[floatPreferencesKey(name)] = value
+            is String -> this[stringPreferencesKey(name)] = value
+            is Set<*> -> this[stringSetPreferencesKey(name)] = value.filterIsInstance<String>().toSet()
+        }
+    }
+}
+
+/** Keeps a second copy of the settings, for as long as the app runs. */
+suspend fun keepSettingsCopy(context: Context) = context.dataStore.data.collect { prefs ->
+    val copy = context.settingsCopy().edit().clear()
+    prefs.asMap().forEach { (key, value) ->
+        when (value) {
+            is Boolean -> copy.putBoolean(key.name, value)
+            is Int -> copy.putInt(key.name, value)
+            is Float -> copy.putFloat(key.name, value)
+            is String -> copy.putString(key.name, value)
+            is Set<*> -> copy.putStringSet(key.name, value.filterIsInstance<String>().toSet())
+        }
+    }
+    copy.apply()
+}
+
+/** Raise it when the guide for people who updated has something new to show. */
+private const val NEW_GUIDE = 1
+
+/** How often the savings card shows that it can be swiped. */
+private const val SWIPE_HINTS = 3
 
 object PrefKeys {
     val CURRENCY = stringPreferencesKey("currency")
@@ -39,6 +94,12 @@ object PrefKeys {
     val SOUND_STYLE = stringPreferencesKey("sound_style")
     val APPEARANCE = stringPreferencesKey("appearance")
     val USE_SHIZUKU = booleanPreferencesKey("use_shizuku")
+    val USE_ROOT = booleanPreferencesKey("use_root")
+    val CHOOSE_PATCHES = booleanPreferencesKey("choose_patches")
+    val CHOSEN_BUILDS = stringPreferencesKey("chosen_builds")
+    val HELD_UPDATES = stringPreferencesKey("held_updates")
+    val UPDATE_SOURCES = stringPreferencesKey("update_sources")
+    val WIFI_QUEUE = stringPreferencesKey("wifi_queue")
     val UNOFFICIAL_ACK = booleanPreferencesKey("unofficial_ack")
     val INCLUDE_UNOFFICIAL_IN_TOTAL = booleanPreferencesKey("include_unofficial_total")
     val VIRUSTOTAL_API_KEY = stringPreferencesKey("virustotal_api_key")
@@ -46,14 +107,30 @@ object PrefKeys {
     val LAUNCH_COUNT = intPreferencesKey("launch_count")
     val HANDLED_PROMPTS = stringSetPreferencesKey("handled_prompts")
         val VOTED_POLLS = stringSetPreferencesKey("voted_polls")
+    val UPDATES_TOLD = stringSetPreferencesKey("updates_told")
+    val RADAR_OFFERED = stringSetPreferencesKey("radar_offered")
+    val SWIPE_HINTS = intPreferencesKey("swipe_hints")
+    val RADAR_SEARCHED = stringPreferencesKey("radar_searched_days")
+    val SIDELOADED_PAGES = stringPreferencesKey("sideloaded_pages")
     val FEEDBACK_HANDLED_ID = stringPreferencesKey("feedback_handled_id")
     val APP_LANGUAGE = stringPreferencesKey("app_language")
     val ONBOARDED_SETUP = booleanPreferencesKey("onboarded_setup")
     val TUTORIAL_SEEN = booleanPreferencesKey("tutorial_seen")
+    val GUIDE_SEEN = intPreferencesKey("guide_seen")
     val SATISFIED_UPDATES_JSON = stringPreferencesKey("satisfied_updates_json")
     val THEME_STYLE = stringPreferencesKey("theme_style")
     val ABI_PREFERENCE = stringPreferencesKey("abi_preference")
 }
+
+/** Phones sold with 4 GB of memory or less. Blur makes them stutter, so they start with the plain theme. */
+internal fun isWeakPhone(context: Context): Boolean {
+    val manager = context.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager ?: return false
+    val memory = android.app.ActivityManager.MemoryInfo().also(manager::getMemoryInfo)
+    return manager.isLowRamDevice || memory.totalMem < 4_000_000_000L
+}
+
+/** Held instead of a version: no updates at all for that app. */
+const val EVERY_VERSION = "*"
 
 class UserPreferences(private val context: Context) {
     private val defaultCurrency: String
@@ -117,7 +194,7 @@ class UserPreferences(private val context: Context) {
     }
 
     val themeStyleFlow: Flow<String> = context.dataStore.data.map { prefs ->
-        prefs[PrefKeys.THEME_STYLE] ?: "liquid_glass"
+        prefs[PrefKeys.THEME_STYLE] ?: if (isWeakPhone(context)) "opaque" else "liquid_glass"
     }
 
     val abiPreferenceFlow: Flow<String> = context.dataStore.data.map { prefs ->
@@ -141,6 +218,8 @@ class UserPreferences(private val context: Context) {
             if (!themeStyleId.isNullOrBlank()) {
                 it[PrefKeys.THEME_STYLE] = themeStyleId
             }
+            // A new person gets the whole guide, not the short one for people who updated.
+            if (it[PrefKeys.ONBOARDED_SETUP] != true) it[PrefKeys.GUIDE_SEEN] = NEW_GUIDE
             it[PrefKeys.ONBOARDED_SETUP] = true
         }
     }
@@ -234,6 +313,33 @@ class UserPreferences(private val context: Context) {
     suspend fun handledPromptIds(): Set<String> =
         context.dataStore.data.first()[PrefKeys.HANDLED_PROMPTS].orEmpty()
 
+    /** The updates the last notification was about. */
+    suspend fun updatesTold(): Set<String> = context.dataStore.data.first()[PrefKeys.UPDATES_TOLD].orEmpty()
+
+    suspend fun setUpdatesTold(updates: Set<String>) {
+        context.dataStore.edit { it[PrefKeys.UPDATES_TOLD] = updates }
+    }
+
+    /** Package to the day a search last found no project for it. */
+    suspend fun radarSearched(): Map<String, String> =
+        decodeSatisfiedMap(context.dataStore.data.first()[PrefKeys.RADAR_SEARCHED].orEmpty())
+
+    suspend fun markRadarSearched(packages: Set<String>, day: Long) =
+        editMap(PrefKeys.RADAR_SEARCHED) { map -> packages.forEach { map[it] = day.toString() } }
+
+    /** The apps the store put into Radar by itself, and those someone took out of it. */
+    suspend fun radarOffered(): Set<String> = context.dataStore.data.first()[PrefKeys.RADAR_OFFERED].orEmpty()
+
+    suspend fun markRadarOffered(packages: Set<String>) {
+        context.dataStore.edit { it[PrefKeys.RADAR_OFFERED] = it[PrefKeys.RADAR_OFFERED].orEmpty() + packages }
+    }
+
+    /** Package to the project its file came from. The key was checked, and an update cannot change it. */
+    suspend fun sideloadedPages(): Map<String, String> =
+        decodeSatisfiedMap(context.dataStore.data.first()[PrefKeys.SIDELOADED_PAGES].orEmpty())
+
+    suspend fun rememberSideloadedPage(packageName: String, url: String) = editMap(PrefKeys.SIDELOADED_PAGES) { it[packageName] = url }
+
     suspend fun votedPollIds(): Set<String> = context.dataStore.data.first()[PrefKeys.VOTED_POLLS].orEmpty()
 
     suspend fun markPollVoted(promptId: String) {
@@ -246,6 +352,31 @@ class UserPreferences(private val context: Context) {
 
     val tutorialSeenFlow: Flow<Boolean> = context.dataStore.data.map { prefs ->
         prefs[PrefKeys.TUTORIAL_SEEN] ?: false
+    }
+
+    /** True once after an update that has a guide to its new things. New people get the full guide instead. */
+    suspend fun takeNewGuide(): Boolean {
+        var show = false
+        context.dataStore.edit {
+            show = (it[PrefKeys.GUIDE_SEEN] ?: 0) < NEW_GUIDE && it[PrefKeys.ONBOARDED_SETUP] == true
+            it[PrefKeys.GUIDE_SEEN] = NEW_GUIDE
+        }
+        return show
+    }
+
+    /** True the first few times, until someone has swiped the savings card away and so knows that it moves. */
+    suspend fun takeSwipeHint(): Boolean {
+        var show = false
+        context.dataStore.edit {
+            val shown = it[PrefKeys.SWIPE_HINTS] ?: 0
+            show = shown < SWIPE_HINTS
+            if (show) it[PrefKeys.SWIPE_HINTS] = shown + 1
+        }
+        return show
+    }
+
+    suspend fun endSwipeHints() {
+        context.dataStore.edit { it[PrefKeys.SWIPE_HINTS] = SWIPE_HINTS }
     }
 
     suspend fun markTutorialSeen() {
@@ -265,6 +396,51 @@ class UserPreferences(private val context: Context) {
             val current = decodeSatisfiedMap(prefs[PrefKeys.SATISFIED_UPDATES_JSON].orEmpty()).toMutableMap()
             current[packageName] = versionTag
             prefs[PrefKeys.SATISFIED_UPDATES_JSON] = encodeSatisfiedMap(current)
+        }
+    }
+
+    val useRootFlow: Flow<Boolean> = context.dataStore.data.map { it[PrefKeys.USE_ROOT] ?: false }
+
+    suspend fun setUseRoot(enabled: Boolean) {
+        context.dataStore.edit { it[PrefKeys.USE_ROOT] = enabled }
+    }
+
+    /** Off unless switched on: most people should never see patch makers' names. */
+    val choosePatchesFlow: Flow<Boolean> = context.dataStore.data.map { it[PrefKeys.CHOOSE_PATCHES] ?: false }
+
+    suspend fun setChoosePatches(enabled: Boolean) {
+        context.dataStore.edit { it[PrefKeys.CHOOSE_PATCHES] = enabled }
+    }
+
+    val wifiQueueFlow: Flow<String> = context.dataStore.data.map { it[PrefKeys.WIFI_QUEUE].orEmpty() }.distinctUntilChanged()
+
+    suspend fun editWifiQueue(change: (String) -> String) {
+        context.dataStore.edit { it[PrefKeys.WIFI_QUEUE] = change(it[PrefKeys.WIFI_QUEUE].orEmpty()) }
+    }
+
+    /** App id to the maker whose patched build the person picked. */
+    val chosenBuildsFlow: Flow<Map<String, String>> =
+        context.dataStore.data.map { decodeSatisfiedMap(it[PrefKeys.CHOSEN_BUILDS].orEmpty()) }.distinctUntilChanged()
+
+    suspend fun chooseBuild(appId: String, key: String) = editMap(PrefKeys.CHOSEN_BUILDS) { it[appId] = key }
+
+    /** Package to the version that was skipped, or [EVERY_VERSION] when the person wants no updates for it. */
+    suspend fun getHeldUpdates(): Map<String, String> =
+        decodeSatisfiedMap(context.dataStore.data.first()[PrefKeys.HELD_UPDATES].orEmpty())
+
+    suspend fun holdUpdate(packageName: String, version: String) = editMap(PrefKeys.HELD_UPDATES) { it[packageName] = version }
+
+    suspend fun releaseUpdate(packageName: String) = editMap(PrefKeys.HELD_UPDATES) { it.remove(packageName) }
+
+    /** Package to the id of the store app its updates come from, for apps the store has several builds of. */
+    suspend fun updateSources(): Map<String, String> =
+        decodeSatisfiedMap(context.dataStore.data.first()[PrefKeys.UPDATE_SOURCES].orEmpty())
+
+    suspend fun setUpdateSource(packageName: String, appId: String) = editMap(PrefKeys.UPDATE_SOURCES) { it[packageName] = appId }
+
+    private suspend fun editMap(key: Preferences.Key<String>, change: (MutableMap<String, String>) -> Unit) {
+        context.dataStore.edit { prefs ->
+            prefs[key] = encodeSatisfiedMap(decodeSatisfiedMap(prefs[key].orEmpty()).toMutableMap().also(change))
         }
     }
 
@@ -295,7 +471,7 @@ data class CachedAppEntity(
     val size: String,
     val repo: String,
     val downloadUrl: String,
-    val releaseKeyword: String,
+    @ColumnInfo(name = "releaseKeyword") val fileMatch: String,
     val cartridgeName: String? = null,
     val updatedAt: Long = System.currentTimeMillis(),
 )
@@ -340,15 +516,14 @@ data class RadarRepoEntity(
     val notes: String = "",
     val addedAt: Long = System.currentTimeMillis(),
     val lastCheckedAt: Long = 0L,
+    /** Part of a file's name, for projects that release several apps. */
+    @ColumnInfo(defaultValue = "") val assetFilter: String = "",
 )
 
 @Dao
 interface HandsetDao {
     @Query("SELECT * FROM cached_apps")
     fun observeCachedApps(): Flow<List<CachedAppEntity>>
-
-    @Query("SELECT * FROM cached_apps")
-    suspend fun getCachedApps(): List<CachedAppEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertApps(items: List<CachedAppEntity>)
@@ -389,6 +564,24 @@ interface HandsetDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun addBookmark(item: BookmarkEntity)
 
+    @Query("SELECT appId FROM plan_items UNION SELECT appId FROM bookmarks")
+    suspend fun savedIds(): List<String>
+
+    @Query("UPDATE OR IGNORE plan_items SET appId = :new WHERE appId = :old")
+    suspend fun renamePlanItem(old: String, new: String)
+
+    @Query("UPDATE OR IGNORE bookmarks SET appId = :new WHERE appId = :old")
+    suspend fun renameBookmark(old: String, new: String)
+
+    /** Whatever is still under the old id was already saved under the new one. */
+    @Transaction
+    suspend fun moveSavedId(old: String, new: String) {
+        renamePlanItem(old, new)
+        renameBookmark(old, new)
+        removePlanItem(old)
+        removeBookmark(old)
+    }
+
     @Query("DELETE FROM bookmarks WHERE appId = :appId")
     suspend fun removeBookmark(appId: String)
 
@@ -422,7 +615,7 @@ interface HandsetDao {
         CartridgeEntity::class,
         RadarRepoEntity::class,
     ],
-    version = 4,
+    version = 5,
     exportSchema = false,
 )
 abstract class HandsetDatabase : RoomDatabase() {
@@ -430,6 +623,11 @@ abstract class HandsetDatabase : RoomDatabase() {
 
     companion object {
         @Volatile private var instance: HandsetDatabase? = null
+
+        private val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) =
+                db.execSQL("ALTER TABLE `radar_repos` ADD COLUMN `assetFilter` TEXT NOT NULL DEFAULT ''")
+        }
 
         private val MIGRATION_3_4 = object : Migration(3, 4) {
             override fun migrate(db: SupportSQLiteDatabase) {
@@ -480,7 +678,7 @@ abstract class HandsetDatabase : RoomDatabase() {
                     context.applicationContext,
                     HandsetDatabase::class.java,
                     "handset_store.db",
-                ).addMigrations(MIGRATION_3_4)
+                ).addMigrations(MIGRATION_3_4, MIGRATION_4_5)
                     .fallbackToDestructiveMigration(true)
                     .build()
                     .also { instance = it }

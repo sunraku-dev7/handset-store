@@ -8,6 +8,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 
 object HandsetColors {
+    /** Tint for notifications, the same in both themes. */
+    val BrandBlue = Color(0xFF1487FC)
+
     // Set from the active theme: pure black for Liquid Glass, the Material 3 color roles for Material.
     var BgChassis by mutableStateOf(Color(0xFF000000))
         private set
@@ -25,14 +28,22 @@ object HandsetColors {
         private set
     var InkSecondary by mutableStateOf(Color(0xFF98989D))
         private set
-    var InkTelemetry by mutableStateOf(Color(0xFF6E6E73))
+    var InkTelemetry by mutableStateOf(Color(0xFF8A8A90))
         private set
-    var AccentBlue by mutableStateOf(Color(0xFF0A84FF))
+    /** Links, switches and what is selected. Plain ink in the store's own themes, so that [Lime] is the only colour. */
+    var Accent by mutableStateOf(Color(0xFFFFFFFF))
         private set
 
     /** Text and icons drawn on top of the accent. */
-    var OnAccent by mutableStateOf(Color(0xFFFFFFFF))
+    var OnAccent by mutableStateOf(Color(0xFF000000))
         private set
+
+    /** Only for getting an app and for money saved. */
+    var Lime by mutableStateOf(Color(0xFFC8F031))
+        private set
+    var OnLime by mutableStateOf(Color(0xFF121600))
+        private set
+    val LimeDim: Color get() = Lime.copy(alpha = 0.14f)
 
     /** Set together with the palette, so the fixed tokens below can follow it. */
     var isLight by mutableStateOf(false)
@@ -50,9 +61,12 @@ object HandsetColors {
         BorderActive = tone(0x2EFFFFFF, 0x2E000000)
         InkPrimary = tone(0xFFFFFFFF, 0xFF111114)
         InkSecondary = tone(0xFF98989D, 0xFF5F5F66)
-        InkTelemetry = tone(0xFF6E6E73, 0xFF8A8A90)
-        AccentBlue = tone(0xFF0A84FF, 0xFF0066D6)
-        OnAccent = Color(0xFFFFFFFF)
+        InkTelemetry = tone(0xFF8A8A90, 0xFF6B6B72)
+        Accent = InkPrimary
+        OnAccent = tone(0xFF000000, 0xFFFFFFFF)
+        // The bright one cannot be read on white.
+        Lime = tone(0xFFC8F031, 0xFF4B7A0B)
+        OnLime = tone(0xFF121600, 0xFFFFFFFF)
     }
 
     fun useMaterial(scheme: ColorScheme, light: Boolean) {
@@ -66,8 +80,10 @@ object HandsetColors {
         InkPrimary = scheme.onSurface
         InkSecondary = scheme.onSurfaceVariant
         InkTelemetry = scheme.outline
-        AccentBlue = scheme.primary
+        Accent = scheme.primary
         OnAccent = scheme.onPrimary
+        Lime = scheme.primary
+        OnLime = scheme.onPrimary
     }
 
     // Thermal paper receipt palette (used by Receipt sheet and PNG export)
@@ -78,8 +94,8 @@ object HandsetColors {
     val PaperStamp = Color(0xFFD9381E)
 
     // Semantic colors
-    val SignalOrange: Color get() = AccentBlue
-    val SignalOrangeDim: Color get() = AccentBlue.copy(alpha = 0.15f)
+    val SignalOrange: Color get() = Accent
+    val SignalOrangeDim: Color get() = Accent.copy(alpha = 0.15f)
     val TrustVerified: Color get() = tone(0xFF30D158, 0xFF1B7F37)
     val TrustVerifiedDim: Color get() = tone(0x1F30D158, 0x1F1B7F37)
     val TrustUnofficial: Color get() = tone(0xFFFF9F0A, 0xFFA85D00)
@@ -89,6 +105,9 @@ object HandsetColors {
     val CatDeGoogle: Color get() = tone(0xFF64D2FF, 0xFF00719F)
     val CatDeGoogleDim: Color get() = tone(0x1F64D2FF, 0x1F00719F)
     val CatCustom: Color get() = tone(0xFFBF5AF2, 0xFF8A3FB8)
+
+    /** Under a screenshot with white text on it, dark in both themes. */
+    val SpotlightBase = Color(0xFF141416)
 
     /** The back of a bottom sheet. */
     val BgSheet: Color get() = tone(0xFF0A0A0C, 0xFFF2F2F7)

@@ -79,7 +79,7 @@ fun SectionedScreen(
             title = title,
             actions = {
                 IosLiquidGlassCircleButton(onClick = onOpenSettings, size = 38.dp, contentDescription = "Settings") {
-                    Icon(Icons.Rounded.Settings, contentDescription = null, tint = HandsetColors.AccentBlue, modifier = Modifier.size(19.dp))
+                    Icon(Icons.Rounded.Settings, contentDescription = null, tint = HandsetColors.Accent, modifier = Modifier.size(19.dp))
                 }
             },
         )
@@ -130,7 +130,7 @@ internal fun RequiredAppsCard(
             apps.forEachIndexed { index, app ->
                 CleanAppStoreRow(
                     app = app,
-                    isInstalled = app.packageName.isNotBlank() && app.packageName in state.installedPackageNames,
+                    isInstalled = app in state.onPhone,
                     progress = state.downloadStates[app.id] ?: AppInstallProgress.Idle,
                     origin = origin,
                     horizontalPad = 16.dp,
@@ -190,7 +190,7 @@ fun CatalogShelfScreen(
         itemsIndexed(apps, key = { _, app -> app.id }) { index, app ->
             CleanAppStoreRow(
                 app = app,
-                isInstalled = app.packageName.isNotBlank() && app.packageName in state.installedPackageNames,
+                isInstalled = app in state.onPhone,
                 progress = state.downloadStates[app.id] ?: AppInstallProgress.Idle,
                 origin = "stores",
                 showDivider = index < apps.lastIndex,
@@ -219,7 +219,7 @@ internal fun StoreSearchPill(query: String, onQueryChange: (String) -> Unit, hin
         Icon(
             imageVector = Icons.Rounded.Search,
             contentDescription = null,
-            tint = if (query.isNotEmpty()) HandsetColors.AccentBlue else HandsetColors.InkSecondary,
+            tint = if (query.isNotEmpty()) HandsetColors.Accent else HandsetColors.InkSecondary,
             modifier = Modifier.size(19.dp),
         )
         Spacer(Modifier.width(9.dp))
@@ -228,7 +228,7 @@ internal fun StoreSearchPill(query: String, onQueryChange: (String) -> Unit, hin
             onValueChange = onQueryChange,
             singleLine = true,
             textStyle = HandsetType.Body.copy(color = HandsetColors.InkPrimary),
-            cursorBrush = SolidColor(HandsetColors.AccentBlue),
+            cursorBrush = SolidColor(HandsetColors.Accent),
             modifier = Modifier.weight(1f),
             decorationBox = { inner ->
                 Box(contentAlignment = Alignment.CenterStart) {

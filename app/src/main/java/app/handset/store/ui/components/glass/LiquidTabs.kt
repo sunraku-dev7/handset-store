@@ -98,7 +98,7 @@ fun <T> LiquidTabBar(
     if (tabs.isEmpty()) return
     val count = tabs.size
     val calm = LocalReducedMotion.current
-    val accent = HandsetColors.AccentBlue
+    val accent = HandsetColors.Accent
     val style = LocalAppThemeStyle.current
     val blurred = style.usesGlassBlur
     val refracts = style.usesLens

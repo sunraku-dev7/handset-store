@@ -212,7 +212,7 @@ fun HardwareKeyButton(
     if (LocalAppThemeStyle.current == AppThemeStyle.MATERIAL) {
         val clickSounds = LocalHandsetSounds.current
         val press = {
-            clickSounds?.play(HandsetSoundEvent.CLICK)
+            clickSounds?.play(HandsetSoundEvent.TAP)
             onClick()
         }
         val text: @Composable RowScope.() -> Unit = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) }
@@ -277,7 +277,7 @@ fun HardwareKeyButton(
             .then(
                 if (enabled) {
                     Modifier.clickable(interactionSource = null, indication = null) {
-                        sounds?.play(HandsetSoundEvent.CLICK)
+                        sounds?.play(HandsetSoundEvent.TAP)
                         onClick()
                     }
                 } else Modifier,

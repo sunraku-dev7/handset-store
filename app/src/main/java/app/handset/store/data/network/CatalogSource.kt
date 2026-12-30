@@ -5,10 +5,8 @@ import app.handset.store.BuildConfig
 /**
  * Catalog origin configuration.
  *
- * `handset.data.baseUrl` sets the repo URL (for example
- * `https://cdn.jsdelivr.net/gh/you/handset-data@data/`) serving `apps.json`,
- * `index.json`, `catalog/<pp>.hs1`, `versions/<pp>.json`, `detail/<aa>/<bb>.json`,
- * and `releases/<aa>/<bb>.json` for [app.handset.store.data.catalog.CatalogDataPlane].
+ * `handset.data.baseUrl` sets the address (for example `https://cdn.jsdelivr.net/gh/you/handset-data@data/`)
+ * whose `shelf/` folder holds the catalog, see [app.handset.store.data.catalog.Shelf].
  */
 object CatalogSource {
     private val configuredBase: String = BuildConfig.HANDSET_DATA_BASE_URL.trim()
@@ -59,7 +57,12 @@ object CatalogSource {
         addAll(expandGitHubMirrors(configuredLegacy, rawFirst = true))
     }.toList()
 
-    val dataMirrors: List<String> = owned
+    /** Raw GitHub first: jsDelivr can serve a branch file for hours after it changed. */
+    val shelfMirrors: List<String> = linkedSetOf<String>().apply {
+        addAll(expandGitHubMirrors(configuredBase, rawFirst = true))
+        addAll(expandGitHubMirrors(configuredLegacy, rawFirst = true))
+        normalizeBase(configuredBackup).takeIf { it.isNotEmpty() }?.let(::add)
+    }.toList()
 
     val mainMirrors: List<String> = owned
 }

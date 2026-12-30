@@ -1,5 +1,8 @@
 package app.handset.store.ui.components
 
+import app.handset.store.data.repo.CatalogRepository
+import app.handset.store.R
+import app.handset.store.BuildConfig
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.launch
@@ -17,7 +20,7 @@ import android.graphics.Bitmap
 import app.handset.store.data.model.AppThemeStyle
 import app.handset.store.ui.theme.LocalAppThemeStyle
 import java.net.URLEncoder
-import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -41,6 +44,9 @@ import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -49,6 +55,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -70,29 +77,22 @@ import coil3.size.Precision
 import java.util.Collections
 
 private val deadImages: MutableSet<String> = Collections.synchronizedSet(HashSet())
-private val PLAY_SIZE_TAIL = Regex("=[^/?#]+$")
 
-/**
- * Rewrites remote icon URLs to request lightweight 256px WebP thumbnails where supported.
- */
-fun optimizedImageUrl(url: String?, width: Int? = 256, height: Int? = 256): String {
-    if (url.isNullOrBlank()) return ""
-    if (url.startsWith("data:") || url.startsWith("file:") || url.startsWith("/")) return url
-    if ("googleusercontent.com" in url || "ggpht.com" in url) {
-        val base = if (PLAY_SIZE_TAIL.containsMatchIn(url)) url.replace(PLAY_SIZE_TAIL, "") else url
-        val dims = listOfNotNull(width?.let { "w$it" }, height?.let { "h$it" }).ifEmpty { listOf("w256", "h256") }
-        return "$base=${dims.joinToString("-")}-rw"
+private fun isGooglePicture(url: String) = "googleusercontent.com" in url || "ggpht.com" in url
+
+/** The same picture at the size it is shown. Google resizes its own pictures and wsrv.nl does the rest. */
+fun pictureAt(url: String?, width: Int?, height: Int?): String {
+    val link = url.orEmpty()
+    if (!link.startsWith("http")) return link
+    if (isGooglePicture(link)) {
+        // What follows the last "=" is the size asked for before.
+        val size = listOfNotNull(width?.let { "w$it" }, height?.let { "h$it" }, "rw")
+        return link.substringBeforeLast('=') + "=" + size.joinToString("-")
     }
-    val q = when {
-        width != null && width <= 256 -> 68
-        width != null && width <= 600 -> 78
-        else -> 82
-    }
-    return buildString {
-        append("https://wsrv.nl/?url=${URLEncoder.encode(url, "UTF-8")}&output=webp&q=$q&l=1&maxage=31d&n=-1")
-        width?.let { append("&w=$it") }
-        height?.let { append("&h=$it") }
-    }
+    val query = mutableMapOf("url" to link, "output" to "webp", "q" to "75", "maxage" to "31d", "n" to "-1", "l" to "1")
+    width?.let { query["w"] = "$it" }
+    height?.let { query["h"] = "$it" }
+    return query.entries.joinToString("&", "https://wsrv.nl/?") { (name, value) -> "$name=${URLEncoder.encode(value, "UTF-8")}" }
 }
 
 /**
@@ -100,8 +100,12 @@ fun optimizedImageUrl(url: String?, width: Int? = 256, height: Int? = 256): Stri
  * resizing proxy, which is kept for SVG and as a fallback. Play pictures are resized by Google itself.
  */
 fun iconSources(url: String): List<String> {
-    val proxied = optimizedImageUrl(url, 256, 256)
-    val viaProxy = url.substringBefore('?').endsWith(".svg", true) || "googleusercontent.com" in url || "ggpht.com" in url
+    // The store's own logo ships inside it, so it never depends on what the repository serves.
+    if (url.endsWith("/${CatalogRepository.HANDSET_STORE_REPO}/main/fastlane/metadata/android/en-US/images/icon.png")) {
+        return listOf("android.resource://${BuildConfig.APPLICATION_ID}/${R.drawable.ic_launcher_handset}")
+    }
+    val proxied = pictureAt(url, 256, 256)
+    val viaProxy = url.substringBefore('?').endsWith(".svg", true) || isGooglePicture(url)
     return (if (viaProxy) listOf(proxied, url) else listOf(url, proxied)).distinct()
 }
 
@@ -126,11 +130,46 @@ suspend fun prefetchIcons(context: Context, urls: List<String>) = withContext(Di
     }
 }
 
+// The main colour of each logo seen since the app started, by its address.
+private val iconColors = mutableStateMapOf<String, Color>()
+
+/** The colour a logo is remembered by: its pixels counted by how vivid they are. Null for a grey one. */
+private fun mainColor(logo: Bitmap): Color? {
+    var red = 0f
+    var green = 0f
+    var blue = 0f
+    var weight = 0f
+    val hsv = FloatArray(3)
+    for (row in 0 until 16) for (column in 0 until 16) {
+        val pixel = logo.getPixel(column * (logo.width - 1) / 15, row * (logo.height - 1) / 15)
+        if (android.graphics.Color.alpha(pixel) < 128) continue
+        android.graphics.Color.colorToHSV(pixel, hsv)
+        val counts = hsv[1] * hsv[2]
+        red += android.graphics.Color.red(pixel) * counts
+        green += android.graphics.Color.green(pixel) * counts
+        blue += android.graphics.Color.blue(pixel) * counts
+        weight += counts
+    }
+    // Less than this over 256 pixels is a grey logo with a coloured speck.
+    if (weight < 8f) return null
+    return Color(red / weight / 255f, green / weight / 255f, blue / weight / 255f)
+}
+
+/** Light in the colour of an app's logo, around where the logo is. It fades out by itself, so a page needs no edge for it. */
+fun Modifier.iconGlow(url: String, strength: Float = 1f): Modifier = drawBehind {
+    val color = iconColors[url] ?: return@drawBehind
+    val alpha = (if (HandsetColors.isLight) 0.16f else 0.26f) * strength
+    val center = Offset(size.width * 0.2f, size.height * 0.2f)
+    val radius = size.width * 0.8f
+    drawCircle(Brush.radialGradient(listOf(color.copy(alpha = alpha.coerceAtMost(0.6f)), Color.Transparent), center, radius), radius, center)
+}
+
 /** A picture that fills its whole square gets soft corners. One with a shape of its own is left as it is. */
-private object SoftSquares : Transformation() {
+private class SoftSquares(private val url: String) : Transformation() {
     override val cacheKey = "soft-squares"
 
     override suspend fun transform(input: Bitmap, size: coil3.size.Size): Bitmap {
+        if (url !in iconColors) mainColor(input)?.let { iconColors[url] = it }
         val right = input.width - 1
         val bottom = input.height - 1
         val square = listOf(0 to 0, right to 0, 0 to bottom, right to bottom)
@@ -168,7 +207,7 @@ fun FastRemoteIcon(
                 .data(sources[stage])
                 .size(256, 256)
                 .precision(Precision.INEXACT)
-                .transformations(SoftSquares)
+                .transformations(SoftSquares(url))
                 .build()
         }
         AsyncImage(
@@ -201,54 +240,42 @@ fun AppIconWell(
     isSharedTarget: Boolean = false,
     progress: AppInstallProgress? = null,
 ) {
-    val activeDl = progress?.isActiveDownload == true || progress is AppInstallProgress.Installing
-    val calm = LocalReducedMotion.current
-    var everDl by remember(app.id) { mutableStateOf(activeDl) }
-    if (activeDl && !everDl) everDl = true
-
-    val inset = if (calm || !everDl) {
-        if (activeDl) (sizeDp * 0.16f).dp else 0.dp
-    } else {
-        animateDpAsState(
-            targetValue = if (activeDl) (sizeDp * 0.16f).dp else 0.dp,
-            animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
-            label = "iconInset",
-        ).value
-    }
+    val busy = progress?.isActiveDownload == true || progress is AppInstallProgress.Installing
+    val stillness = if (LocalReducedMotion.current) snap<Float>() else MaterialTheme.motionScheme.fastSpatialSpec()
+    val scale by animateFloatAsState(if (busy) ICON_SCALE_IN_RING else 1f, stillness, label = "iconScale")
     Box(
         modifier = Modifier
             .sharedAppIcon(sharedKey, isTarget = isSharedTarget)
             .size(sizeDp.dp),
         contentAlignment = Alignment.Center,
     ) {
-        FastRemoteIcon(url = app.iconUrl, name = app.name, iconSize = (sizeDp.dp - inset * 2).coerceAtLeast(16.dp))
-        if (activeDl) {
-            val rawFrac = when (progress) {
-                is AppInstallProgress.Downloading -> if (progress.totalBytes > 0L) progress.fraction else 0f
-                is AppInstallProgress.VerifyingSignature -> 0.92f
-                is AppInstallProgress.Installing -> 0.98f
-                else -> 0f
-            }
-            val animFrac by animateFloatAsState(
-                targetValue = rawFrac.coerceIn(0f, 1f),
-                animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec(),
-                label = "iconWavyRing",
-            )
-            if (rawFrac <= 0f) {
-                CircularWavyProgressIndicator(
-                    modifier = Modifier.fillMaxSize(),
-                    color = HandsetColors.SignalOrange,
-                    trackColor = HandsetColors.BorderHairline,
-                )
-            } else {
-                CircularWavyProgressIndicator(
-                    progress = { animFrac },
-                    modifier = Modifier.fillMaxSize(),
-                    color = HandsetColors.SignalOrange,
-                    trackColor = HandsetColors.BorderHairline,
-                )
-            }
+        // Scaled when drawn, so the picture is not measured or loaded again while it moves.
+        Box(Modifier.graphicsLayer { scaleX = scale; scaleY = scale }) {
+            FastRemoteIcon(url = app.iconUrl, name = app.name, iconSize = sizeDp.dp)
         }
+        if (busy) DownloadRing(progress)
+    }
+}
+
+private const val ICON_SCALE_IN_RING = 0.68f
+
+/** Turns without an end while the size is unknown, and fills up once it is. */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun DownloadRing(progress: AppInstallProgress?) {
+    val done = when (progress) {
+        is AppInstallProgress.Downloading -> progress.fraction.takeIf { progress.totalBytes > 0L } ?: 0f
+        is AppInstallProgress.VerifyingSignature -> 0.92f
+        is AppInstallProgress.Installing -> 0.98f
+        else -> 0f
+    }
+    val shown by animateFloatAsState(done.coerceIn(0f, 1f), MaterialTheme.motionScheme.defaultSpatialSpec(), label = "downloadRing")
+    val whole = Modifier.fillMaxSize()
+    val (ink, track) = HandsetColors.SignalOrange to HandsetColors.BorderHairline
+    if (done > 0f) {
+        CircularWavyProgressIndicator({ shown }, whole, color = ink, trackColor = track)
+    } else {
+        CircularWavyProgressIndicator(whole, color = ink, trackColor = track)
     }
 }
 

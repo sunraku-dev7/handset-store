@@ -1,5 +1,6 @@
 package app.handset.store.ui.screens
 
+import app.handset.store.data.remote.friendlyError
 import androidx.compose.material3.Button
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -58,7 +59,7 @@ fun CommentsDialog(request: CommunityRequest, ui: AccountUiState, account: Accou
         error = ""
         runCatching { account.comments(request.id) }
             .onSuccess { comments = it }
-            .onFailure { error = it.message ?: "Couldn't load the comments" }
+            .onFailure { error = friendlyError(it, "Couldn't load the comments") }
         loading = false
     }
     LaunchedEffect(request.id) { load() }
@@ -70,7 +71,7 @@ fun CommentsDialog(request: CommunityRequest, ui: AccountUiState, account: Accou
             runCatching {
                 block()
                 load()
-            }.onFailure { error = it.message ?: "Something went wrong" }
+            }.onFailure { error = friendlyError(it, "Something went wrong") }
             sending = false
         }
     }
@@ -141,7 +142,7 @@ fun CommentsDialog(request: CommunityRequest, ui: AccountUiState, account: Accou
                             words = ""
                         }
                     },
-                ) { Icon(Icons.Rounded.Send, contentDescription = "Send", tint = HandsetColors.AccentBlue) }
+                ) { Icon(Icons.Rounded.Send, contentDescription = "Send", tint = HandsetColors.Accent) }
             }
         } else {
             Row(

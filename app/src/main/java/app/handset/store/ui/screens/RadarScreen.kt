@@ -1,90 +1,100 @@
 package app.handset.store.ui.screens
 
-import app.handset.store.ui.components.HandsetAlertDialog
+import androidx.compose.material3.OutlinedTextField
+import android.text.format.DateUtils
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.FileOpen
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.FileOpen
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.PhoneAndroid
+import androidx.compose.material.icons.rounded.Radar
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.SwipeToDismissBox
-import androidx.compose.material3.SwipeToDismissBoxValue
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
-import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.handset.store.data.local.RadarRepoEntity
+import app.handset.store.data.repo.FileApp
 import app.handset.store.data.model.HandsetAppItem
 import app.handset.store.data.radar.RadarDiscoveryPreset
+import app.handset.store.data.radar.RadarRepository
+import app.handset.store.data.repo.ReleaseLink
 import app.handset.store.engine.AppInstallProgress
-import androidx.compose.foundation.lazy.LazyListScope
-import app.handset.store.ui.components.ActionTileGrid
-import app.handset.store.ui.components.TileAction
+import app.handset.store.engine.InstalledAppMatch
 import app.handset.store.ui.HandsetUiState
+import app.handset.store.ui.components.ActionMenu
 import app.handset.store.ui.components.ActionPillVariant
+import app.handset.store.ui.components.ActionTileGrid
 import app.handset.store.ui.components.AppIconWell
+import app.handset.store.ui.components.FastRemoteIcon
+import app.handset.store.ui.components.HandsetAlertDialog
 import app.handset.store.ui.components.IosAppActionPill
-import app.handset.store.ui.components.IosGroupedCard
 import app.handset.store.ui.components.IosGroupedNavigationRow
-import app.handset.store.ui.components.IosLiquidGlassCircleButton
 import app.handset.store.ui.components.IosLiquidSwitch
 import app.handset.store.ui.components.IosProgressiveStatusBarBlur
-import app.handset.store.ui.components.LargeScreenHeader
 import app.handset.store.ui.components.StorePtrIndicator
+import app.handset.store.ui.components.TileAction
 import app.handset.store.ui.theme.HandsetColors
+import app.handset.store.ui.theme.HandsetDimens
 import app.handset.store.ui.theme.HandsetType
 import app.handset.store.ui.theme.LocalHandsetSounds
 import app.handset.store.ui.theme.LocalStrings
 import app.handset.store.ui.theme.ScrollTickEffect
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
+import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -92,32 +102,48 @@ fun RadarScreen(
     state: HandsetUiState,
     discoveryPresets: List<RadarDiscoveryPreset>,
     toAppItem: (RadarRepoEntity) -> HandsetAppItem,
-    onAddRepo: (url: String, customName: String, customPkg: String, includePre: Boolean) -> Unit,
+    onAddRepo: (url: String, customName: String, customPkg: String, includePre: Boolean, assetFilter: String?) -> Unit,
+    /** What following an address would give, without following it. */
+    onLookUp: suspend (url: String, includePre: Boolean, assetFilter: String) -> RadarRepoEntity?,
     onRefreshRadar: () -> Unit,
-    onTogglePreRelease: (RadarRepoEntity) -> Unit,
     onRemoveRepo: (String) -> Unit,
+    onRestoreRepo: (RadarRepoEntity) -> Unit,
     onOpenDetail: (HandsetAppItem, String) -> Unit,
     onInstall: (HandsetAppItem) -> Unit,
+    onUpdateAll: (List<InstalledAppMatch>) -> Unit,
     onCancelDownload: (String) -> Unit,
-    onOpenSettings: () -> Unit = {},
+    onFindSideloaded: () -> Unit,
     onInstallFile: (android.net.Uri) -> Unit = {},
 ) {
-    val sounds = LocalHandsetSounds.current
-    val str = LocalStrings.current
     val listState = rememberLazyListState()
     ScrollTickEffect(listState)
     val pickFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) onInstallFile(uri)
     }
     var showAddDialog by remember { mutableStateOf(false) }
+    var editing by remember { mutableStateOf<RadarRepoEntity?>(null) }
     var searchQuery by remember { mutableStateOf("") }
-
-    val filtered = remember(state.radarEntries, searchQuery) {
-        val q = searchQuery.trim().lowercase()
-        if (q.isEmpty()) state.radarEntries
-        else state.radarEntries.filter {
-            it.name.contains(q, true) || it.author.contains(q, true) || it.repoUrl.contains(q, true)
+    var removed by remember { mutableStateOf<RadarRepoEntity?>(null) }
+    LaunchedEffect(removed) {
+        if (removed != null) {
+            delay(5_000)
+            removed = null
         }
+    }
+
+    val entries = state.radarEntries
+    val searchable = entries.size > SEARCH_FROM
+    val shown = remember(entries, searchQuery, searchable) {
+        val q = searchQuery.trim()
+        if (q.isEmpty() || !searchable) entries
+        else entries.filter { it.name.contains(q, true) || it.author.contains(q, true) || it.repoUrl.contains(q, true) }
+    }
+    val updates = remember(state.installedMatches) { state.installedMatches.filter { it.hasUpdate && !it.isPendingBuild }.associateBy { it.app.id } }
+    // What needs a tap comes first, then what is on the phone, then what is only being watched.
+    val groups = remember(shown, updates, state.installedPackageNames) {
+        val (ready, rest) = shown.partition { it.id in updates }
+        val (here, watched) = rest.partition { it.packageName in state.installedPackageNames }
+        listOf("Updates" to ready, "Up to date" to here, "Not installed" to watched).filter { it.second.isNotEmpty() }
     }
 
     val showStatusBlur by remember(listState) {
@@ -141,335 +167,171 @@ fun RadarScreen(
             )
         },
     ) {
-        Box(modifier = Modifier.fillMaxSize()) {
-            // Suggestions lead only while nothing is followed yet.
-            val discover: LazyListScope.() -> Unit = {
-                item("radar_discover") {
-                    Text(
-                        text = "Discover Repositories",
-                        color = HandsetColors.InkPrimary,
-                        fontSize = 22.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = (-0.4).sp,
-                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
-                    )
-                    LazyRow(
-                        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        items(discoveryPresets, key = { it.repoUrl }) { preset ->
-                            val alreadyAdded = state.radarEntries.any { it.repoUrl.equals(preset.repoUrl, ignoreCase = true) }
-                            IosGroupedCard(
-                                modifier = Modifier
-                                    .width(248.dp)
-                                    .clickable(enabled = !alreadyAdded) {
-                                        onAddRepo(preset.repoUrl, preset.name, preset.packageName, false)
-                                    },
-                                cornerRadius = 20.dp,
-                            ) {
-                                Column(modifier = Modifier.padding(16.dp)) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Text(
-                                            text = preset.name,
-                                            color = HandsetColors.InkPrimary,
-                                            fontSize = 16.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                        Spacer(Modifier.width(8.dp))
-                                        IosAppActionPill(
-                                            label = if (alreadyAdded) "ADDED" else "TRACK",
-                                            variant = if (alreadyAdded) ActionPillVariant.DONE_GREEN else ActionPillVariant.SECONDARY_GRAY,
-                                            enabled = !alreadyAdded,
-                                            onClick = { onAddRepo(preset.repoUrl, preset.name, preset.packageName, false) },
-                                        )
-                                    }
-                                    Spacer(Modifier.height(6.dp))
-                                    Text(
-                                        text = preset.description,
-                                        color = HandsetColors.InkSecondary,
-                                        fontSize = 13.sp,
-                                        lineHeight = 18.sp,
-                                        minLines = 2,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    Spacer(Modifier.height(16.dp))
-                }
-            }
-            LazyColumn(
-                state = listState,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .hazeSource(screenHaze),
-                contentPadding = PaddingValues(bottom = 128.dp),
-            ) {
-                item("radar_actions") {
-                    ActionTileGrid(
-                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
-                        actions = buildList {
-                            add(TileAction("Add repo", Icons.Rounded.Add, active = true) { showAddDialog = true })
-                            add(TileAction("Install a file", Icons.Rounded.FileOpen) { pickFile.launch(arrayOf("*/*")) })
-                            if (state.radarEntries.isNotEmpty()) {
-                                add(TileAction("Refresh", Icons.Rounded.Refresh, onClick = onRefreshRadar))
-                            }
-                        },
-                    )
-                    Spacer(Modifier.height(8.dp))
-                }
-
-                if (state.radarEntries.isNotEmpty()) {
-                    item("radar_search") {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 20.dp, vertical = 4.dp)
-                                .height(42.dp)
-                                .clip(CircleShape)
-                                .background(HandsetColors.InkPrimary.copy(alpha = 0.10f))
-                                .border(0.5.dp, HandsetColors.InkPrimary.copy(alpha = 0.12f), CircleShape)
-                                .padding(horizontal = 15.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(Icons.Rounded.Search, contentDescription = null, tint = HandsetColors.InkSecondary, modifier = Modifier.size(19.dp))
-                            Spacer(Modifier.width(9.dp))
-                            BasicTextField(
-                                value = searchQuery,
-                                onValueChange = { searchQuery = it },
-                                singleLine = true,
-                                textStyle = HandsetType.Body.copy(fontSize = 15.sp, color = HandsetColors.InkPrimary),
-                                cursorBrush = SolidColor(HandsetColors.AccentBlue),
-                                modifier = Modifier.fillMaxWidth(),
-                                decorationBox = { inner ->
-                                    Box(contentAlignment = Alignment.CenterStart) {
-                                        if (searchQuery.isEmpty()) {
-                                            Text(str.radarFilterHint, color = HandsetColors.InkSecondary, fontSize = 15.sp)
-                                        }
-                                        inner()
-                                    }
-                                },
-                            )
-                        }
-                        Spacer(Modifier.height(14.dp))
-                    }
-                }
-
-                if (state.radarEntries.isEmpty()) discover()
-
-                item("radar_feeds_hdr") {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 20.dp, vertical = 6.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = "Tracked Feeds",
-                            color = HandsetColors.InkPrimary,
-                            fontSize = 22.sp,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = (-0.4).sp,
-                        )
-                        Text("${filtered.size}", color = HandsetColors.InkSecondary, fontSize = 14.sp)
-                    }
-                }
-
-                if (filtered.isEmpty()) {
-                    item("radar_empty") {
-                        IosGroupedCard(modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp)) {
-                            Column(modifier = Modifier.padding(20.dp)) {
-                                Text(
-                                    text = if (state.radarEntries.isEmpty()) "Radar is empty" else "No matching repos",
-                                    color = HandsetColors.InkPrimary,
-                                    fontSize = 17.sp,
-                                    fontWeight = FontWeight.Bold,
-                                )
-                                Spacer(Modifier.height(4.dp))
-                                Text(
-                                    text = "Tap Add repo above or track a preset repository to follow GitHub, GitLab, Codeberg, or F-Droid releases directly.",
-                                    color = HandsetColors.InkSecondary,
-                                    fontSize = 14.sp,
-                                    lineHeight = 20.sp,
-                                )
-                            }
-                        }
-                    }
-                } else {
-                    itemsIndexed(filtered, key = { _, it -> it.id }, contentType = { _, _ -> "radar_row" }) { idx, entry ->
-                        val app = remember(entry) { toAppItem(entry) }
-                        val dl = state.downloadStates[app.id] ?: AppInstallProgress.Idle
-                        val isInstalled = app.packageName.isNotBlank() && app.packageName in state.installedPackageNames
-                        val currentOnRemove by rememberUpdatedState(onRemoveRepo)
-                        val dismissState = rememberSwipeToDismissBoxState()
-
-                        LaunchedEffect(dismissState.currentValue, entry.id) {
-                            if (dismissState.currentValue == SwipeToDismissBoxValue.StartToEnd ||
-                                dismissState.currentValue == SwipeToDismissBoxValue.EndToStart
-                            ) {
-                                currentOnRemove(entry.id)
-                                dismissState.snapTo(SwipeToDismissBoxValue.Settled)
-                            }
-                        }
-
-                        SwipeToDismissBox(
-                            state = dismissState,
-                            backgroundContent = {
-                                if (dismissState.dismissDirection != SwipeToDismissBoxValue.Settled) {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .background(HandsetColors.DangerLockedDim)
-                                            .padding(horizontal = 20.dp),
-                                        contentAlignment = if (dismissState.dismissDirection == SwipeToDismissBoxValue.StartToEnd) Alignment.CenterStart else Alignment.CenterEnd,
-                                    ) {
-                                        Text("Untrack", color = HandsetColors.DangerLocked, fontWeight = FontWeight.SemiBold)
-                                    }
-                                }
-                            },
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .background(HandsetColors.BgChassis)
-                                    .clickable {
-                                        sounds?.tap()
-                                        onOpenDetail(app, "radar")
-                                    }
-                                    .padding(horizontal = 20.dp, vertical = 10.dp)
-                                    .drawBehind {
-                                        if (idx < filtered.lastIndex) {
-                                            drawLine(
-                                                color = HandsetColors.InkPrimary.copy(alpha = 0.10f),
-                                                start = Offset(70.dp.toPx(), size.height + 10.dp.toPx()),
-                                                end = Offset(size.width, size.height + 10.dp.toPx()),
-                                                strokeWidth = 0.5.dp.toPx(),
-                                            )
-                                        }
-                                    },
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                AppIconWell(app = app, sizeDp = 54, sharedKey = "radar:${app.id}", progress = dl)
-                                Spacer(Modifier.width(14.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = entry.name,
-                                        color = HandsetColors.InkPrimary,
-                                        fontSize = 16.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    val sub = listOfNotNull(
-                                        entry.latestVersion.takeIf { it.isNotBlank() },
-                                        entry.sizeLabel.takeIf { it.isNotBlank() },
-                                        if (entry.includePreReleases) "Pre-releases" else "Stable",
-                                    ).joinToString(" · ")
-                                    Text(
-                                        text = sub.ifBlank { "${entry.sourceKind} · ${app.repoSlug}" },
-                                        color = HandsetColors.InkSecondary,
-                                        fontSize = 13.sp,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                                        Text(
-                                            text = if (entry.includePreReleases) str.radarSwitchToStable else str.radarTrackPreReleases,
-                                            color = HandsetColors.AccentBlue,
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.Medium,
-                                            modifier = Modifier.clickable { onTogglePreRelease(entry) }.padding(vertical = 6.dp),
-                                        )
-                                        Text(
-                                            text = "Untrack",
-                                            color = HandsetColors.DangerLocked,
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.Medium,
-                                            modifier = Modifier.clickable { onRemoveRepo(entry.id) }.padding(vertical = 6.dp),
-                                        )
-                                    }
-                                }
-                                Spacer(Modifier.width(10.dp))
-                                StoreActionPill(
-                                    isInstalled = isInstalled,
-                                    progress = dl,
-                                    packageName = app.packageName,
-                                    subtleGetPill = true,
-                                    onInstall = { onInstall(app) },
-                                    onCancel = { onCancelDownload(app.id) },
-                                )
-                            }
-                        }
-                    }
-                }
-
-                if (state.radarEntries.isNotEmpty()) discover()
-            }
-
-            if (showStatusBlur) {
-                IosProgressiveStatusBarBlur(
-                    hazeState = screenHaze,
-                    modifier = Modifier.align(Alignment.TopCenter),
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .fillMaxSize()
+                .hazeSource(screenHaze),
+            contentPadding = PaddingValues(bottom = 128.dp),
+        ) {
+            item("actions") {
+                ActionTileGrid(
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+                    actions = listOf(
+                        TileAction("Follow an app", Icons.Rounded.Add, active = true) { showAddDialog = true },
+                        TileAction("Find my apps", Icons.Rounded.PhoneAndroid, onClick = onFindSideloaded),
+                        TileAction("Install a file", Icons.Rounded.FileOpen) { pickFile.launch(arrayOf("*/*")) },
+                    ),
                 )
+            }
+            if (entries.isEmpty()) {
+                item("empty") { NothingFollowed() }
+                item("start") { SectionTitle("Good ones to start with") }
+                items(discoveryPresets, key = { it.repoUrl }) { preset ->
+                    PresetRow(preset) { onAddRepo(preset.repoUrl, preset.name, preset.packageName, false, null) }
+                }
+            } else {
+                item("status") { RadarStatus(entries, state.isRefreshingRadar, onRefreshRadar) }
+                if (searchable) item("search") { RadarSearch(searchQuery) { searchQuery = it } }
+                if (shown.isEmpty()) {
+                    item("none") {
+                        Text(
+                            "Nothing here matches “${searchQuery.trim()}”.",
+                            style = HandsetType.Body,
+                            color = HandsetColors.InkSecondary,
+                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
+                        )
+                    }
+                }
+                groups.forEach { (title, inGroup) ->
+                    item("title_$title") {
+                        val ready = inGroup.mapNotNull { updates[it.id] }
+                        SectionTitle("$title · ${inGroup.size}", action = "Update all".takeIf { ready.size > 1 }) { onUpdateAll(ready) }
+                    }
+                    items(inGroup, key = { it.id }, contentType = { "app" }) { entry ->
+                        RadarRow(
+                            entry = entry,
+                            app = remember(entry) { toAppItem(entry) },
+                            update = updates[entry.id],
+                            installed = title != "Not installed",
+                            progress = state.downloadStates[entry.id] ?: AppInstallProgress.Idle,
+                            onOpenDetail = onOpenDetail,
+                            onInstall = onInstall,
+                            onCancelDownload = onCancelDownload,
+                            onOptions = { editing = entry },
+                            onRemove = {
+                                removed = entry
+                                onRemoveRepo(entry.id)
+                            },
+                            modifier = Modifier.animateItem(),
+                        )
+                    }
+                }
+            }
+            item("own") {
+                Text(
+                    "Apps you install from a file are added here for you. Handset looks up their names on GitHub.",
+                    style = HandsetType.BodySmall,
+                    color = HandsetColors.InkSecondary,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
+                )
+            }
+        }
+
+        if (showStatusBlur) {
+            IosProgressiveStatusBarBlur(
+                hazeState = screenHaze,
+                modifier = Modifier.align(Alignment.TopCenter),
+            )
+        }
+        removed?.let { gone ->
+            Row(
+                Modifier.align(Alignment.BottomCenter).padding(start = 20.dp, end = 20.dp, bottom = 108.dp).fillMaxWidth()
+                    .clip(RoundedCornerShape(HandsetDimens.WellRadius)).background(HandsetColors.BgElevated)
+                    .padding(start = 16.dp, end = 4.dp).semantics { liveRegion = LiveRegionMode.Polite },
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "Stopped following ${gone.name}",
+                    style = HandsetType.Body,
+                    color = HandsetColors.InkPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = { onRestoreRepo(gone); removed = null }) {
+                    Text("Undo", style = HandsetType.Body, color = HandsetColors.Accent)
+                }
             }
         }
     }
 
-    if (showAddDialog) {
-        var repoUrl by remember { mutableStateOf("") }
-        var customName by remember { mutableStateOf("") }
-        var customPkg by remember { mutableStateOf("") }
-        var includePre by remember { mutableStateOf(false) }
+    if (showAddDialog || editing != null) {
+        RadarDialog(editing, onLookUp, onSave = onAddRepo, onClose = { showAddDialog = false; editing = null })
+    }
+}
 
-        HandsetAlertDialog(
-            onDismissRequest = { showAddDialog = false },
-            containerColor = HandsetColors.BgSurface,
-            shape = RoundedCornerShape(22.dp),
-            title = { Text("Add Repository", color = HandsetColors.InkPrimary, fontWeight = FontWeight.Bold) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        "Enter a GitHub (owner/repo or URL), GitLab, Codeberg, or F-Droid package URL.",
-                        color = HandsetColors.InkSecondary,
-                        fontSize = 13.5.sp,
-                    )
-                    RadarField(repoUrl, { repoUrl = it }, "owner/repo, repo link, APKMirror page or package ID")
-                    RadarField(customName, { customName = it }, "Display name (optional)")
-                    RadarField(customPkg, { customPkg = it }, "Android package ID (optional)")
-                    IosGroupedNavigationRow(
-                        title = "Track Pre-Releases",
-                        showChevron = false,
-                        showDivider = false,
-                        trailing = {
-                            IosLiquidSwitch(checked = includePre, onCheckedChange = { includePre = it })
-                        },
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    enabled = repoUrl.trim().isNotEmpty(),
-                    onClick = {
-                        onAddRepo(repoUrl, customName, customPkg, includePre)
-                        showAddDialog = false
-                    },
-                ) {
-                    Text("Add", color = HandsetColors.AccentBlue, fontWeight = FontWeight.SemiBold)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showAddDialog = false }) {
-                    Text("Cancel", color = HandsetColors.InkSecondary)
+// A short list is quicker to read than to search.
+private const val SEARCH_FROM = 8
+
+@Composable
+private fun SectionTitle(title: String, action: String? = null, onAction: () -> Unit = {}) {
+    Row(
+        Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp, top = 12.dp).heightIn(min = 48.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(title, style = HandsetType.CardTitle, color = HandsetColors.InkPrimary, modifier = Modifier.weight(1f).semantics { heading() })
+        if (action != null) {
+            TextButton(onClick = onAction) { Text(action, style = HandsetType.Body, color = HandsetColors.Accent) }
+        }
+    }
+}
+
+@Composable
+private fun RadarStatus(entries: List<RadarRepoEntity>, refreshing: Boolean, onRefresh: () -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        val checked = entries.maxOf { it.lastCheckedAt }
+        val ago = remember(checked, refreshing) {
+            if (System.currentTimeMillis() - checked < DateUtils.MINUTE_IN_MILLIS) "just now"
+            else DateUtils.getRelativeTimeSpanString(checked, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS).toString()
+        }
+        Text(
+            "Following ${entries.size} app${if (entries.size == 1) "" else "s"} · " + if (refreshing) "checking…" else "checked $ago",
+            style = HandsetType.BodySmall,
+            color = HandsetColors.InkSecondary,
+            modifier = Modifier.weight(1f),
+        )
+        IconButton(onClick = onRefresh, enabled = !refreshing) {
+            Icon(Icons.Rounded.Refresh, contentDescription = "Check for updates", tint = if (refreshing) HandsetColors.InkSecondary else HandsetColors.Accent)
+        }
+    }
+}
+
+@Composable
+private fun RadarSearch(query: String, onQuery: (String) -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp, vertical = 4.dp)
+            .height(48.dp)
+            .clip(CircleShape)
+            .background(HandsetColors.BgElevated)
+            .padding(horizontal = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Icon(Icons.Rounded.Search, contentDescription = null, tint = HandsetColors.InkSecondary, modifier = Modifier.size(20.dp))
+        BasicTextField(
+            value = query,
+            onValueChange = onQuery,
+            singleLine = true,
+            textStyle = HandsetType.Body.copy(color = HandsetColors.InkPrimary),
+            cursorBrush = SolidColor(HandsetColors.Accent),
+            modifier = Modifier.weight(1f),
+            decorationBox = { inner ->
+                Box(contentAlignment = Alignment.CenterStart) {
+                    if (query.isEmpty()) Text(LocalStrings.current.radarFilterHint, style = HandsetType.Body, color = HandsetColors.InkSecondary)
+                    inner()
                 }
             },
         )
@@ -477,30 +339,254 @@ fun RadarScreen(
 }
 
 @Composable
-private fun RadarField(
-    value: String,
-    onValueChange: (String) -> Unit,
-    placeholder: String,
-) {
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(42.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(HandsetColors.BgElevated)
-            .padding(horizontal = 12.dp),
-        contentAlignment = Alignment.CenterStart,
+private fun NothingFollowed() {
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 28.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        if (value.isEmpty()) {
-            Text(placeholder, color = HandsetColors.InkTelemetry, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-        BasicTextField(
-            value = value,
-            onValueChange = onValueChange,
-            singleLine = true,
-            textStyle = HandsetType.BodySmall.copy(fontSize = 14.sp, color = HandsetColors.InkPrimary),
-            cursorBrush = SolidColor(HandsetColors.AccentBlue),
-            modifier = Modifier.fillMaxWidth(),
+        Icon(Icons.Rounded.Radar, contentDescription = null, tint = HandsetColors.Accent, modifier = Modifier.size(40.dp))
+        Text("Never miss an update", style = HandsetType.PostTitle, color = HandsetColors.InkPrimary, textAlign = TextAlign.Center)
+        Text(
+            "Follow any app from GitHub, GitLab, Codeberg, F-Droid or Google Play, and its new versions show up here.",
+            style = HandsetType.Body,
+            color = HandsetColors.InkSecondary,
+            textAlign = TextAlign.Center,
         )
     }
+}
+
+@Composable
+private fun PresetRow(preset: RadarDiscoveryPreset, onFollow: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp).heightIn(min = 56.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        FastRemoteIcon(url = "https://github.com/${preset.author}.png?size=160", name = preset.name, iconSize = 48.dp)
+        Column(Modifier.weight(1f)) {
+            Text(preset.name, style = HandsetType.Body, color = HandsetColors.InkPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(preset.description, style = HandsetType.BodySmall, color = HandsetColors.InkSecondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+        IosAppActionPill(label = "FOLLOW", variant = ActionPillVariant.SECONDARY_GRAY, onClick = onFollow)
+    }
+}
+
+@Composable
+private fun RadarRow(
+    entry: RadarRepoEntity,
+    app: HandsetAppItem,
+    update: InstalledAppMatch?,
+    installed: Boolean,
+    progress: AppInstallProgress,
+    onOpenDetail: (HandsetAppItem, String) -> Unit,
+    onInstall: (HandsetAppItem) -> Unit,
+    onCancelDownload: (String) -> Unit,
+    onOptions: () -> Unit,
+    onRemove: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val sounds = LocalHandsetSounds.current
+    val pages = LocalUriHandler.current
+    var menu by remember { mutableStateOf(false) }
+    Row(
+        modifier
+            .fillMaxWidth()
+            .clickable {
+                sounds?.tap()
+                onOpenDetail(app, "radar")
+            }
+            .padding(start = 20.dp, end = 4.dp, top = 8.dp, bottom = 8.dp)
+            .heightIn(min = 56.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        AppIconWell(app = app, sizeDp = 48, sharedKey = "radar:${app.id}", progress = progress)
+        Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
+            Text(entry.name, style = HandsetType.Body, color = HandsetColors.InkPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (update != null) {
+                Text(
+                    versionStep(update.installedVersion, update.latestVersion),
+                    style = HandsetType.BodySmall,
+                    color = HandsetColors.Accent,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Text(
+                listOfNotNull(
+                    entry.latestVersion.removePrefix("v").takeIf { it.isNotBlank() && update == null },
+                    ReleaseLink.read(entry.repoUrl)?.host?.label ?: RadarRepository.detectKind(entry.repoUrl).label,
+                    entry.sizeLabel.takeIf { it.isNotBlank() },
+                    "betas too".takeIf { entry.includePreReleases },
+                ).joinToString(" · "),
+                style = HandsetType.BodySmall,
+                color = HandsetColors.InkSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (update != null && progress !is AppInstallProgress.Installed) {
+            IosAppActionPill(
+                label = if (progress is AppInstallProgress.Failed) LocalStrings.current.btnRetry else LocalStrings.current.btnUpdate,
+                variant = ActionPillVariant.GET,
+                progress = progress,
+                onClick = { onInstall(app) },
+                onCancel = { onCancelDownload(app.id) },
+            )
+        } else {
+            StoreActionPill(
+                isInstalled = installed,
+                progress = progress,
+                packageName = app.packageName,
+                subtleGetPill = true,
+                onInstall = { onInstall(app) },
+                onCancel = { onCancelDownload(app.id) },
+            )
+        }
+        Box {
+            IconButton(onClick = { menu = true }) {
+                Icon(Icons.Rounded.MoreVert, contentDescription = "More for ${entry.name}", tint = HandsetColors.InkSecondary)
+            }
+            ActionMenu(
+                actions = buildList {
+                    if (!app.isFromPlay) add(TileAction("Options", Icons.Rounded.Tune, onClick = onOptions))
+                    add(TileAction("Open its page", Icons.AutoMirrored.Rounded.OpenInNew) { pages.openUri(entry.repoUrl) })
+                    add(TileAction("Stop following", Icons.Rounded.Close, onClick = onRemove))
+                },
+                expanded = menu,
+                onDismiss = { menu = false },
+            )
+        }
+    }
+}
+
+private class LookedUp(val entry: RadarRepoEntity?)
+
+/** Adds a project, or changes how [entry] is followed. What it finds shows before anything is saved. */
+@Composable
+internal fun RadarDialog(
+    entry: RadarRepoEntity?,
+    onLookUp: suspend (String, Boolean, String) -> RadarRepoEntity?,
+    onSave: (String, String, String, Boolean, String?) -> Unit,
+    onClose: () -> Unit,
+    /** The app on the phone that the address is for. */
+    forApp: FileApp? = null,
+) {
+    val str = LocalStrings.current
+    var repoUrl by remember { mutableStateOf(entry?.repoUrl.orEmpty()) }
+    var customName by remember { mutableStateOf(entry?.name ?: forApp?.name.orEmpty()) }
+    var customPkg by remember { mutableStateOf(entry?.packageName ?: forApp?.packageName.orEmpty()) }
+    var includePre by remember { mutableStateOf(entry?.includePreReleases ?: false) }
+    var fileHas by remember { mutableStateOf(entry?.assetFilter.orEmpty()) }
+    val address = repoUrl.trim()
+    val lookedUp by produceState<LookedUp?>(null, address, includePre, fileHas) {
+        value = null
+        if (RadarRepository.parseSlug(address) == null) return@produceState
+        // Not for every letter typed: GitHub answers only so many questions an hour.
+        delay(800)
+        value = LookedUp(onLookUp(address, includePre, fileHas))
+    }
+
+    HandsetAlertDialog(
+        onDismissRequest = onClose,
+        containerColor = HandsetColors.BgSurface,
+        shape = RoundedCornerShape(22.dp),
+        title = { Text(entry?.name ?: forApp?.name ?: "Follow an app", color = HandsetColors.InkPrimary, fontWeight = FontWeight.Bold) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (entry == null) {
+                    Text(
+                        "Paste its page on GitHub, GitLab, Codeberg, F-Droid or APKMirror.",
+                        color = HandsetColors.InkSecondary,
+                        style = HandsetType.BodySmall,
+                    )
+                    RadarField(repoUrl, { repoUrl = it }, "Link, owner/repo or package")
+                }
+                RadarField(customName, { customName = it }, "Name (optional)")
+                RadarField(customPkg, { customPkg = it }, "Package (optional)")
+                RadarField(fileHas, { fileHas = it }, FILE_HINT)
+                IosGroupedNavigationRow(
+                    title = str.radarTrackPreReleases,
+                    showChevron = false,
+                    showDivider = false,
+                    trailing = {
+                        IosLiquidSwitch(checked = includePre, onCheckedChange = { includePre = it })
+                    },
+                )
+                if (RadarRepository.parseSlug(address) != null) Found(lookedUp)
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = address.isNotEmpty(),
+                onClick = {
+                    onSave(repoUrl, customName, customPkg, includePre, fileHas)
+                    onClose()
+                },
+            ) {
+                Text(if (entry == null) "Add" else "Save", color = HandsetColors.Accent, fontWeight = FontWeight.SemiBold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onClose) {
+                Text("Cancel", color = HandsetColors.InkSecondary)
+            }
+        },
+    )
+}
+
+@Composable
+private fun Found(lookedUp: LookedUp?) {
+    val entry = lookedUp?.entry
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(HandsetDimens.WellRadius)).background(HandsetColors.BgElevated).padding(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        when {
+            lookedUp == null -> Text(LocalStrings.current.releaseLooking, style = HandsetType.BodySmall, color = HandsetColors.InkSecondary)
+            entry == null || entry.downloadUrl.isBlank() -> Text(
+                "No app file found there. You can still follow it and get one when it appears.",
+                style = HandsetType.BodySmall,
+                color = HandsetColors.InkPrimary,
+            )
+            else -> {
+                FastRemoteIcon(url = entry.iconUrl, name = entry.name, iconSize = 40.dp)
+                Column(Modifier.weight(1f)) {
+                    Text(entry.name, style = HandsetType.Body, color = HandsetColors.InkPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        listOf(entry.latestVersion, entry.sizeLabel).filter { it.isNotBlank() }.joinToString(" · "),
+                        style = HandsetType.BodySmall,
+                        color = HandsetColors.InkSecondary,
+                    )
+                    Text(
+                        entry.downloadUrl.substringAfterLast('/'),
+                        style = HandsetType.TileLabel,
+                        color = HandsetColors.InkSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.MiddleEllipsis,
+                    )
+                }
+            }
+        }
+    }
+}
+
+internal const val FILE_HINT = "File name contains (optional)"
+
+@Composable
+internal fun RadarField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    label: String,
+) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        singleLine = true,
+        textStyle = HandsetType.Body.copy(color = HandsetColors.InkPrimary),
+        shape = RoundedCornerShape(HandsetDimens.WellRadius),
+        modifier = Modifier.fillMaxWidth(),
+    )
 }

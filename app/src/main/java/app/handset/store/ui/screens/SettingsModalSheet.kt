@@ -1,5 +1,7 @@
 package app.handset.store.ui.screens
 
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import android.os.Build
 import app.handset.store.ui.components.ThemePreview
 import app.handset.store.ui.components.themeChoices
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -56,7 +58,6 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Campaign
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CleaningServices
@@ -143,7 +144,6 @@ fun SettingsModalSheet(
     onSelectAbiPreference: (AbiChoice) -> Unit,
     onToggleSound: () -> Unit,
     onToggleReducedMotion: () -> Unit,
-    onToggleShizuku: () -> Unit,
     onToggleIncludeUnofficial: () -> Unit,
     onCleanApks: () -> Unit,
     onSetVtKey: (String) -> Unit,
@@ -186,10 +186,10 @@ fun SettingsModalSheet(
     val title = when (subRoute) {
         SettingsSubRoute.MAIN -> str.settingsTitle
         SettingsSubRoute.APPEARANCE -> str.appearanceLocaleSection
-        SettingsSubRoute.SOUND -> "Sound and motion"
+        SettingsSubRoute.SOUND -> str.soundMotionTitle
         SettingsSubRoute.INSTALL -> str.installerSafetySection
-        SettingsSubRoute.DATA -> "Backup and catalog"
-        SettingsSubRoute.ABOUT -> "Help and about"
+        SettingsSubRoute.DATA -> str.backupCatalogTitle
+        SettingsSubRoute.ABOUT -> str.helpAboutTitle
         SettingsSubRoute.LANGUAGE -> str.languageLabel
         SettingsSubRoute.CURRENCY -> str.currencyLabel
         SettingsSubRoute.THEME -> str.themeLabel
@@ -208,7 +208,6 @@ fun SettingsModalSheet(
             { backdrop ->
                 IosLiquidGlassCircleButton(
                     onClick = { subRoute = subRoute.parent },
-                    backdrop = backdrop,
                     size = 38.dp,
                     contentDescription = str.backLabel,
                 ) {
@@ -245,35 +244,30 @@ fun SettingsModalSheet(
                                 IosGroupedNavigationRow(
                                     title = str.appearanceLocaleSection,
                                     icon = Icons.Rounded.Palette,
-                                    iconBg = Color(0xFFBF5AF2),
                                     onClick = { subRoute = SettingsSubRoute.APPEARANCE },
                                 )
                                 IosGroupedNavigationRow(
-                                    title = "Sound and motion",
-                                    valueText = if (state.soundEffects) "On" else "Off",
+                                    title = str.soundMotionTitle,
+                                    valueText = if (state.soundEffects) str.onLabel else str.offLabel,
                                     icon = Icons.Rounded.GraphicEq,
-                                    iconBg = Color(0xFFFF375F),
                                     onClick = { subRoute = SettingsSubRoute.SOUND },
                                 )
                                 IosGroupedNavigationRow(
                                     title = str.installerSafetySection,
                                     valueText = null,
                                     icon = Icons.Rounded.Memory,
-                                    iconBg = Color(0xFF30D158),
                                     onClick = { subRoute = SettingsSubRoute.INSTALL },
                                 )
                                 IosGroupedNavigationRow(
-                                    title = "Backup and catalog",
+                                    title = str.backupCatalogTitle,
                                     valueText = null,
                                     icon = Icons.Rounded.CloudDownload,
-                                    iconBg = HandsetColors.AccentBlue,
                                     onClick = { subRoute = SettingsSubRoute.DATA },
                                 )
                                 IosGroupedNavigationRow(
-                                    title = "Help and about",
+                                    title = str.helpAboutTitle,
                                     valueText = BuildConfig.VERSION_NAME,
                                     icon = Icons.Rounded.ChatBubbleOutline,
-                                    iconBg = Color(0xFF8E8E93),
                                     showDivider = false,
                                     onClick = { subRoute = SettingsSubRoute.ABOUT },
                                 )
@@ -294,21 +288,18 @@ fun SettingsModalSheet(
                                     title = str.themeLabel,
                                     valueText = themeLabelFor(state.themeStyle, str),
                                     icon = Icons.Rounded.Palette,
-                                    iconBg = Color(0xFFBF5AF2),
                                     onClick = { subRoute = SettingsSubRoute.THEME },
                                 )
                                 IosGroupedNavigationRow(
                                     title = str.languageLabel,
                                     valueText = LanguageCatalog.displayName(state.languageTag, str.systemDefaultLabel),
                                     icon = Icons.Rounded.Language,
-                                    iconBg = Color(0xFF0A84FF),
                                     onClick = { subRoute = SettingsSubRoute.LANGUAGE },
                                 )
                                 IosGroupedNavigationRow(
                                     title = str.currencyLabel,
                                     valueText = "${currencyObj.code} (${currencyObj.symbol})",
                                     icon = Icons.Rounded.CurrencyExchange,
-                                    iconBg = Color(0xFF30D158),
                                     showDivider = false,
                                     onClick = { subRoute = SettingsSubRoute.CURRENCY },
                                 )
@@ -335,7 +326,7 @@ fun SettingsModalSheet(
                                                 Text(style.detail, style = HandsetType.BodySmall, color = HandsetColors.InkSecondary, maxLines = 1)
                                                 Spacer(Modifier.width(8.dp))
                                                 if (state.soundStyle == style) {
-                                                    Icon(Icons.Rounded.Check, contentDescription = "Selected", tint = HandsetColors.AccentBlue)
+                                                    Icon(Icons.Rounded.Check, contentDescription = "Selected", tint = HandsetColors.Accent)
                                                 } else {
                                                     Spacer(Modifier.width(24.dp))
                                                 }
@@ -352,7 +343,6 @@ fun SettingsModalSheet(
                                 IosGroupedNavigationRow(
                                     title = str.uiSounds,
                                     icon = Icons.Rounded.GraphicEq,
-                                    iconBg = Color(0xFFFF375F),
                                     showChevron = false,
                                     trailing = {
                                         IosLiquidSwitch(
@@ -403,7 +393,6 @@ fun SettingsModalSheet(
                                 IosGroupedNavigationRow(
                                     title = str.reduceMotion,
                                     icon = Icons.Rounded.Speed,
-                                    iconBg = Color(0xFF5E5CE6),
                                     showChevron = false,
                                     showDivider = false,
                                     trailing = {
@@ -434,25 +423,11 @@ fun SettingsModalSheet(
                                         state.abiPreference.shortLabel
                                     },
                                     icon = Icons.Rounded.Memory,
-                                    iconBg = Color(0xFF30D158),
                                     onClick = { subRoute = SettingsSubRoute.ABI },
-                                )
-                                IosGroupedNavigationRow(
-                                    title = str.shizukuAutoInstall,
-                                    icon = Icons.Rounded.Bolt,
-                                    iconBg = Color(0xFFFF9F0A),
-                                    showChevron = false,
-                                    trailing = {
-                                        IosLiquidSwitch(
-                                            checked = state.useShizuku,
-                                            onCheckedChange = { onToggleShizuku() },
-                                        )
-                                    },
                                 )
                                 IosGroupedNavigationRow(
                                     title = str.includeUnofficialSavings,
                                     icon = Icons.Rounded.Security,
-                                    iconBg = Color(0xFF64D2FF),
                                     showChevron = false,
                                     trailing = {
                                         IosLiquidSwitch(
@@ -465,15 +440,13 @@ fun SettingsModalSheet(
                                     title = str.virusTotalApiKey,
                                     valueText = if (state.virusTotalApiKey.isNotBlank()) str.configuredLabel else str.builtInLabel,
                                     icon = Icons.Rounded.Security,
-                                    iconBg = Color(0xFF32ADE6),
                                     onClick = { showVtDialog = true },
                                 )
                                 IosGroupedNavigationRow(
                                     title = str.clearDownloadedApks,
                                     valueText = if (state.leftoverApkCount > 0) "${state.leftoverApkCount} APK" else str.cleanLabel,
-                                    valueColor = if (state.leftoverApkCount > 0) HandsetColors.AccentBlue else HandsetColors.InkSecondary,
+                                    valueColor = if (state.leftoverApkCount > 0) HandsetColors.Accent else HandsetColors.InkSecondary,
                                     icon = Icons.Rounded.CleaningServices,
-                                    iconBg = Color(0xFF8E8E93),
                                     showDivider = false,
                                     onClick = onCleanApks,
                                 )
@@ -501,9 +474,9 @@ fun SettingsModalSheet(
                                     },
                                 )
                                 IosGroupedNavigationRow(
-                                    title = "Restore backup",
+                                    title = str.restoreBackup,
                                     icon = Icons.Rounded.SettingsBackupRestore,
-                                    onClick = { pickBackup.launch(arrayOf("application/json", "text/*")) },
+                                    onClick = { pickBackup.launch(arrayOf("application/*", "text/*")) },
                                 )
                                 IosGroupedNavigationRow(
                                     title = str.refreshCatalogIndex,
@@ -544,7 +517,6 @@ fun SettingsModalSheet(
                                     IosGroupedNavigationRow(
                                         title = str.quickGuideLabel,
                                         icon = Icons.Rounded.Search,
-                                        iconBg = Color(0xFF30D158),
                                         onClick = {
                                             onDismiss()
                                             onOpenGuide()
@@ -555,7 +527,6 @@ fun SettingsModalSheet(
                                     IosGroupedNavigationRow(
                                         title = str.sendFeedback,
                                         icon = Icons.Rounded.ChatBubbleOutline,
-                                        iconBg = Color(0xFF0A84FF),
                                         onClick = {
                                             onDismiss()
                                             onOpenFeedback()
@@ -564,9 +535,8 @@ fun SettingsModalSheet(
                                 }
                                 if (onOpenAnnouncements != null) {
                                     IosGroupedNavigationRow(
-                                        title = "Announcements",
+                                        title = str.announcementsTitle,
                                         icon = Icons.Rounded.Campaign,
-                                        iconBg = HandsetColors.AccentBlue,
                                         onClick = {
                                             onDismiss()
                                             onOpenAnnouncements()
@@ -583,7 +553,7 @@ fun SettingsModalSheet(
                         }
                         item("credits_header") {
                             Spacer(Modifier.height(16.dp))
-                            IosSectionTitle("Credits and licenses")
+                            IosSectionTitle(str.creditsTitle)
                         }
                         item("credits") {
                             val uriHandler = LocalUriHandler.current
@@ -591,39 +561,62 @@ fun SettingsModalSheet(
                                 Triple("Handset Store license", "GPL-3.0 · Handset Contributors", "https://github.com/sunraku-dev7/handset-store"),
                                 Triple("Liquid Glass & Backdrop", "Kyant (AndroidLiquidGlass, Backdrop) · Apache-2.0", "https://github.com/Kyant0/AndroidLiquidGlass"),
                                 Triple("Blur engine", "Chris Banes (Haze) · Apache-2.0", "https://github.com/chrisbanes/haze"),
-                                Triple("Shizuku API & icon", "RikkaApps · Apache-2.0", "https://github.com/RikkaApps/Shizuku"),
+                                Triple("Shizuku API & icon", "RikkaApps · API MIT, icon Apache-2.0", "https://github.com/RikkaApps/Shizuku"),
+                                Triple("Google Play downloads", "Aurora OSS (gplayapi) · GPL-3.0", "https://gitlab.com/AuroraOSS/gplayapi"),
                                 Triple("Shizuku app directory", "timschneeb (awesome-shizuku) · CC BY-SA 3.0", "https://github.com/timschneeb/awesome-shizuku"),
+                                Triple("Open source app directory", "f3ffo (AndroidFossApps) · GPL-3.0", "https://github.com/f3ffo/AndroidFossApps"),
                                 Triple("Debloat safety tiers", "Universal Android Debloater Next Gen (UAD-ng) · GPL-3.0", "https://github.com/Universal-Debloater-Alliance/universal-android-debloater-next-generation"),
                                 Triple("Tracker reports", "Exodus Privacy", "https://reports.exodus-privacy.eu.org"),
+                                Triple("Patch & build catalog (NullForge)", "nullcpy · GPL-3.0", "https://github.com/nullcpy/nullcpy.github.io"),
+                                Triple("Non-root builds (Reseam)", "FiorenMas · GPL-3.0", "https://github.com/FiorenMas/Revanced-And-Revanced-Extended-Non-Root"),
+                                Triple("Other upstream app sources", "F-Droid, IzzyOnDroid, Morphe, MicroG-RE", ""),
                                 Triple("Bundled fonts", "JetBrains Mono, Plus Jakarta Sans, Space Grotesk · SIL OFL-1.1", ""),
-                                Triple("Upstream app & build sources", "F-Droid, Morphe, NullForge, Reseam, MicroG-RE", ""),
                                 Triple("Core libraries", "AndroidX, Jetpack Compose, Room, Ktor, OkHttp, Coil, ZXing · Apache-2.0", ""),
+                                Triple("Catalog data up to 2.0.3 (retired)", "Orion Store & Orion-Data (RookieEnough) · GPL-3.0", "https://github.com/RookieEnough/Orion-Store"),
                             )
                             IosGroupedCard {
                                 credits.forEachIndexed { idx, (title, detail, url) ->
-                                    Column(
+                                    Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .then(
                                                 if (url.isNotBlank()) {
-                                                    Modifier.clickable { runCatching { uriHandler.openUri(url) } }
+                                                    Modifier.clickable(onClickLabel = "Open in browser") { runCatching { uriHandler.openUri(url) } }
                                                 } else {
                                                     Modifier
                                                 },
                                             )
                                             .padding(horizontal = 16.dp, vertical = 12.dp),
-                                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                                     ) {
-                                        Text(
-                                            text = title,
-                                            style = HandsetType.CardTitle,
-                                            color = HandsetColors.InkPrimary,
-                                        )
-                                        Text(
-                                            text = detail,
-                                            style = HandsetType.BodySmall,
-                                            color = HandsetColors.InkSecondary,
-                                        )
+                                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            Text(
+                                                text = title,
+                                                style = HandsetType.CardTitle,
+                                                color = HandsetColors.InkPrimary,
+                                            )
+                                            Text(
+                                                text = detail,
+                                                style = HandsetType.BodySmall,
+                                                color = HandsetColors.InkSecondary,
+                                            )
+                                            if (url.isNotBlank()) {
+                                                Text(
+                                                    text = url,
+                                                    style = HandsetType.BodySmall,
+                                                    color = HandsetColors.Accent,
+                                                )
+                                            }
+                                        }
+                                        if (url.isNotBlank()) {
+                                            Icon(
+                                                Icons.AutoMirrored.Rounded.OpenInNew,
+                                                contentDescription = null,
+                                                tint = HandsetColors.InkSecondary,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        }
                                     }
                                     if (idx < credits.lastIndex) {
                                         Box(
@@ -662,7 +655,7 @@ fun SettingsModalSheet(
                                                 Icon(
                                                     imageVector = Icons.Rounded.Check,
                                                     contentDescription = null,
-                                                    tint = HandsetColors.AccentBlue,
+                                                    tint = HandsetColors.Accent,
                                                     modifier = Modifier.size(20.dp),
                                                 )
                                             }
@@ -709,7 +702,7 @@ fun SettingsModalSheet(
                                     onValueChange = { currencyFilter = it },
                                     singleLine = true,
                                     textStyle = HandsetType.BodySmall.copy(fontSize = 15.sp, color = HandsetColors.InkPrimary),
-                                    cursorBrush = SolidColor(HandsetColors.AccentBlue),
+                                    cursorBrush = SolidColor(HandsetColors.Accent),
                                     modifier = Modifier.weight(1f),
                                     decorationBox = { inner ->
                                         Box(contentAlignment = Alignment.CenterStart) {
@@ -739,7 +732,7 @@ fun SettingsModalSheet(
                                                 Icon(
                                                     imageVector = Icons.Rounded.Check,
                                                     contentDescription = null,
-                                                    tint = HandsetColors.AccentBlue,
+                                                    tint = HandsetColors.Accent,
                                                     modifier = Modifier.size(20.dp),
                                                 )
                                             }
@@ -759,7 +752,7 @@ fun SettingsModalSheet(
                     ) {
                         item("appearance") {
                             IosSegmentedControl(
-                                options = AppAppearance.entries.map { it.label },
+                                options = listOf(str.appearanceAuto, str.appearanceLight, str.appearanceDark),
                                 selectedIndex = state.appearance.ordinal,
                                 onSelect = { onSelectAppearance(AppAppearance.entries[it]) },
                                 icons = listOf(Icons.Rounded.BrightnessAuto, Icons.Rounded.LightMode, Icons.Rounded.DarkMode),
@@ -774,6 +767,16 @@ fun SettingsModalSheet(
                                 color = HandsetColors.InkSecondary,
                                 modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
                             )
+                        }
+                        item("app_icon") {
+                            Text(
+                                str.appIconTitle,
+                                style = HandsetType.CardTitle,
+                                color = HandsetColors.InkPrimary,
+                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
+                            )
+                            IosGroupedCard { AppIconPicker(Modifier.padding(vertical = 8.dp)) }
+                            Spacer(Modifier.height(16.dp))
                         }
                         item("theme_card") {
                             IosGroupedCard {
@@ -790,7 +793,7 @@ fun SettingsModalSheet(
                                                 Icon(
                                                     imageVector = Icons.Rounded.Check,
                                                     contentDescription = null,
-                                                    tint = HandsetColors.AccentBlue,
+                                                    tint = HandsetColors.Accent,
                                                     modifier = Modifier.size(20.dp),
                                                 )
                                             }
@@ -823,20 +826,20 @@ fun SettingsModalSheet(
                                     contentAlignment = Alignment.CenterStart,
                                 ) {
                                     if (cartridgeUrl.isEmpty()) {
-                                        Text("https://example.org/apps.json", style = HandsetType.BodySmall, color = HandsetColors.InkTelemetry)
+                                        Text("https://example.org/store.json", style = HandsetType.BodySmall, color = HandsetColors.InkTelemetry)
                                     }
                                     BasicTextField(
                                         value = cartridgeUrl,
                                         onValueChange = { cartridgeUrl = it },
                                         singleLine = true,
                                         textStyle = HandsetType.MonoData.copy(color = HandsetColors.InkPrimary),
-                                        cursorBrush = SolidColor(HandsetColors.AccentBlue),
+                                        cursorBrush = SolidColor(HandsetColors.Accent),
                                         modifier = Modifier.fillMaxWidth(),
                                     )
                                 }
                                 IosAppActionPill(
                                     label = str.addLabel,
-                                    variant = ActionPillVariant.PRIMARY_BLUE,
+                                    variant = ActionPillVariant.PRIMARY,
                                     enabled = cartridgeUrl.startsWith("https://"),
                                     onClick = {
                                         if (cartridgeUrl.startsWith("https://")) {
@@ -880,7 +883,7 @@ fun SettingsModalSheet(
                         item("abi_device_info") {
                             Text(
                                 text = "${str.abiRecommendedBadge}: ${recommendedAbi.label} ($deviceAbisText)",
-                                color = Color(0xFF30D158),
+                                color = HandsetColors.TrustVerified,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Medium,
                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp),
@@ -894,7 +897,7 @@ fun SettingsModalSheet(
                                     IosGroupedNavigationRow(
                                         title = abi.label,
                                         valueText = if (isBest) str.abiRecommendedBadge else null,
-                                        valueColor = Color(0xFF30D158),
+                                        valueColor = HandsetColors.TrustVerified,
                                         showChevron = false,
                                         showDivider = idx < AbiChoice.entries.lastIndex,
                                         onClick = {
@@ -906,7 +909,7 @@ fun SettingsModalSheet(
                                                 Icon(
                                                     imageVector = Icons.Rounded.Check,
                                                     contentDescription = null,
-                                                    tint = HandsetColors.AccentBlue,
+                                                    tint = HandsetColors.Accent,
                                                     modifier = Modifier.size(20.dp),
                                                 )
                                             }
@@ -952,7 +955,7 @@ fun SettingsModalSheet(
                             onValueChange = { keyDraft = it },
                             singleLine = true,
                             textStyle = HandsetType.MonoData.copy(color = HandsetColors.InkPrimary),
-                            cursorBrush = SolidColor(HandsetColors.AccentBlue),
+                            cursorBrush = SolidColor(HandsetColors.Accent),
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
@@ -963,7 +966,7 @@ fun SettingsModalSheet(
                     onSetVtKey(keyDraft.trim())
                     showVtDialog = false
                 }) {
-                    Text(str.saveLabel, color = HandsetColors.AccentBlue, fontWeight = FontWeight.SemiBold)
+                    Text(str.saveLabel, color = HandsetColors.Accent, fontWeight = FontWeight.SemiBold)
                 }
             },
             dismissButton = {

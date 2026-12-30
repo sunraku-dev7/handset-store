@@ -51,7 +51,7 @@ fun AppBlogsBar(appName: String, posts: List<CommunityPost>) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Icon(Icons.Rounded.Article, contentDescription = null, tint = HandsetColors.AccentBlue)
+            Icon(Icons.Rounded.Article, contentDescription = null, tint = HandsetColors.Accent)
             Text("Read blogs about this", style = HandsetType.CardTitle, color = HandsetColors.InkPrimary, modifier = Modifier.weight(1f))
             Text("${posts.size}", style = HandsetType.Body, color = HandsetColors.InkSecondary)
             Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = HandsetColors.InkSecondary)

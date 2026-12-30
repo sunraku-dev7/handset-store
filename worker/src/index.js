@@ -1,10 +1,16 @@
 // Handset API: app requests and votes, blog posts with pictures, username accounts,
 // share cards, and anonymous feedback and poll answers.
+import { everyId, storedId } from "./ids.js";
+import { edgeJson, forget, remember } from "./cache.js";
+import { resolveDb } from "./db.js";
 import { dashboardPage } from "./dashboard.js";
 import { escapeHtml, renderMarkup } from "./markup.js";
-import { approvedApps, ownerAction, ownerData, publicPrompts, setting, storeApps } from "./owner.js";
-import { ApiError, hex, json, OWNER, projectUrl, readsAsOwner, sha256, text, username, webUrl } from "./shared.js";
+import { allApps, approvedApps, chatsAfter, findListed, listedApps, ownerAction, ownerData, publicPrompts, setting, storeApps } from "./owner.js";
+import { ApiError, hex, json, OWN, OWNER, pictureUrl, projectUrl, readsAsOwner, sha256, text, username, webUrl } from "./shared.js";
 import { writePage } from "./editor.js";
+import { releases } from "./github.js";
+import { chatTag, NEWS_FILES, newsFile, publishNews } from "./news.js";
+import { appPage } from "./apppage.js";
 import { postPage } from "./web.js";
 
 const SESSION_MS = 90 * 24 * 60 * 60 * 1000;
@@ -12,6 +18,8 @@ const MAX_BODY = 64 * 1024;
 // A D1 row holds up to 2 MB. Editors shrink pictures well below this.
 const MAX_IMAGE = 900 * 1024;
 const MAX_IMAGES_PER_USER = 300;
+// The free database holds about 500 MB in all, so pictures sent without an account get a fixed share.
+const ANONYMOUS_PICTURE_BYTES = 150 * 1024 * 1024;
 // Reports from this many networks take a request off the public list.
 const HIDE_AFTER_REPORTS = 3;
 // Cloudflare Workers rejects PBKDF2 above 100000 iterations.
@@ -62,11 +70,15 @@ async function body(request) {
 const rateBucket = (env, request, action, who = request.headers.get("cf-connecting-ip") ?? "unknown") =>
   sha256(`${env.RATE_SALT ?? ""}:${action}:${who}`);
 
-// With an account the allowance is that account's own, so people on one network do not use up each
-// other's. The address keeps a five times wider ceiling, since anyone can make more accounts.
+// Mobile networks put thousands of phones behind one address, so the allowance belongs to the account or
+// the phone. The address only keeps a much wider ceiling, since anyone can make more of either.
+const SHARED = 20;
+
 async function limit(env, request, action, max, windowMs, user) {
   const now = Date.now();
-  await env.DB.prepare("DELETE FROM rate_limits WHERE resets_at < ?").bind(now).run();
+  if (Math.random() < 0.05) {
+    await env.DB.prepare("DELETE FROM rate_limits WHERE resets_at < ?").bind(now).run();
+  }
   const count = async (bucket, allowed) => {
     const row = await env.DB.prepare(
       `INSERT INTO rate_limits (bucket, hits, resets_at) VALUES (?, 1, ?)
@@ -74,16 +86,15 @@ async function limit(env, request, action, max, windowMs, user) {
     )
       .bind(bucket, now + windowMs)
       .first();
-    if (row.hits > allowed) throw new ApiError(429, "Too many requests. Try again later.");
+    if (row.hits > allowed) throw new ApiError(429, "Please try again in a little while.");
   };
-  if (user?.id) {
-    await count(await rateBucket(env, request, action, `user:${user.id}`), max);
-    max *= 5;
-  }
-  await count(await rateBucket(env, request, action), max);
+  const phone = request.headers.get("x-device-id")?.slice(0, 100);
+  const who = user?.id ? `user:${user.id}` : phone ? `phone:${phone}` : "";
+  if (who) await count(await rateBucket(env, request, action, who), max);
+  // Guessing the owner key gets no extra room.
+  await count(await rateBucket(env, request, action), action === "owner" ? max : max * SHARED);
 }
 
-// Votes made on the phone before signing in move to the account, so one person is counted once.
 async function startSession(env, request, userId) {
   const device = await deviceId(env, request);
   if (device) {
@@ -93,6 +104,7 @@ async function startSession(env, request, userId) {
     await env.DB.prepare("UPDATE request_owners SET voter = ? WHERE voter = ?").bind(account, device).run();
     await env.DB.prepare("UPDATE OR IGNORE post_likes SET voter = ? WHERE voter = ?").bind(account, device).run();
     await env.DB.prepare("DELETE FROM post_likes WHERE voter = ?").bind(device).run();
+    await env.DB.prepare("UPDATE dev_messages SET voter = ? WHERE voter = ?").bind(account, device).run();
   }
   const token = randomHex(32);
   await env.DB.prepare("INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)")
@@ -152,10 +164,13 @@ async function ownerAccount(env, input) {
   return json({ ok: true });
 }
 
+// Password tries belong to the name being tried from this address.
+const attempt = (request, name) => ({ id: `${name.toLowerCase()}@${request.headers.get("cf-connecting-ip")}` });
+
 async function login(env, request) {
-  await limit(env, request, "login", 10, 15 * 60 * 1000);
   const input = await body(request);
   const name = username(input.username);
+  await limit(env, request, "login", 10, 15 * 60 * 1000, attempt(request, name));
   const password = text(input.password, "Password", 128);
   const user = await env.DB.prepare("SELECT * FROM users WHERE username = ?").bind(name).first();
   // Hash even for unknown names, so response time does not reveal which names exist.
@@ -166,9 +181,9 @@ async function login(env, request) {
 }
 
 async function recover(env, request) {
-  await limit(env, request, "recover", 5, 60 * 60 * 1000);
   const input = await body(request);
   const name = username(input.username);
+  await limit(env, request, "recover", 5, 60 * 60 * 1000, attempt(request, name));
   const password = text(input.newPassword, "New password", 128, { min: 8 });
   const user = await env.DB.prepare("SELECT * FROM users WHERE username = ?").bind(name).first();
   const given = await sha256(normaliseKey(input.recoveryKey));
@@ -200,7 +215,7 @@ async function profile(env, request) {
     submissions: await list("SELECT id, name, url, status FROM submissions WHERE user_id = ? ORDER BY id DESC LIMIT 50"),
     posts: await list("SELECT id, title, status FROM blog_posts WHERE user_id = ? ORDER BY id DESC LIMIT 50"),
     cards: await list("SELECT id, title FROM share_cards WHERE user_id = ? ORDER BY created_at DESC LIMIT 50"),
-    votes: (await list("SELECT app_id FROM app_votes WHERE user_id = ?")).map((row) => row.app_id),
+    votes: everyId((await list("SELECT app_id FROM app_votes WHERE user_id = ?")).map((row) => row.app_id)),
   });
 }
 
@@ -225,27 +240,8 @@ async function saveProfile(env, request) {
       user.id,
     )
     .run();
+  forget(env, "posts");
   return json({ ok: true });
-}
-
-// Pictures shown to everyone may only come from the places the projects themselves live.
-const PICTURE_HOSTS = [
-  "github.com",
-  "raw.githubusercontent.com",
-  "avatars.githubusercontent.com",
-  "user-images.githubusercontent.com",
-  "gitlab.com",
-  "codeberg.org",
-  "f-droid.org",
-];
-
-function pictureUrl(value) {
-  try {
-    const url = new URL(String(value));
-    return url.protocol === "https:" && PICTURE_HOSTS.includes(url.hostname) && url.href.length <= 500 ? url.href : "";
-  } catch {
-    return "";
-  }
 }
 
 async function submitApp(env, request) {
@@ -271,6 +267,8 @@ async function submitApp(env, request) {
         "Already requested. Vote for it in Community.",
     );
   }
+  const listed = findListed(await listedApps(env), url, packageName);
+  if (listed) throw new ApiError(409, `${listed.name} is already in the store`);
   const shots = Array.isArray(input.screenshots) ? input.screenshots.slice(0, 6) : [];
   const sent = await env.DB.prepare(
     `INSERT INTO submissions (user_id, name, url, package_name, category, note, description, icon, screenshots, created_at)
@@ -292,7 +290,8 @@ async function submitApp(env, request) {
   // Kept so the sender can take it back.
   const sender = user.id ? `user:${user.id}` : await deviceId(env, request);
   if (sender) await env.DB.prepare("INSERT INTO request_owners (submission_id, voter) VALUES (?, ?)").bind(sent.id, sender).run();
-  return json({ status: "pending" }, 201);
+  forget(env, "requests");
+  return json({ status: "pending", id: sent.id }, 201);
 }
 
 // Voting and reporting need no account. The app sends a random id, and only a salted hash of it is stored.
@@ -312,29 +311,66 @@ async function voterFor(env, request) {
 const MINE =
   "((user_id != 0 AND user_id = ?) OR EXISTS (SELECT 1 FROM request_owners WHERE submission_id = submissions.id AND voter = ?))";
 
+const openRequests = (env) =>
+  remember(
+    env,
+    "requests",
+    120_000,
+    async () => {
+      const { results } = await env.DB.prepare(
+        `SELECT id, user_id, name, url, package_name, category, description, icon, screenshots,
+           (SELECT COUNT(*) FROM request_votes WHERE submission_id = submissions.id) AS votes,
+           (SELECT COUNT(*) FROM request_comments WHERE submission_id = submissions.id) AS comments
+         FROM submissions
+         WHERE status = 'pending'
+           AND (SELECT COUNT(*) FROM request_reports WHERE submission_id = submissions.id AND voter LIKE 'net:%') < ?
+         ORDER BY votes DESC, id DESC LIMIT 100`,
+      )
+        .bind(HIDE_AFTER_REPORTS)
+        .all();
+      // A request leaves the list once its app is in the store. Its votes stay.
+      const listed = await listedApps(env);
+      return results
+        .filter((row) => !findListed(listed, row.url, row.package_name))
+        .map(({ package_name, ...row }) => ({ ...row, screenshots: JSON.parse(row.screenshots) }));
+    },
+    { staleFallback: true },
+  );
+
 async function listRequests(env, request) {
-  const { user, voter } = await voterFor(env, request);
-  const { results } = await env.DB.prepare(
-    `SELECT id, name, url, category, description, icon, screenshots,
-       (SELECT COUNT(*) FROM request_votes WHERE submission_id = submissions.id) AS votes,
-       (SELECT COUNT(*) FROM request_comments WHERE submission_id = submissions.id) AS comments,
-       EXISTS (SELECT 1 FROM request_votes WHERE submission_id = submissions.id AND voter = ?) AS voted,
-       ${MINE} AS mine
-     FROM submissions
-     WHERE status = 'pending'
-       AND (SELECT COUNT(*) FROM request_reports WHERE submission_id = submissions.id AND voter LIKE 'net:%') < ?
-       AND NOT EXISTS (SELECT 1 FROM request_reports WHERE submission_id = submissions.id AND voter = ?)
-     ORDER BY votes DESC, id DESC LIMIT 100`,
-  )
-    .bind(voter, user?.id ?? 0, voter, HIDE_AFTER_REPORTS, await deviceId(env, request))
-    .all();
+  const [{ user, voter }, device] = await Promise.all([voterFor(env, request), deviceId(env, request)]);
+  const base = await openRequests(env);
+  const votedSet = new Set();
+  const ownedSet = new Set();
+  const hiddenSet = new Set();
+  if (voter || device) {
+    const parts = [];
+    const binds = [];
+    if (voter) {
+      parts.push("SELECT 'v' AS kind, submission_id FROM request_votes WHERE voter = ?");
+      parts.push("SELECT 'o' AS kind, submission_id FROM request_owners WHERE voter = ?");
+      binds.push(voter, voter);
+    }
+    if (device) {
+      parts.push("SELECT 'h' AS kind, submission_id FROM request_reports WHERE voter = ?");
+      binds.push(device);
+    }
+    const { results: marks } = await env.DB.prepare(parts.join(" UNION ALL ")).bind(...binds).all();
+    for (const row of marks) {
+      if (row.kind === "v") votedSet.add(row.submission_id);
+      else if (row.kind === "o") ownedSet.add(row.submission_id);
+      else if (row.kind === "h") hiddenSet.add(row.submission_id);
+    }
+  }
+  const userId = user?.id ?? 0;
   return json({
-    requests: results.map((row) => ({
-      ...row,
-      voted: !!row.voted,
-      mine: !!row.mine,
-      screenshots: JSON.parse(row.screenshots),
-    })),
+    requests: base
+      .filter((row) => !hiddenSet.has(row.id))
+      .map(({ user_id, ...row }) => ({
+        ...row,
+        voted: votedSet.has(row.id),
+        mine: (userId !== 0 && user_id === userId) || ownedSet.has(row.id),
+      })),
   });
 }
 
@@ -353,6 +389,7 @@ async function voteRequest(env, request, id) {
     ? "INSERT INTO request_votes (submission_id, voter) VALUES (?, ?) ON CONFLICT DO NOTHING"
     : "DELETE FROM request_votes WHERE submission_id = ? AND voter = ?";
   await env.DB.prepare(sql).bind(id, voter).run();
+  forget(env, "requests");
   const row = await env.DB.prepare("SELECT COUNT(*) AS total FROM request_votes WHERE submission_id = ?").bind(id).first();
   return json({ votes: row.total });
 }
@@ -370,6 +407,7 @@ async function reportRequest(env, request, id) {
       .bind(id, voter)
       .run();
   }
+  forget(env, "requests");
   return json({ ok: true }, 201);
 }
 
@@ -386,20 +424,42 @@ async function withdrawRequest(env, request, id) {
     await env.DB.prepare(`DELETE FROM ${table} WHERE submission_id = ?`).bind(id).run();
   }
   await env.DB.prepare("DELETE FROM submissions WHERE id = ?").bind(id).run();
+  forget(env, "requests");
   return json({ ok: true });
 }
 
 // What this person sent in and voted for, whatever became of it. The app says when one gets listed.
 async function myRequests(env, request) {
   const { user, voter } = await voterFor(env, request);
-  const list = async (where, ...values) => {
-    const sql = `SELECT id, name, url, icon, status FROM submissions WHERE ${where} ORDER BY id DESC LIMIT 100`;
-    return (await env.DB.prepare(sql).bind(...values).all()).results;
-  };
-  return json({
-    submitted: await list(MINE, user?.id ?? 0, voter),
-    voted: await list("id IN (SELECT submission_id FROM request_votes WHERE voter = ?)", voter),
-  });
+  if (!user && !voter) return json({ submitted: [], voted: [] });
+  const cols = "submissions.id, submissions.name, submissions.url, submissions.icon, submissions.status";
+  const [byUser, byOwner, voted] = await Promise.all([
+    user?.id
+      ? env.DB.prepare(`SELECT ${cols} FROM submissions WHERE user_id = ? ORDER BY id DESC LIMIT 100`).bind(user.id).all()
+      : { results: [] },
+    voter
+      ? env.DB.prepare(
+          `SELECT ${cols} FROM request_owners JOIN submissions ON submissions.id = request_owners.submission_id
+           WHERE request_owners.voter = ? ORDER BY submissions.id DESC LIMIT 100`,
+        )
+          .bind(voter)
+          .all()
+      : { results: [] },
+    voter
+      ? env.DB.prepare(
+          `SELECT ${cols} FROM request_votes JOIN submissions ON submissions.id = request_votes.submission_id
+           WHERE request_votes.voter = ? ORDER BY submissions.id DESC LIMIT 100`,
+        )
+          .bind(voter)
+          .all()
+      : { results: [] },
+  ]);
+  const seen = new Set();
+  const submitted = [...byUser.results, ...byOwner.results]
+    .filter((row) => !seen.has(row.id) && seen.add(row.id))
+    .sort((a, b) => b.id - a.id)
+    .slice(0, 100);
+  return json({ submitted, voted: voted.results });
 }
 
 // Anyone can read what was said about a request; saying something needs an account.
@@ -426,6 +486,7 @@ async function addComment(env, request, id) {
   await env.DB.prepare("INSERT INTO request_comments (submission_id, user_id, body, created_at) VALUES (?, ?, ?, ?)")
     .bind(id, user.id, words, Date.now())
     .run();
+  forget(env, "requests");
   return json({ ok: true }, 201);
 }
 
@@ -434,12 +495,15 @@ async function deleteComment(env, request, id) {
   const comment = await env.DB.prepare("SELECT user_id FROM request_comments WHERE id = ?").bind(id).first();
   if (!comment || (comment.user_id !== user.id && !user.trusted)) throw new ApiError(404, "No such comment");
   await env.DB.prepare("DELETE FROM request_comments WHERE id = ?").bind(id).run();
+  forget(env, "requests");
   return json({ ok: true });
 }
 
 async function postInput(request) {
   const input = await body(request);
-  const appIds = Array.isArray(input.appIds) ? input.appIds.slice(0, 5).map((id) => text(id, "App id", 100)) : null;
+  const appIds = Array.isArray(input.appIds)
+    ? [...new Set(input.appIds.slice(0, 10).map((id) => storedId(text(id, "App id", 100))))].slice(0, 5)
+    : null;
   return {
     title: text(input.title, "Title", 120),
     body: text(input.body, "Text", 20_000),
@@ -460,6 +524,7 @@ async function writePost(env, request) {
   )
     .bind(user.id, post.title, post.body, post.appIds ?? "[]", postStatus(user), Date.now())
     .first();
+  if (postStatus(user) === "approved") forget(env, "posts");
   return json({ id: row.id, status: postStatus(user) }, 201);
 }
 
@@ -468,18 +533,32 @@ const POSTS = `SELECT blog_posts.id, blog_posts.user_id, title, body, app_ids, s
     users.avatar AS authorAvatar, users.bio AS authorBio, users.link AS authorLink
   FROM blog_posts JOIN users ON users.id = blog_posts.user_id`;
 
-const publicPost = ({ app_ids, user_id, ...post }) => ({ ...post, appIds: JSON.parse(app_ids) });
+const publicPost = ({ app_ids, user_id, ...post }) => ({ ...post, appIds: everyId(JSON.parse(app_ids)) });
+
+const approvedPosts = (env) =>
+  remember(
+    env,
+    "posts",
+    120_000,
+    async () => {
+      const { results } = await env.DB.prepare(
+        `SELECT listed.*, (SELECT COUNT(*) FROM post_likes WHERE post_id = listed.id) AS likes
+         FROM (${POSTS} WHERE status = 'approved' ORDER BY blog_posts.id DESC LIMIT 50) AS listed ORDER BY listed.id DESC`,
+      ).all();
+      return results.map(publicPost);
+    },
+    { staleFallback: true },
+  );
+
+const PUBLIC_LISTS = { posts: approvedPosts, requests: openRequests };
 
 async function publishedPosts(env, request) {
   const { voter } = await voterFor(env, request);
-  const { results } = await env.DB.prepare(
-    `SELECT listed.*, (SELECT COUNT(*) FROM post_likes WHERE post_id = listed.id) AS likes,
-       EXISTS (SELECT 1 FROM post_likes WHERE post_id = listed.id AND voter = ?) AS liked
-     FROM (${POSTS} WHERE status = 'approved' ORDER BY blog_posts.id DESC LIMIT 50) AS listed ORDER BY listed.id DESC`,
-  )
-    .bind(voter)
-    .all();
-  return json({ posts: results.map((row) => ({ ...publicPost(row), liked: !!row.liked })) });
+  const base = await approvedPosts(env);
+  const likedSet = voter
+    ? new Set((await env.DB.prepare("SELECT post_id FROM post_likes WHERE voter = ?").bind(voter).all()).results.map((r) => r.post_id))
+    : new Set();
+  return json({ posts: base.map((row) => ({ ...row, liked: likedSet.has(row.id) })) });
 }
 
 // Liking needs no account, the same as voting for a request.
@@ -493,6 +572,7 @@ async function likePost(env, request, id) {
     ? "INSERT INTO post_likes (post_id, voter) VALUES (?, ?) ON CONFLICT DO NOTHING"
     : "DELETE FROM post_likes WHERE post_id = ? AND voter = ?";
   await env.DB.prepare(sql).bind(id, voter).run();
+  forget(env, "posts");
   const row = await env.DB.prepare("SELECT COUNT(*) AS total FROM post_likes WHERE post_id = ?").bind(id).first();
   return json({ likes: row.total });
 }
@@ -518,6 +598,7 @@ async function editPost(env, request, id) {
   await env.DB.prepare("UPDATE blog_posts SET title = ?, body = ?, app_ids = COALESCE(?, app_ids), status = ? WHERE id = ?")
     .bind(post.title, post.body, post.appIds, postStatus(user), id)
     .run();
+  forget(env, "posts");
   return json({ id, status: postStatus(user) });
 }
 
@@ -525,6 +606,7 @@ async function deletePost(env, request, id) {
   await ownPost(env, request, id);
   await env.DB.prepare("DELETE FROM post_likes WHERE post_id = ?").bind(id).run();
   await env.DB.prepare("DELETE FROM blog_posts WHERE id = ?").bind(id).run();
+  forget(env, "posts");
   return json({ ok: true });
 }
 
@@ -545,6 +627,7 @@ async function reviewPost(env, request, id) {
   const status = { approve: "approved", reject: "rejected" }[(await body(request)).action];
   if (!status) throw new ApiError(400, "action is approve or reject");
   await env.DB.prepare("UPDATE blog_posts SET status = ? WHERE id = ?").bind(status, id).run();
+  forget(env, "posts");
   return json({ status });
 }
 
@@ -572,16 +655,38 @@ function imageType(bytes) {
 async function uploadImage(env, request) {
   const user = await currentUser(env, request);
   await limit(env, request, "image", 40, 24 * 60 * 60 * 1000, user);
+  const count = await env.DB.prepare("SELECT COUNT(*) AS total FROM images WHERE user_id = ?").bind(user.id).first();
+  if (count.total >= MAX_IMAGES_PER_USER) throw new ApiError(429, "This account has reached its picture limit");
+  return saveImage(env, request, user.id);
+}
+
+// Screenshots for a request, sent without an account.
+async function uploadShot(env, request) {
+  if (!(await deviceId(env, request))) throw new ApiError(400, "Missing device id");
+  await limit(env, request, "shot", 12, 24 * 60 * 60 * 1000);
+  // Pictures no request holds (never sent, or taken down) are cleared after an hour.
+  await env.DB.prepare(
+    `DELETE FROM images WHERE user_id = 0 AND created_at < ?
+     AND NOT EXISTS (SELECT 1 FROM submissions WHERE instr(screenshots, images.id) > 0 OR instr(icon, images.id) > 0)`,
+  )
+    .bind(Date.now() - 60 * 60 * 1000)
+    .run();
+  const used = await env.DB.prepare("SELECT COALESCE(SUM(LENGTH(data)), 0) AS bytes FROM images WHERE user_id = 0").first();
+  if (used.bytes >= ANONYMOUS_PICTURE_BYTES) {
+    throw new ApiError(429, "Screenshots can't be added right now. Skip them and send.");
+  }
+  return saveImage(env, request, 0);
+}
+
+async function saveImage(env, request, owner) {
   if (Number(request.headers.get("content-length") ?? 0) > MAX_IMAGE) throw new ApiError(413, "Picture is too large");
   const bytes = new Uint8Array(await request.arrayBuffer());
   if (bytes.length > MAX_IMAGE) throw new ApiError(413, "Picture is too large");
   const type = imageType(bytes);
   if (!type) throw new ApiError(400, "Use a JPEG, PNG or WebP picture");
-  const count = await env.DB.prepare("SELECT COUNT(*) AS total FROM images WHERE user_id = ?").bind(user.id).first();
-  if (count.total >= MAX_IMAGES_PER_USER) throw new ApiError(429, "This account has reached its picture limit");
   const id = randomHex(12);
   await env.DB.prepare("INSERT INTO images (id, user_id, type, data, created_at) VALUES (?, ?, ?, ?, ?)")
-    .bind(id, user.id, type, bytes, Date.now())
+    .bind(id, owner, type, bytes, Date.now())
     .run();
   return json({ url: `${new URL(request.url).origin}/img/${id}` }, 201);
 }
@@ -653,22 +758,60 @@ async function cardPage(env, id) {
   });
 }
 
+const STORE_DOWNLOAD = "https://github.com/sunraku-dev7/handset-store/releases/latest";
+const SHIZUKU_LIST = "https://cdn.jsdelivr.net/gh/sunraku-dev7/handset-store@main/app/src/main/assets/shizuku.json";
+
+// Shizuku apps are listed inside the app, not in the catalog. Their ids are made from the repository.
+async function shizukuApp(env, id) {
+  if (!id.startsWith("sz-")) return null;
+  const response = await fetch(env.SHIZUKU_URL ?? SHIZUKU_LIST, { cf: { cacheTtl: 3600, cacheEverything: true } }).catch(() => null);
+  const entries = response?.ok ? await response.json().catch(() => []) : [];
+  const entry = entries.find((item) => `sz-${item.repo.replace("/", "-").toLowerCase()}` === id);
+  return entry ? { id, name: entry.name, author: entry.repo.split("/")[0], summary: entry.summary, icon: entry.icon } : null;
+}
+
+// The link a phone shares. Chat apps make https links tappable, and this one leads into the store.
+async function sharedApp(env, request, id) {
+  const app = (await allApps(env)).find((entry) => storedId(entry.id) === storedId(id)) ?? (await shizukuApp(env, id));
+  // The link keeps the id it was shared with, which is the one the sharer's version knows.
+  return appPage(app && { ...app, id }, request.url);
+}
+
+// The store's own APK, so "Get Handset Store" starts a download straight away.
+async function getStore(env) {
+  const latest = await releases(env, "sunraku-dev7", "handset-store", true)
+    .then((response) => response.json())
+    .catch(() => null);
+  const apk = latest?.assets?.find((asset) => asset.name.endsWith(".apk"));
+  return new Response(null, { status: 302, headers: { location: apk?.browser_download_url ?? STORE_DOWNLOAD } });
+}
+
 async function vote(env, request, appId) {
   const user = await currentUser(env, request);
   await limit(env, request, "vote", 120, 60 * 60 * 1000, user);
-  const id = text(appId, "App id", 100);
+  const id = storedId(text(appId, "App id", 100));
   const input = await body(request);
   const sql = input.vote
     ? "INSERT INTO app_votes (user_id, app_id) VALUES (?, ?) ON CONFLICT DO NOTHING"
     : "DELETE FROM app_votes WHERE user_id = ? AND app_id = ?";
   await env.DB.prepare(sql).bind(user.id, id).run();
+  forget(env, "votes");
   const row = await env.DB.prepare("SELECT COUNT(*) AS total FROM app_votes WHERE app_id = ?").bind(id).first();
   return json({ total: row.total });
 }
 
 async function voteTotals(env) {
-  const { results } = await env.DB.prepare("SELECT app_id, COUNT(*) AS total FROM app_votes GROUP BY app_id").all();
-  return json(Object.fromEntries(results.map((row) => [row.app_id, row.total])));
+  const totals = await remember(
+    env,
+    "votes",
+    120_000,
+    async () => {
+      const { results } = await env.DB.prepare("SELECT app_id, COUNT(*) AS total FROM app_votes GROUP BY app_id").all();
+      return Object.fromEntries(results.flatMap((row) => everyId([row.app_id]).map((id) => [id, row.total])));
+    },
+    { staleFallback: true },
+  );
+  return json(totals);
 }
 
 async function votePoll(env, request) {
@@ -712,6 +855,35 @@ async function saveResponse(env, request, kind) {
   return json({ ok: true }, 201);
 }
 
+// One person's talk with the owner. Nobody else can read it.
+async function readMessages(env, request) {
+  const { voter } = await voterFor(env, request);
+  if (!voter) throw new ApiError(400, "Missing device id");
+  const { results } = await env.DB.prepare(
+    "SELECT id, from_dev, body, about, created_at FROM dev_messages WHERE voter = ? ORDER BY id DESC LIMIT 200",
+  )
+    .bind(voter)
+    .all();
+  return json({
+    // What to look for in news.json, so this phone only asks again when there is an answer.
+    tag: await chatTag(env, voter),
+    messages: results.reverse().map((row) => ({ id: row.id, mine: !row.from_dev, body: row.body, about: row.about, at: row.created_at })),
+  });
+}
+
+async function writeMessage(env, request) {
+  const { user, voter } = await voterFor(env, request);
+  if (!voter) throw new ApiError(400, "Missing device id");
+  await limit(env, request, "chat", 30, 60 * 60 * 1000, user);
+  const input = await body(request);
+  // An answer to something sent to everyone carries its title, so it still makes sense once that is removed.
+  const about = input.about ? (await setting(env, "prompts", [])).find((prompt) => prompt.id === input.about)?.title : "";
+  await env.DB.prepare("INSERT INTO dev_messages (voter, from_dev, body, about, phone, created_at) VALUES (?, 0, ?, ?, ?, ?)")
+    .bind(voter, text(input.body, "Message", 2000), about ?? "", text(input.phone, "Phone", 120, { required: false }), Date.now())
+    .run();
+  return json({ ok: true }, 201);
+}
+
 // The dashboard key. Ten wrong tries from one address lock it out for a quarter of an hour.
 async function requireOwner(env, request) {
   if ((env.ADMIN_TOKEN?.length ?? 0) < 16) throw new ApiError(503, "Set ADMIN_TOKEN to 16 characters or more");
@@ -742,18 +914,23 @@ async function route(request, env) {
     "GET /review/posts": waitingPosts,
     "POST /preview": preview,
     "POST /images": uploadImage,
+    "POST /shots": uploadShot,
     "GET /requests": listRequests,
     "GET /mine": myRequests,
     "GET /write": writePage,
     "POST /cards": createCard,
     "GET /votes": voteTotals,
+    "GET /get": getStore,
     "POST /feedback": (e, r) => saveResponse(e, r, "feedback"),
     // The old feedback endpoint was the site root.
     "POST /": (e, r) => saveResponse(e, r, "feedback"),
     "POST /poll": votePoll,
     // A phone saying an app will not download or install. The app's id sits in prompt_id.
     "POST /reports": (e, r) => saveResponse(e, r, "broken"),
+    "GET /messages": readMessages,
+    "POST /messages": writeMessage,
     "GET /admin": dashboardPage,
+    "GET /admin/chats": async (e, r) => (await requireOwner(e, r), json({ chats: await chatsAfter(e, Number(new URL(r.url).searchParams.get("after")) || 0) })),
     "GET /admin/data": async (e, r) => (await requireOwner(e, r), ownerData(e)),
     "GET /admin/apps": async (e, r) => (await requireOwner(e, r), storeApps(e)),
     "POST /admin/action": async (e, r) => {
@@ -761,14 +938,28 @@ async function route(request, env) {
       const input = await body(r);
       return input.action === "owner.account" ? ownerAccount(e, input) : ownerAction(e, input);
     },
-    "GET /catalog/approved": approvedApps,
-    "GET /controls.json": async (e) => json(await setting(e, "controls", { blockedAppIds: [], blockedPackages: [] })),
-    "GET /prompts.json": publicPrompts,
+    "GET /catalog/approved": (e, r) => edgeJson(r, 60, () => approvedApps(e)),
+    "GET /controls.json": (e, r) =>
+      edgeJson(r, 60, async () => {
+        const controls = await setting(e, "controls", { blockedAppIds: [], blockedPackages: [] });
+        return json({ ...controls, blockedAppIds: everyId(controls.blockedAppIds) });
+      }),
+    "GET /prompts.json": (e, r) => edgeJson(r, 5, () => publicPrompts(e, r)),
   };
   if (fixed[path]) return fixed[path](env, request);
   let match;
+  if ((match = path.match(/^GET \/news\/([a-z]+)\.json$/)) && NEWS_FILES.includes(match[1]) && env.NEWS_KEY && env.SITE) {
+    return edgeJson(request, 60, async () => new Response(await newsFile(env, match[1], PUBLIC_LISTS), { headers: { "content-type": "application/json" } }));
+  }
   if ((match = path.match(/^GET \/cards\/([a-f0-9]{10})$/))) return json(await findCard(env, match[1]));
   if ((match = path.match(/^GET \/c\/([a-f0-9]{10})$/))) return cardPage(env, match[1]);
+  if ((match = path.match(/^GET \/a\/([A-Za-z0-9._-]{1,100})$/))) return sharedApp(env, request, match[1]);
+  if ((match = path.match(/^GET \/gh\/([A-Za-z0-9-]{1,39})\/(?!\.\.?\/)([A-Za-z0-9._-]{1,100})\/releases(\/latest)?$/))) {
+    await limit(env, request, "github", 120, 60 * 60 * 1000).catch((err) => {
+      if (err instanceof ApiError) throw err;
+    });
+    return edgeJson(request, 300, () => releases(env, match[1], match[2], !!match[3]));
+  }
   if ((match = path.match(/^PUT \/votes\/([A-Za-z0-9._:-]+)$/))) return vote(env, request, match[1]);
   if ((match = path.match(/^GET \/posts\/(\d+)$/))) return readPost(env, request, Number(match[1]));
   if ((match = path.match(/^PUT \/posts\/(\d+)$/))) return editPost(env, request, Number(match[1]));
@@ -786,14 +977,31 @@ async function route(request, env) {
   throw new ApiError(404, "Not found");
 }
 
+// Changes that phones should hear about. Votes, likes and comments wait for the timer.
+const NEWSWORTHY = /^\/(submissions|admin\/action|posts(\/\d+)?|review\/posts\/\d+|requests\/\d+(\/report)?)\/*$/;
+
+const publish = (env) =>
+  publishNews(env, PUBLIC_LISTS).catch((error) => {
+    console.error("News not published:", error.message);
+  });
+
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
+    OWN.origin = new URL(request.url).origin;
+    const runtimeEnv = resolveDb(env);
     try {
-      return await route(request, env);
+      const response = await route(request, runtimeEnv);
+      // After the answer has gone out, so nobody waits for GitHub.
+      if (request.method !== "GET" && NEWSWORTHY.test(new URL(request.url).pathname)) ctx?.waitUntil(publish(runtimeEnv));
+      return response;
     } catch (error) {
       if (error instanceof ApiError) return json({ error: error.message }, error.status);
       console.error(error);
       return json({ error: "Server error" }, 500);
     }
+  },
+  /** Brings the counts up to date, and sends whatever failed to go out before. */
+  async scheduled(controller, env, ctx) {
+    ctx.waitUntil(publish(resolveDb(env)));
   },
 };

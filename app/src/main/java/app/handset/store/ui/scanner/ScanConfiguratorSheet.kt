@@ -1,63 +1,72 @@
 package app.handset.store.ui.scanner
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.RadioButtonUnchecked
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import app.handset.store.data.model.TrustTier
 import app.handset.store.data.repo.ReceiptEngine
 import app.handset.store.data.repo.ReceiptLine
 import app.handset.store.data.repo.ReceiptLineType
+import app.handset.store.data.repo.ReceiptOption
 import app.handset.store.data.repo.ReceiptResult
 import app.handset.store.ui.components.FastRemoteIcon
-import app.handset.store.ui.screens.legacyIconUrlFor
+import app.handset.store.ui.components.IosGroupedCard
+import app.handset.store.ui.components.IosLiquidSwitch
+import app.handset.store.ui.components.WideButton
+import app.handset.store.ui.screens.BlockList
+import app.handset.store.ui.screens.InstalledAppIcon
+import app.handset.store.ui.screens.readBlocks
 import app.handset.store.ui.theme.HandsetColors
 import app.handset.store.ui.theme.HandsetDimens
 import app.handset.store.ui.theme.HandsetHaptics
-import app.handset.store.ui.theme.HandsetIcon
 import app.handset.store.ui.theme.HandsetType
-import app.handset.store.ui.theme.LocalHandsetSounds
-import app.handset.store.ui.theme.NavIconKind
 import app.handset.store.ui.theme.ScrollTickEffect
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
-/**
- * Step 1 right after Slide-to-Scan completes:
- * Users inspect what browser, trackers, and paid apps were detected on their phone,
- * choose Morphe or Open Source per app (or tap KEEP APP to exclude it from the receipt),
- * and finalize before the animated receipt prints.
- */
-@OptIn(ExperimentalLayoutApi::class)
+/** What the scan found, one card for each app: a switch to replace it or not, and which app takes its place. */
 @Composable
 fun ScanConfiguratorOverlay(
     draft: ReceiptResult,
@@ -69,348 +78,226 @@ fun ScanConfiguratorOverlay(
     onFinalizePrintReceipt: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val activeCount = draft.activeLines.size
-    val listState = rememberLazyListState()
-    val sounds = LocalHandsetSounds.current
-    ScrollTickEffect(listState)
+    val context = LocalContext.current
+    val picked = draft.activeLines.size
+    val list = rememberLazyListState()
+    val blocks by produceState(emptyMap<String, BlockList>()) { value = withContext(Dispatchers.IO) { runCatching { readBlocks(context) }.getOrDefault(emptyMap()) } }
+    ScrollTickEffect(list)
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(HandsetColors.BgChassis)
-            .statusBarsPadding(),
-    ) {
-        // Header Bar
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(54.dp)
-                .border(1.dp, HandsetColors.BorderHairline)
-                .padding(horizontal = 12.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(HandsetDimens.BadgeRadius))
-                    .clickable(onClick = onDismiss)
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                HandsetIcon(NavIconKind.BACK, HandsetColors.InkPrimary, size = 15.dp)
-                Text("SCAN REVIEW", style = HandsetType.Telemetry, color = HandsetColors.InkPrimary)
+    Column(Modifier.fillMaxSize().background(HandsetColors.BgChassis).statusBarsPadding()) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onDismiss) {
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = HandsetColors.InkPrimary)
             }
-
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(HandsetDimens.BadgeRadius))
-                    .background(HandsetColors.BgSurface)
-                    .border(1.dp, HandsetColors.BorderActive, RoundedCornerShape(HandsetDimens.BadgeRadius))
-                    .clickable(onClick = onToggleCurrency)
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
-            ) {
-                val curInfo = remember(draft.currency) { app.handset.store.data.model.CurrencyCatalog.find(draft.currency) }
-                Text(
-                    "${curInfo.symbol.trim()} ${curInfo.code} ⇄",
-                    style = HandsetType.Telemetry.copy(fontSize = 10.sp),
-                    color = HandsetColors.InkPrimary,
-                )
+            Text(
+                "Your scan",
+                style = HandsetType.PageTitle,
+                color = HandsetColors.InkPrimary,
+                modifier = Modifier.weight(1f).padding(start = 4.dp).semantics { heading() },
+            )
+            TextButton(onClick = onToggleCurrency, modifier = Modifier.semantics { contentDescription = "Currency: ${draft.currency}" }) {
+                Text(draft.currency, style = HandsetType.Body, color = HandsetColors.InkSecondary)
             }
         }
-
         LazyColumn(
-            state = listState,
+            state = list,
             modifier = Modifier.weight(1f),
-            contentPadding = PaddingValues(16.dp),
+            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 20.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            // Telemetry Summary Card
-            item {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(HandsetDimens.CardRadius))
-                        .background(HandsetColors.BgSurface)
-                        .border(1.dp, HandsetColors.BorderHairline, RoundedCornerShape(HandsetDimens.CardRadius))
-                        .padding(14.dp),
-                ) {
-                    Text("CHOOSE WHAT TO REPLACE", style = HandsetType.ScreenTitle.copy(fontSize = 20.sp), color = HandsetColors.InkPrimary)
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        "Pick Morphe or Open Source per app, or tap Keep App to leave it on your phone.",
-                        style = HandsetType.BodySmall,
-                        color = HandsetColors.InkSecondary,
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        StatTile(
-                            label = "TO REPLACE",
-                            value = "$activeCount / ${draft.lines.size} apps",
-                            accent = HandsetColors.InkPrimary,
-                            modifier = Modifier.weight(1f),
-                        )
-                        StatTile(
-                            label = "TRACKERS FOUND",
-                            value = "${draft.totalTrackersAvoided} SDKs",
-                            accent = HandsetColors.TrustVerified,
-                            modifier = Modifier.weight(1f),
-                        )
-                        StatTile(
-                            label = "EST. SAVINGS",
-                            value = "${ReceiptEngine.formatMoney(draft.totalSavedYearly, draft.currency)}/yr",
-                            accent = HandsetColors.SignalOrange,
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                }
-            }
-
-            if (draft.lines.isEmpty()) {
-                item {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(HandsetDimens.CardRadius))
-                            .background(HandsetColors.BgSurface)
-                            .border(1.dp, HandsetColors.TrustVerified.copy(alpha = 0.4f), RoundedCornerShape(HandsetDimens.CardRadius))
-                            .padding(16.dp),
-                    ) {
-                        Text("No bloat or paid apps found", style = HandsetType.CardTitle, color = HandsetColors.TrustVerified)
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            "You already upgraded or avoided the major paid & tracker-heavy apps.",
-                            style = HandsetType.BodySmall,
-                            color = HandsetColors.InkSecondary,
-                        )
-                    }
-                }
-            } else {
-                items(draft.lines, key = { it.triggerKey }) { line ->
-                    ConfiguratorRowCard(
-                        line = line,
-                        onToggleKeep = {
-                            haptics.tick(reducedMotion)
-                            onToggleKeep(line.triggerKey)
-                        },
-                        onSelectOption = { appId ->
-                            haptics.tick(reducedMotion)
-                            onSelectOption(line.triggerKey, appId)
-                        },
-                    )
-                }
-            }
-        }
-
-        // Bottom Finalize Dock
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(HandsetColors.DockBg)
-                .border(1.dp, HandsetColors.BorderHairline)
-                .navigationBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Box(
-                modifier = Modifier
-                    .weight(0.75f)
-                    .height(46.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(HandsetColors.BgSurface)
-                    .border(1.dp, HandsetColors.BorderActive, RoundedCornerShape(8.dp))
-                    .clickable(onClick = onDismiss),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text("CANCEL", style = HandsetType.Telemetry, color = HandsetColors.InkSecondary)
-            }
-            Box(
-                modifier = Modifier
-                    .weight(1.75f)
-                    .height(46.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(if (activeCount > 0) HandsetColors.SignalOrange else HandsetColors.BgElevated)
-                    .clickable {
-                        haptics.heavyClick(reducedMotion)
-                        if (activeCount > 0) onFinalizePrintReceipt() else onDismiss()
-                    },
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = if (activeCount > 0) "FINALIZE & PRINT RECEIPT ($activeCount)" else "DONE · KEEP ALL APPS",
-                    style = HandsetType.Telemetry.copy(fontSize = 11.sp),
-                    color = if (activeCount > 0) HandsetColors.BgChassis else HandsetColors.InkPrimary,
-                    maxLines = 1,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun StatTile(
-    label: String,
-    value: String,
-    accent: Color,
-    modifier: Modifier = Modifier,
-) {
-    Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(8.dp))
-            .background(HandsetColors.BgWell)
-            .border(1.dp, HandsetColors.BorderHairline, RoundedCornerShape(8.dp))
-            .padding(horizontal = 8.dp, vertical = 7.dp),
-    ) {
-        Text(label, style = HandsetType.Telemetry.copy(fontSize = 8.5.sp), color = HandsetColors.InkTelemetry, maxLines = 1)
-        Spacer(Modifier.height(2.dp))
-        Text(value, style = HandsetType.MonoData.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Bold), color = accent, maxLines = 1, overflow = TextOverflow.Ellipsis)
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun ConfiguratorRowCard(
-    line: ReceiptLine,
-    onToggleKeep: () -> Unit,
-    onSelectOption: (String) -> Unit,
-) {
-    val kept = line.excludedByUser
-    val iconUrl = legacyIconUrlFor(line.fromLabel.lowercase())
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(if (kept) HandsetColors.BgWell else HandsetColors.BgSurface)
-            .border(
-                1.dp,
-                if (kept) HandsetColors.BorderHairline else HandsetColors.BorderActive,
-                RoundedCornerShape(14.dp),
+            item("sum") { Summary(draft, picked) }
+            section(
+                draft, ReceiptLineType.MONEY, "Apps people pay for", "Free apps that can take their place.",
+                blocks, haptics, reducedMotion, onToggleKeep, onSelectOption,
             )
-            .padding(12.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(36.dp)
-                    .clip(RoundedCornerShape(9.dp))
-                    .background(if (iconUrl != null) Color.Transparent else HandsetColors.BgElevated),
-                contentAlignment = Alignment.Center,
-            ) {
-                if (iconUrl != null) {
-                    FastRemoteIcon(url = iconUrl, name = line.fromLabel, iconSize = 36.dp)
-                } else {
-                    Text(line.fromLabel.take(1), style = HandsetType.CardTitle, color = HandsetColors.SignalOrange)
-                }
-            }
-            Spacer(Modifier.width(10.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(line.fromLabel, style = HandsetType.CardTitle.copy(fontSize = 15.sp), color = HandsetColors.InkPrimary)
-                val info = buildString {
-                    if (line.trackerSource != null) append("${line.trackersAvoided} trackers")
-                    if (line.type == ReceiptLineType.MONEY && line.payoffText.isNotBlank()) {
-                        if (isNotEmpty()) append(" · ")
-                        append(line.payoffText)
-                    }
-                }
-                Text(
-                    info,
-                    style = HandsetType.MonoData.copy(fontSize = 10.5.sp),
-                    color = if (line.type == ReceiptLineType.MONEY) HandsetColors.SignalOrange else HandsetColors.TrustVerified,
-                )
-            }
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(HandsetDimens.BadgeRadius))
-                    .background(if (kept) HandsetColors.SignalOrange else HandsetColors.BgElevated)
-                    .border(
-                        1.5.dp,
-                        if (kept) HandsetColors.SignalOrange else HandsetColors.BorderActive,
-                        RoundedCornerShape(HandsetDimens.BadgeRadius),
-                    )
-                    .clickable(onClick = onToggleKeep)
-                    .padding(horizontal = 11.dp, vertical = 6.dp),
-            ) {
-                Text(
-                    text = if (kept) "KEPT ON PHONE ✓" else "KEEP APP",
-                    style = HandsetType.Telemetry.copy(fontSize = 9.5.sp),
-                    color = if (kept) HandsetColors.BgChassis else HandsetColors.InkPrimary,
-                )
-            }
+            section(
+                draft, ReceiptLineType.PRIVACY, "Apps with ads or tracking", "Get a cleaned-up copy, or an open source app instead.",
+                blocks, haptics, reducedMotion, onToggleKeep, onSelectOption,
+            )
+            section(
+                draft, ReceiptLineType.BLOAT, "More you could swap", "Nothing wrong with these. Switch on the ones you want to replace.",
+                blocks, haptics, reducedMotion, onToggleKeep, onSelectOption,
+            )
         }
+        Column(Modifier.background(HandsetColors.DockBg).navigationBarsPadding().padding(horizontal = 20.dp, vertical = 12.dp)) {
+            WideButton(
+                if (picked > 0) "See my receipt · $picked app${if (picked == 1) "" else "s"}" else "Keep all my apps",
+                onClick = {
+                    haptics.heavyClick(reducedMotion)
+                    if (picked > 0) onFinalizePrintReceipt() else onDismiss()
+                },
+            )
+        }
+    }
+}
 
-        if (!kept && line.options.isNotEmpty()) {
-            Spacer(Modifier.height(10.dp))
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                line.options.forEach { opt ->
-                    val selected = opt.appId == line.appId
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(if (selected) HandsetColors.TrustVerifiedDim else HandsetColors.BgWell)
-                            .border(
-                                1.dp,
-                                if (selected) HandsetColors.TrustVerified else HandsetColors.BorderHairline,
-                                RoundedCornerShape(10.dp),
+private fun androidx.compose.foundation.lazy.LazyListScope.section(
+    draft: ReceiptResult,
+    type: ReceiptLineType,
+    title: String,
+    about: String,
+    blocks: Map<String, BlockList>,
+    haptics: HandsetHaptics,
+    reducedMotion: Boolean,
+    onToggle: (String) -> Unit,
+    onPick: (String, String) -> Unit,
+) {
+    val lines = draft.lines.filter { it.type == type }
+    if (lines.isEmpty()) return
+    item("title:$type") {
+        Column(Modifier.padding(top = 16.dp, bottom = 2.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, style = HandsetType.PostTitle, color = HandsetColors.InkPrimary, modifier = Modifier.semantics { heading() })
+            Text(about, style = HandsetType.BodySmall, color = HandsetColors.InkSecondary)
+        }
+    }
+    items(lines, key = { it.triggerKey }) { line ->
+        LineCard(
+            line = line,
+            currency = draft.currency,
+            blocks = blocks,
+            onToggle = { onToggle(line.triggerKey) },
+            onPick = {
+                haptics.tick(reducedMotion)
+                onPick(line.triggerKey, it)
+            },
+        )
+    }
+}
+
+@Composable
+private fun Summary(draft: ReceiptResult, picked: Int) {
+    IosGroupedCard {
+        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            if (draft.lines.isEmpty()) {
+                Text("Nothing to replace", style = HandsetType.PostTitle, color = HandsetColors.InkPrimary)
+                Text("We found no app on this phone that the store has a better one for.", style = HandsetType.BodySmall, color = HandsetColors.InkSecondary)
+                return@Column
+            }
+            Text("Choose what to replace", style = HandsetType.PostTitle, color = HandsetColors.InkPrimary, modifier = Modifier.semantics { heading() })
+            if (draft.totalSavedYearly > 0.0) {
+                Text(
+                    ReceiptEngine.formatMoney(draft.totalSavedYearly, draft.currency) + if (draft.hasOneTimeSavings) " in year one" else " a year",
+                    style = HandsetType.HeroTotal,
+                    color = HandsetColors.Lime,
+                )
+                Text("What the paid versions cost. You save it if you pay for them.", style = HandsetType.BodySmall, color = HandsetColors.InkSecondary)
+            }
+            Text(
+                "$picked of ${draft.lines.size} apps switched on. Nothing changes on your phone until you install something.",
+                style = HandsetType.BodySmall,
+                color = HandsetColors.InkSecondary,
+            )
+        }
+    }
+}
+
+@Composable
+private fun LineCard(line: ReceiptLine, currency: String, blocks: Map<String, BlockList>, onToggle: () -> Unit, onPick: (String) -> Unit) {
+    val on = !line.excludedByUser
+    var open by rememberSaveable(line.triggerKey) { mutableStateOf(false) }
+    val chosen = line.options.firstOrNull { it.appId == line.appId } ?: return
+    IosGroupedCard {
+        Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            InstalledAppIcon(line.original)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(line.name, style = HandsetType.CardTitle, color = HandsetColors.InkPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                about(line, currency)?.let { (words, money) ->
+                    Text(words, style = HandsetType.BodySmall, color = if (money) HandsetColors.Lime else HandsetColors.InkSecondary)
+                }
+            }
+            IosLiquidSwitch(
+                checked = on,
+                onCheckedChange = { onToggle() },
+                modifier = Modifier.semantics { contentDescription = "Replace ${line.name}" },
+            )
+        }
+        AnimatedVisibility(on) {
+            Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp).selectableGroup()) {
+                Text(
+                    if (open) "Pick one" else "Replace with",
+                    style = HandsetType.TileLabel,
+                    color = HandsetColors.InkSecondary,
+                    modifier = Modifier.padding(bottom = 6.dp),
+                )
+                if (open) {
+                    line.options.forEach { option ->
+                        Choice(
+                            option, line, blocks[option.appId],
+                            Modifier.selectable(option.appId == line.appId, role = Role.RadioButton) {
+                                onPick(option.appId)
+                                open = false
+                            },
+                        ) {
+                            val selected = option.appId == line.appId
+                            Icon(
+                                if (selected) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
+                                contentDescription = null,
+                                tint = if (selected) HandsetColors.Accent else HandsetColors.InkSecondary,
+                                modifier = Modifier.size(24.dp),
                             )
-                            .clickable { onSelectOption(opt.appId) }
-                            .padding(horizontal = 10.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                        }
+                    }
+                } else {
+                    val more = line.options.size > 1
+                    Choice(
+                        chosen, line, blocks[chosen.appId],
+                        if (more) Modifier.clickable(role = Role.Button, onClickLabel = "Pick another app") { open = true } else Modifier,
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(28.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            FastRemoteIcon(
-                                url = opt.app.iconUrl,
-                                name = opt.label,
-                                iconSize = 28.dp,
-                            )
-                        }
-                        Spacer(Modifier.width(10.dp))
-                        Text(
-                            text = opt.label,
-                            style = HandsetType.BodySmall.copy(
-                                fontSize = 13.sp,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                            ),
-                            color = if (selected) HandsetColors.InkPrimary else HandsetColors.InkSecondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = opt.badge,
-                            style = HandsetType.Telemetry.copy(fontSize = 9.sp),
-                            color = if (selected) HandsetColors.TrustVerified else HandsetColors.InkTelemetry,
-                            maxLines = 1,
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Box(
-                            modifier = Modifier
-                                .size(16.dp)
-                                .clip(CircleShape)
-                                .background(if (selected) HandsetColors.TrustVerified else Color.Transparent)
-                                .border(
-                                    1.5.dp,
-                                    if (selected) HandsetColors.TrustVerified else HandsetColors.InkTelemetry,
-                                    CircleShape,
-                                ),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            if (selected) {
-                                Text("✓", style = HandsetType.Telemetry.copy(fontSize = 9.sp), color = HandsetColors.BgChassis)
-                            }
-                        }
+                        if (more) Text("Change", style = HandsetType.Body, color = HandsetColors.Accent)
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun Choice(option: ReceiptOption, line: ReceiptLine, blocks: BlockList?, modifier: Modifier, trailing: @Composable () -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(bottom = 4.dp)
+            .clip(RoundedCornerShape(HandsetDimens.WellRadius))
+            .background(HandsetColors.BgElevated)
+            .then(modifier)
+            .heightIn(min = 60.dp)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Box(Modifier.clip(RoundedCornerShape(9.dp))) { FastRemoteIcon(url = option.app.iconUrl, name = option.label, iconSize = 36.dp) }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(option.label, style = HandsetType.Body, color = HandsetColors.InkPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(kindOf(option, line, blocks), style = HandsetType.BodySmall, color = HandsetColors.InkSecondary)
+        }
+        trailing()
+    }
+}
+
+/** What picking this app means, in words anyone knows. */
+internal fun kindOf(option: ReceiptOption, line: ReceiptLine, blocks: BlockList?): String {
+    val kind = if (option.same) {
+        val gone = listOfNotNull("ads".takeIf { blocks?.ads?.isNotEmpty() == true }, "trackers".takeIf { blocks?.trackers?.isNotEmpty() == true })
+        "Same app, modified" + if (gone.isEmpty()) "" else ". Fewer ${gone.joinToString(" and ")}"
+    } else {
+        if (option.app.trustTier == TrustTier.UNOFFICIAL) "Different app, free" else "Different app, open source"
+    }
+    return when {
+        option.partly -> "$kind. Does only part of the job"
+        line.type == ReceiptLineType.MONEY && !option.saves -> "$kind. Lacks the paid features"
+        else -> kind
+    }
+}
+
+/** What there is to win for this app, and whether that is money. */
+private fun about(line: ReceiptLine, currency: String): Pair<String, Boolean>? {
+    val saved = line.yearlySavings ?: 0.0
+    val trackers = if (line.trackersAvoided > 0) "${line.trackersAvoided} tracker${if (line.trackersAvoided == 1) "" else "s"} inside" else ""
+    return when {
+        line.excludedByUser -> "You keep this app" to false
+        saved > 0.0 && line.payoffText == ReceiptEngine.COUNTED_ONCE -> "Already counted with a similar app" to false
+        saved > 0.0 -> "Saves ${ReceiptEngine.formatMoney(saved, currency)} ${if (line.isOneTime) "once" else "a year"}" to true
+        trackers.isNotEmpty() -> trackers to false
+        else -> null
     }
 }

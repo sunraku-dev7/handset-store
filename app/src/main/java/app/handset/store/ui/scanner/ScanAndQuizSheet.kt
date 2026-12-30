@@ -100,7 +100,7 @@ fun ScanAndQuizOverlay(
 ) {
     val scope = rememberCoroutineScope()
     var step by remember { mutableIntStateOf(1) }
-    var selectedApps by remember { mutableStateOf(initialQuiz.selectedApps) }
+    var selectedApps by remember { mutableStateOf(initialQuiz.selectedApps.filterTo(HashSet<String>()) { id -> QUIZ_APPS.any { it.id == id } } as Set<String>) }
     var selectedBrowser by remember { mutableStateOf(initialQuiz.browser) }
     var selectedBrand by remember { mutableStateOf(initialQuiz.brand) }
 

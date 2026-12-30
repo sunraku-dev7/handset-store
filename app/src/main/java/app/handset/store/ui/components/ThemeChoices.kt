@@ -54,7 +54,7 @@ fun ThemePreview(style: AppThemeStyle, modifier: Modifier = Modifier) {
     val backdrop = rememberLayerBackdrop()
     Box(modifier.fillMaxWidth().height(148.dp).clip(RoundedCornerShape(HandsetDimens.CardRadius))) {
         Box(Modifier.fillMaxSize().layerBackdrop(backdrop).background(HandsetColors.BgSurface)) {
-            Box(Modifier.offset(24.dp, 70.dp).size(72.dp).clip(CircleShape).background(HandsetColors.AccentBlue))
+            Box(Modifier.offset(24.dp, 70.dp).size(72.dp).clip(CircleShape).background(HandsetColors.Accent))
             Box(Modifier.offset(150.dp, 40.dp).size(96.dp).clip(CircleShape).background(HandsetColors.TrustUnofficial))
             Box(Modifier.offset(260.dp, 92.dp).size(60.dp).clip(CircleShape).background(HandsetColors.TrustVerified))
             Column(Modifier.padding(16.dp)) {
@@ -90,7 +90,7 @@ fun ThemePreview(style: AppThemeStyle, modifier: Modifier = Modifier) {
             horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(Icons.Rounded.Home, contentDescription = null, tint = HandsetColors.AccentBlue)
+            Icon(Icons.Rounded.Home, contentDescription = null, tint = HandsetColors.Accent)
             Icon(Icons.Rounded.Storefront, contentDescription = null, tint = HandsetColors.InkPrimary)
             Icon(Icons.Rounded.Person, contentDescription = null, tint = HandsetColors.InkPrimary)
         }

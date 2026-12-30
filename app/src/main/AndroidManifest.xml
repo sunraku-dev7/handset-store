@@ -26,14 +26,10 @@
         android:usesCleartextTraffic="false">
 
         <activity
-            android:name=".MainActivity"
+            android:name=".StoreActivity"
             android:exported="true"
             android:launchMode="singleTask"
             android:windowSoftInputMode="adjustResize">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -41,6 +37,7 @@
                 <data android:scheme="handset" android:host="plan" />
                 <data android:scheme="handset" android:host="repo" />
                 <data android:scheme="handset" android:host="card" />
+                <data android:scheme="handset" android:host="app" />
             </intent-filter>
             <!-- "Share" a downloaded APK or split bundle to install it. -->
             <intent-filter>
@@ -91,8 +88,164 @@
         <!-- Closed to other apps: only our own notifications can ask for an install. -->
         <activity-alias
             android:name=".InstallEntry"
-            android:targetActivity=".MainActivity"
+            android:targetActivity=".StoreActivity"
             android:exported="false" />
+
+        <!-- "Share" an app, a page or a post to find what to use instead. Its own task, so Back returns to the app it came from. -->
+        <activity
+            android:name=".SwapActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:label="@string/swap_label"
+            android:launchMode="singleTop"
+            android:taskAffinity=""
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+            <!-- Text selected in any app. Some apps share only an address, so this is how their words get here. -->
+            <intent-filter>
+                <action android:name="android.intent.action.PROCESS_TEXT" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+        </activity>
+
+        <!--
+            Links to open source apps, and to apps in the Play Store. Android asks before it lets Handset open them.
+            A project's own page can only be told apart from the pages under it since Android 12.
+        -->
+        <activity
+            android:name=".ReleaseActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:launchMode="singleTop"
+            android:taskAffinity=""
+            android:theme="@style/Theme.HandsetStore.Card">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" />
+                <data android:host="github.com" />
+                <data android:pathPattern="/.*/.*/releases" />
+                <data android:pathPattern="/.*/.*/releases/" />
+                <data android:pathPattern="/.*/.*/releases/latest" />
+                <data android:pathPattern="/.*/.*/releases/latest/download/.*" />
+                <data android:pathPattern="/.*/.*/releases/tag/.*" />
+                <data android:pathPattern="/.*/.*/releases/download/.*" />
+                <data android:pathAdvancedPattern="/[^/]+/[^/]+" tools:targetApi="s" />
+                <data android:pathAdvancedPattern="/[^/]+/[^/]+/" tools:targetApi="s" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" />
+                <data android:host="codeberg.org" />
+                <data android:pathPattern="/.*/.*/releases" />
+                <data android:pathPattern="/.*/.*/releases/" />
+                <data android:pathPattern="/.*/.*/releases/latest" />
+                <data android:pathPattern="/.*/.*/releases/latest/download/.*" />
+                <data android:pathPattern="/.*/.*/releases/tag/.*" />
+                <data android:pathPattern="/.*/.*/releases/download/.*" />
+                <data android:pathAdvancedPattern="/[^/]+/[^/]+" tools:targetApi="s" />
+                <data android:pathAdvancedPattern="/[^/]+/[^/]+/" tools:targetApi="s" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" />
+                <data android:host="gitlab.com" />
+                <data android:pathPattern="/.*/.*/-/releases" />
+                <data android:pathPattern="/.*/.*/-/releases/.*" />
+                <data android:pathPattern="/.*/.*/.*/-/releases" />
+                <data android:pathPattern="/.*/.*/.*/-/releases/.*" />
+                <data android:pathAdvancedPattern="/[^/]+/[^/]+" tools:targetApi="s" />
+                <data android:pathAdvancedPattern="/[^/]+/[^/]+/" tools:targetApi="s" />
+                <data android:pathAdvancedPattern="/[^/]+/[^/]+/[^/]+" tools:targetApi="s" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" />
+                <data android:host="f-droid.org" />
+                <data android:pathPattern="/packages/.*" />
+                <data android:pathPattern="/.*/packages/.*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" />
+                <data android:host="apt.izzysoft.de" />
+                <data android:pathPattern="/packages/.*" />
+                <data android:pathPattern="/fdroid/index/apk/.*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="market" android:host="details" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" />
+                <data android:host="play.google.com" />
+                <data android:path="/store/apps/details" />
+            </intent-filter>
+            <!-- F-Droid's own links to a repository. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="fdroidrepos" />
+                <data android:scheme="fdroidrepo" />
+            </intent-filter>
+        </activity>
+
+        <!-- The home screen icons. The first keeps the name launchers have known since 1.0. -->
+        <activity-alias
+            android:name=".MainActivity"
+            android:targetActivity=".StoreActivity"
+            android:enabled="true"
+            android:exported="true"
+            android:icon="@drawable/ic_launcher_handset">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".IconLight"
+            android:targetActivity=".StoreActivity"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@drawable/ic_launcher_light">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".IconBlack"
+            android:targetActivity=".StoreActivity"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@drawable/ic_launcher_black">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
 
         <provider
             android:name="androidx.core.content.FileProvider"

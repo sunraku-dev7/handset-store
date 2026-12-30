@@ -13,6 +13,9 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import build_catalog
+import discover
+
 from build_shizuku import gh
 
 LIMIT = 6
@@ -89,13 +92,13 @@ def repo_shots(repo):
 
 
 def shots(app, packages):
-    repo = app.get("githubRepo")
+    repo = app.get("repo") if app.get("host") == "github" else ""
     # A rebuilt app's repository belongs to the builder, so only its store page describes the app.
     found = repo_shots(repo) if repo and repo != "nullcpy/rvb" else []
     for package in packages:
         if found:
             break
-        found = (from_play(page(f"https://play.google.com/store/apps/details?hl=en&id={package}"))
+        found = (from_play(page(f"https://play.google.com/store/apps/details?hl=en&gl=US&id={package}"))
                  or from_fdroid(page(f"https://f-droid.org/en/packages/{package}/")))
     return found
 
@@ -117,8 +120,8 @@ def main():
         return self_test()
     root = Path(__file__).resolve().parent
     sources_path, catalog_path = root / "sources.json", root.parent / "app/src/main/assets/catalog.json"
-    sources_raw, catalog_raw = sources_path.read_text(encoding="utf-8"), catalog_path.read_text(encoding="utf-8")
-    sources, catalog = json.loads(sources_raw), json.loads(catalog_raw)
+    sources_raw = sources_path.read_text(encoding="utf-8")
+    sources, catalog = json.loads(sources_raw), json.loads(catalog_path.read_text(encoding="utf-8"))
     by_id = {app["id"]: app for app in sources["apps"]}
     index = json.loads(page("https://raw.githubusercontent.com/nullcpy/nullcpy.github.io/main/data.json") or "{}")
     original = {}
@@ -130,22 +133,23 @@ def main():
 
     def packages(app):
         source = by_id.get(app["id"], {}).get("source", {})
-        names = (original.get(source.get("app")), app.get("packageName") or app.get("package"))
-        return list(dict.fromkeys(filter(None, names)))
+        names = (original.get(source.get("app")), app.get("package"))
+        # A patched build shows the original app's pictures. MicroG is not Google Play services.
+        patched = by_id.get(app["id"], {}).get("trust") == "UNOFFICIAL"
+        return list(dict.fromkeys(discover.store_package(n) if patched else n for n in names if n))
 
-    missing = [app for app in catalog if not app.get("screenshots")]
-    with ThreadPoolExecutor(6) as pool:
+    missing = [app for app in catalog if not app.get("shots")]
+    with ThreadPoolExecutor(16) as pool:
         found = list(pool.map(lambda app: shots(app, packages(app)), missing))
     for app, links in zip(missing, found):
         if links:
-            app["screenshots"] = links
+            app["shots"] = links
             if app["id"] in by_id:
                 by_id[app["id"]]["screenshots"] = links
     indent = len(re.search(r"\n( +)", sources_raw).group(1))
     sources_path.write_text(json.dumps(sources, indent=indent, ensure_ascii=False)
                             + ("\n" if sources_raw.endswith("\n") else ""), encoding="utf-8")
-    catalog_path.write_text(json.dumps(catalog, ensure_ascii=False, separators=(",", ":"))
-                            + ("\n" if catalog_raw.endswith("\n") else ""), encoding="utf-8")
+    catalog_path.write_bytes(build_catalog.shelf_text(catalog))
     print(f"filled {sum(map(bool, found))} of {len(missing)}; still none:",
           [app["id"] for app, links in zip(missing, found) if not links])
 

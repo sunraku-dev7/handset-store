@@ -1,6 +1,6 @@
 [
   {
-    "appId": "io.ente.photos.independent",
+    "appId": "ente-photos",
     "packageName": "io.ente.photos.independent",
     "shortCode": "1a",
     "handsetCategory": "privacy",
@@ -13,7 +13,6 @@
     "tradeoffLoss": "Free tier caps at 10 GB; larger libraries require a paid plan.",
     "trustTier": "VERIFIED_SOURCE",
     "signingFingerprint": "",
-    "savingsKey": "google_one",
     "fallbackName": "Ente Photos",
     "fallbackAuthor": "Ente",
     "fallbackSummary": "End-to-end encrypted photo backup and gallery with Google Takeout import.",
@@ -94,7 +93,7 @@
     "fallbackIconUrl": "https://github.com/organicmaps/organicmaps/blob/master/qt/res/logo.png?raw=true"
   },
   {
-    "appId": "brave",
+    "appId": "brave-browser",
     "packageName": "com.brave.browser",
     "shortCode": "1e",
     "handsetCategory": "browsers",
@@ -142,7 +141,7 @@
     "fallbackIconUrl": "https://image2url.com/r2/default/files/1771514632297-5afdb980-8488-46fe-bff1-69cfa1ef5fb4.png"
   },
   {
-    "appId": "org.futo.inputmethod.latin",
+    "appId": "futo-keyboard",
     "packageName": "org.futo.inputmethod.latin",
     "shortCode": "1g",
     "handsetCategory": "utility",
@@ -188,7 +187,7 @@
     "fallbackIconUrl": "https://raw.githubusercontent.com/nextcloud/android/master/src/generic/fastlane/metadata/en-US/images/icon.png"
   },
   {
-    "appId": "youtube-revanced",
+    "appId": "youtube-morphe",
     "packageName": "app.morphe.android.youtube",
     "shortCode": "2a",
     "handsetCategory": "media",
@@ -201,7 +200,6 @@
     "tradeoffLoss": "Unofficial patched client; requires MicroG-RE for account sign-in.",
     "trustTier": "UNOFFICIAL",
     "signingFingerprint": "",
-    "savingsKey": "youtube",
     "fallbackName": "YouTube Morphe*",
     "fallbackAuthor": "Morphe",
     "fallbackSummary": "Patched YouTube client with SponsorBlock, ad blocking & background play.",
@@ -212,7 +210,7 @@
     "fallbackIconUrl": "https://upload.wikimedia.org/wikipedia/commons/0/09/YouTube_full-color_icon_%282017%29.svg"
   },
   {
-    "appId": "yt-music-revanced",
+    "appId": "youtube-music-morphe",
     "packageName": "app.morphe.android.apps.youtube.music",
     "shortCode": "2b",
     "handsetCategory": "music",
@@ -225,7 +223,6 @@
     "tradeoffLoss": "Unofficial patched client; requires MicroG-RE companion.",
     "trustTier": "UNOFFICIAL",
     "signingFingerprint": "",
-    "savingsKey": "yt_music",
     "fallbackName": "YT Music Morphe*",
     "fallbackAuthor": "Morphe",
     "fallbackSummary": "Ad-free YouTube Music with background playback and high-quality audio.",
@@ -249,7 +246,6 @@
     "tradeoffLoss": "No Google account sync or commenting; subscriptions live on-device.",
     "trustTier": "VERIFIED_SOURCE",
     "signingFingerprint": "",
-    "savingsKey": "youtube",
     "fallbackName": "NewPipe",
     "fallbackAuthor": "TeamNewPipe",
     "fallbackSummary": "Lightweight privacy-friendly YouTube frontend with background play.",
@@ -273,7 +269,6 @@
     "tradeoffLoss": "Local subscriptions only; no Google account login.",
     "trustTier": "VERIFIED_SOURCE",
     "signingFingerprint": "",
-    "savingsKey": "youtube",
     "fallbackName": "PipePipe",
     "fallbackAuthor": "InfinityLoop1308",
     "fallbackSummary": "Enhanced FOSS streaming player with SponsorBlock and comment replies.",
@@ -297,7 +292,6 @@
     "tradeoffLoss": "Audio resolves via public sources, so rare track mismatches happen.",
     "trustTier": "VERIFIED_SOURCE",
     "signingFingerprint": "",
-    "savingsKey": "spotify",
     "fallbackName": "Spotube",
     "fallbackAuthor": "KRTirtho",
     "fallbackSummary": "Cross-platform open-source Spotify playlist & audio client.",
@@ -322,7 +316,6 @@
     "tradeoffLoss": "Relies on YouTube Music backend APIs; unofficial streaming client.",
     "trustTier": "VERIFIED_SOURCE",
     "signingFingerprint": "",
-    "savingsKey": "spotify",
     "fallbackName": "SimpMusic",
     "fallbackAuthor": "maxrave-dev",
     "fallbackSummary": "Ad-free YouTube Music client with lyrics and caching.",
@@ -347,7 +340,6 @@
     "tradeoffLoss": "Requires running Jellyfin Server on your own PC, NAS, or VPS.",
     "trustTier": "VERIFIED_SOURCE",
     "signingFingerprint": "",
-    "savingsKey": "prime_video",
     "fallbackName": "Jellyfin Android",
     "fallbackAuthor": "Jellyfin",
     "fallbackSummary": "Official open-source client for your personal Jellyfin media server.",
@@ -372,7 +364,6 @@
     "tradeoffLoss": "Unofficial extension player; ships empty until you add repos.",
     "trustTier": "UNOFFICIAL",
     "signingFingerprint": "",
-    "savingsKey": "netflix",
     "fallbackName": "CloudStream*",
     "fallbackAuthor": "recloudstream",
     "fallbackSummary": "Extension-based media player with subtitle sync and downloads.",
@@ -396,7 +387,6 @@
     "tradeoffLoss": "Unofficial streaming aggregator; check availability per region.",
     "trustTier": "UNOFFICIAL",
     "signingFingerprint": "",
-    "savingsKey": "netflix",
     "fallbackName": "WatchWave*",
     "fallbackAuthor": "theSideQuestNPC",
     "fallbackSummary": "Stream aggregator app with clean watchlist UI.",
@@ -436,9 +426,9 @@
     "shortCode": "4a",
     "handsetCategory": "privacy",
     "replaces": [
-      "com.android.chrome"
+      "com.lastpass.lpandroid"
     ],
-    "replacesLabel": "Chrome Passwords",
+    "replacesLabel": "LastPass",
     "effort": "2_MIN_SWAP",
     "tradeoffGain": "Audited zero-knowledge password & passkey vault across every OS.",
     "tradeoffLoss": "You must remember one strong master password.",
@@ -505,10 +495,10 @@
     "shortCode": "4d",
     "handsetCategory": "privacy",
     "replaces": [
-      "com.whatsapp",
-      "com.truecaller"
+      "com.adguard.android",
+      "com.glasswire.android"
     ],
-    "replacesLabel": "App Trackers",
+    "replacesLabel": "AdGuard & GlassWire",
     "effort": "2_MIN_SWAP",
     "tradeoffGain": "Per-app firewall + encrypted DNS blocker stopping silent background pings.",
     "tradeoffLoss": "Uses Android's single local VPN slot, so cannot stack with another VPN.",
@@ -552,9 +542,9 @@
     "shortCode": "4f",
     "handsetCategory": "privacy",
     "replaces": [
-      "com.truecaller"
+      "com.google.android.contacts"
     ],
-    "replacesLabel": "Truecaller",
+    "replacesLabel": "Google Contacts",
     "effort": "2_MIN_SWAP",
     "tradeoffGain": "Zero internet permission, your phonebook can never be scraped or sold.",
     "tradeoffLoss": "No crowdsourced caller name lookup for unknown spam numbers.",
@@ -593,8 +583,8 @@
     "fallbackIconUrl": "https://f-droid.org/repo/dev.imranr.obtainium.fdroid/en-US/icon_8o6Dm3kPEr-C-8U1QdRd9B6DrkXPqLJQ7or0KN7ut_4=.png"
   },
   {
-    "appId": "microG-re",
-    "packageName": "app.revanced.android.gms",
+    "appId": "microg-re",
+    "packageName": "app.morphe.android.gms",
     "shortCode": "5b",
     "handsetCategory": "utility",
     "replaces": [
@@ -613,10 +603,10 @@
     "license": "Apache-2.0",
     "permissionsNote": "Used strictly for account tokens inside Morphe* apps.",
     "upgradeCategory": "open_source",
-    "fallbackIconUrl": "https://downloadr2.apkmirror.com/wp-content/uploads/2024/04/MicroG_round.png"
+    "fallbackIconUrl": "https://raw.githubusercontent.com/microg/GmsCore/HEAD/play-services-core/src/main/res/mipmap-xxxhdpi/ic_app.png"
   },
   {
-    "appId": "fdroid-official",
+    "appId": "f-droid",
     "packageName": "org.fdroid.fdroid",
     "shortCode": "5c",
     "handsetCategory": "utility",
@@ -662,7 +652,7 @@
     "fallbackIconUrl": "https://github.com/JunkFood02/Seal/raw/main/fastlane/metadata/android/en-US/images/icon.png"
   },
   {
-    "appId": "app.lawnchair",
+    "appId": "lawnchair",
     "packageName": "ch.deletescape.lawnchair",
     "shortCode": "6a",
     "handsetCategory": "customization",
@@ -755,7 +745,7 @@
     "fallbackIconUrl": "https://raw.githubusercontent.com/breezy-weather/breezy-weather/refs/heads/main/fastlane/metadata/android/en-US/images/icon.png"
   },
   {
-    "appId": "niagara-revanced",
+    "appId": "niagara-launcher-morphe",
     "packageName": "bitpit.launcher",
     "shortCode": "6e",
     "handsetCategory": "customization",
@@ -850,7 +840,7 @@
   },
   {
     "appId": "syncthing-android",
-    "packageName": "com.github.catfriend1.syncthingandroid",
+    "packageName": "com.github.catfriend1.syncthingfork",
     "shortCode": "7d",
     "handsetCategory": "utility",
     "replaces": [
@@ -885,7 +875,6 @@
     "tradeoffLoss": "Batch multi-page OCR is slightly slower on budget CPUs.",
     "trustTier": "VERIFIED_SOURCE",
     "signingFingerprint": "",
-    "savingsKey": "camscanner",
     "fallbackName": "OSS DocumentScanner",
     "fallbackAuthor": "ossappscollective",
     "fallbackSummary": "Offline document scanner with edge detection, OCR, and PDF export.",

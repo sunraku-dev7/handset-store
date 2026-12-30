@@ -1,4 +1,5 @@
 // The owner dashboard. The page holds no data: everything is asked for with the owner key.
+import { LOGO } from "./logo.js";
 import { page } from "./web.js";
 
 const body = `
@@ -141,17 +142,10 @@ textarea { min-height: 6.5rem; resize: vertical; }
 svg { width: 18px; height: 18px; flex: none; }
 
 .mark {
-  display: grid;
-  place-items: center;
+  display: block;
   width: 34px;
   height: 34px;
   border-radius: 11px;
-  background: linear-gradient(145deg, var(--accent), #e03e06);
-  color: #fff;
-  font-weight: 800;
-  letter-spacing: -0.02em;
-  box-shadow: 0 4px 12px rgba(255, 90, 31, 0.28);
-  flex: none;
 }
 
 /* Sign-in screen */
@@ -171,7 +165,7 @@ svg { width: 18px; height: 18px; flex: none; }
   box-shadow: var(--shadow);
   text-align: center;
 }
-#signin .mark { margin: 0 auto 1rem; width: 56px; height: 56px; font-size: 1.5rem; border-radius: 17px; }
+#signin .mark { margin: 0 auto 1rem; width: 56px; height: 56px; border-radius: 17px; }
 #signin h1 { font-size: 1.5rem; }
 #signin .muted { margin: 0.35rem 0 0; }
 .key-field { position: relative; margin: 1.25rem 0 0.75rem; }
@@ -570,6 +564,15 @@ form > button { margin-top: 1.1rem; }
   background: var(--surface);
 }
 
+.talk { display: flex; flex-direction: column; gap: 0.5rem; max-height: 55vh; overflow-y: auto; margin: 0.9rem 0; }
+.said { align-self: flex-start; max-width: 80%; padding: 0.55rem 0.8rem; border-radius: 14px; background: var(--soft); white-space: pre-wrap; overflow-wrap: anywhere; }
+.said.me { align-self: flex-end; background: var(--accent); color: var(--on-accent); }
+.said .when, .said .about { font-size: 0.75rem; opacity: 0.8; }
+.chat-top { display: flex; justify-content: space-between; margin-bottom: 0.9rem; }
+.chat-row { display: flex; align-items: center; gap: 0.8rem; width: 100%; text-align: left; font-weight: 400; }
+.chat-row > div { flex: 1; min-width: 0; }
+.chat-row .last { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
 dialog {
   width: min(26rem, calc(100vw - 2rem));
   padding: 1.4rem;
@@ -715,7 +718,7 @@ dialog div { display: flex; gap: 0.5rem; justify-content: flex-end; }
 
 <div id="signin-wrap">
   <section id="signin">
-    <div class="mark" aria-hidden="true">H</div>
+    <img class="mark" src="${LOGO}" alt="">
     <h1>Handset</h1>
     <p class="muted">Enter your owner key.</p>
     <div class="key-field">
@@ -731,7 +734,7 @@ dialog div { display: flex; gap: 0.5rem; justify-content: flex-end; }
   <div id="drawer-backdrop"></div>
   <aside aria-label="Dashboard navigation">
     <div class="brand">
-      <span class="mark" aria-hidden="true">H</span>
+      <img class="mark" src="${LOGO}" alt="">
       <div>
         <div class="brand-name">Handset</div>
         <div class="brand-sub">Owner console</div>
@@ -749,7 +752,7 @@ dialog div { display: flex; gap: 0.5rem; justify-content: flex-end; }
   <div class="workspace">
     <div id="mobile-bar">
       <button type="button" class="icon-btn" id="open-drawer" aria-label="Open menu"></button>
-      <span class="mark" aria-hidden="true" style="width:28px;height:28px;border-radius:8px;font-size:.85rem">H</span>
+      <img class="mark" src="${LOGO}" alt="" style="width:28px;height:28px;border-radius:8px">
       <div id="mobile-title">Overview</div>
       <button type="button" class="icon-btn" id="mobile-refresh" aria-label="Refresh"></button>
     </div>
@@ -919,7 +922,9 @@ const plural = (number, word) => number + " " + word + (number === 1 ? "" : "s")
 // The app's icon, or its first letter when there is none or it fails to load.
 function logo(app) {
   if (!app.icon) return letter(app.name);
-  const image = el("img", { className: "logo", src: app.icon, alt: "", loading: "lazy" });
+  // Repositories serve SVG as plain text, which an img cannot show.
+  const src = app.icon.toLowerCase().endsWith(".svg") ? "https://wsrv.nl/?output=png&w=96&url=" + encodeURIComponent(app.icon) : app.icon;
+  const image = el("img", { className: "logo", src, alt: "", loading: "lazy" });
   image.onerror = () => image.replaceWith(letter(app.name));
   return image;
 }
@@ -955,12 +960,43 @@ function form(label, fill, submit) {
 
 function appForm(label, app, submit, withLink) {
   return form(label, (node) => {
-    if (withLink) field(node, "url", "Project link (GitHub, GitLab, Codeberg or F-Droid)", "", "input", "url").required = true;
-    field(node, "name", "Name", app.name).required = true;
-    field(node, "packageName", "Package name, such as org.example.app (optional)", app.package_name);
-    field(node, "description", "Description", app.description, "textarea");
+    const urlInput = withLink ? field(node, "url", "Project link (GitHub, GitLab, Codeberg or F-Droid)", "", "input", "url") : null;
+    if (urlInput) urlInput.required = true;
+    const nameInput = field(node, "name", "Name", app.name);
+    nameInput.required = true;
+    const pkgInput = field(node, "packageName", "Package name, such as org.example.app (optional)", app.package_name);
+    const descInput = field(node, "description", "Description", app.description, "textarea");
+    const iconInput = field(node, "icon", "Icon link (optional)", app.icon || "", "input", "url");
+    let shotList = "";
+    try { shotList = JSON.parse(app.screenshots || "[]").join("\\n"); } catch {}
+    const shotsInput = field(node, "screenshots", "Screenshots, one link per line (optional)", shotList, "textarea");
     const categories = app.category && !CATEGORIES.includes(app.category.toLowerCase()) ? [...CATEGORIES, app.category.toLowerCase()] : CATEGORIES;
     choice(node, "category", "Category", categories.map((name) => [name, name[0].toUpperCase() + name.slice(1)]), (app.category || "utility").toLowerCase());
+    const fetchBtn = el("button", { type: "button", textContent: "Fetch details & screenshots" });
+    fetchBtn.onclick = async () => {
+      const targetUrl = urlInput ? urlInput.value.trim() : (app.url || "");
+      if (!targetUrl) { say("Paste a project link first"); return; }
+      fetchBtn.disabled = true;
+      say("Fetching details...");
+      try {
+        const res = await api("POST", "/admin/action", { action: "request.preview", url: targetUrl, packageName: pkgInput.value.trim() });
+        const p = res.preview || {};
+        if (p.name && !nameInput.value.trim()) nameInput.value = p.name;
+        if (p.packageName && !pkgInput.value.trim()) pkgInput.value = p.packageName;
+        if (p.description && !descInput.value.trim()) descInput.value = p.description;
+        // The owner's face is what older versions sent when they found no icon.
+        const old = iconInput.value.trim();
+        const face = old.includes("avatars.githubusercontent.com") || (old.startsWith("https://github.com/") && old.split("/").length === 4);
+        if (p.icon && (!old || face)) iconInput.value = p.icon;
+        if (Array.isArray(p.screenshots) && p.screenshots.length) shotsInput.value = p.screenshots.join("\\n");
+        say(p.screenshots && p.screenshots.length ? "Fetched " + p.screenshots.length + " screenshots" : "Details loaded (no screenshots found on host)");
+      } catch (error) {
+        say(error.message);
+      } finally {
+        fetchBtn.disabled = false;
+      }
+    };
+    node.append(fetchBtn);
   }, submit);
 }
 
@@ -1075,7 +1111,108 @@ function ownerAccount() {
 }
 
 const savePrompts = (prompts, question) => act({ action: "prompts.save", prompts }, question);
+// Private talks. Kept apart from the rest of the page, so new messages arrive without losing what is being typed.
+let openChat = "";
+const drafts = {};
+const unanswered = (chat) => chat.messages.filter((m) => !m.from_dev && !m.seen).length;
+const clock = (ms) => new Date(ms).toLocaleString(undefined, { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
+
+function chats() {
+  const byPerson = new Map();
+  for (const m of data.chats) {
+    if (!byPerson.has(m.voter)) byPerson.set(m.voter, { voter: m.voter, messages: [] });
+    byPerson.get(m.voter).messages.push(m);
+  }
+  return [...byPerson.values()].map((chat) => ({
+    ...chat,
+    name: chat.messages[0].username || "Phone " + chat.voter.slice(0, 6),
+    phone: chat.messages.findLast((m) => m.phone)?.phone || "",
+  })).sort((a, b) => b.messages.at(-1).id - a.messages.at(-1).id);
+}
+
+async function newChats() {
+  const seen = data.chats.at(-1)?.id || 0;
+  const { chats: fresh } = await api("GET", "/admin/chats?after=" + seen);
+  const known = new Set(data.chats.map((m) => m.id));
+  const added = fresh.filter((m) => !known.has(m.id));
+  if (!added.length) return;
+  data.chats.push(...added);
+  // A half-written message to everyone would be lost by drawing the page again.
+  if (![...$("view").querySelectorAll("form input, form textarea")].some((input) => input.value)) draw();
+}
+
+function markSeen(chat) {
+  if (!unanswered(chat)) return;
+  const last = chat.messages.at(-1).id;
+  chat.messages.forEach((m) => { m.seen = 1; });
+  api("POST", "/admin/action", { action: "chat.seen", to: chat.voter, id: last }).catch((error) => say(error.message));
+}
+
+function chatView(chat) {
+  const box = el("textarea", { id: "reply", rows: 3, maxLength: 2000, placeholder: "Write back", value: drafts[chat.voter] || "" });
+  box.setAttribute("aria-label", "Write back to " + chat.name);
+  box.oninput = () => { drafts[chat.voter] = box.value; };
+  const send = el("button", { type: "button", className: "main", textContent: "Send" });
+  send.onclick = async () => {
+    const words = box.value.trim();
+    if (!words) return;
+    send.disabled = true;
+    try {
+      await api("POST", "/admin/action", { action: "chat.send", to: chat.voter, body: words });
+      drafts[chat.voter] = "";
+      box.value = "";
+      await newChats();
+    } catch (error) { say(error.message); }
+    send.disabled = false;
+  };
+  return [
+    el("div", { className: "chat-top" },
+      el("button", { type: "button", textContent: "All chats", onclick: () => { openChat = ""; draw(); } }),
+      button("Delete chat", { action: "chat.delete", to: chat.voter }, "Delete the chat with " + chat.name + "? It also disappears from their phone.")),
+    card(
+      heading(letter(chat.name), chat.name, el("div", { className: "muted", textContent: chat.phone })),
+      el("div", { className: "talk", id: "talk" }, chat.messages.map((m) => el("div", { className: "said" + (m.from_dev ? " me" : "") },
+        m.about ? el("div", { className: "about", textContent: "About: " + m.about }) : null,
+        el("div", { textContent: m.body }),
+        el("div", { className: "when", textContent: clock(m.created_at) })))),
+      box,
+      actions(send)),
+  ];
+}
+
+function chatsView() {
+  const all = chats();
+  const open = all.find((chat) => chat.voter === openChat);
+  if (open) return chatView(open);
+  const everyone = form("Send to everyone", (node) => {
+    field(node, "title", "Title").required = true;
+    field(node, "body", "Message", "", "textarea");
+  }, (values) => savePrompts([...data.prompts, { type: "announcement", priority: "normal", ...values }], "Send \\"" + values.title + "\\" to everyone's Devs messages?"));
+  const one = form("Send", (node) => {
+    field(node, "username", "Account name").required = true;
+    field(node, "body", "Message", "", "textarea").required = true;
+  }, (values) => act({ action: "chat.send", ...values }));
+  return [
+    panel("Message everyone", everyone),
+    panel("Message one account", one),
+    ...listOf(all, (chat) => {
+      const last = chat.messages.at(-1);
+      const waiting = unanswered(chat);
+      return el("button", { type: "button", className: "card chat-row", onclick: () => { openChat = chat.voter; draw(); } },
+        letter(chat.name),
+        el("div", {},
+          el("div", { className: "title", textContent: chat.name }),
+          el("div", { className: "muted last", textContent: (last.from_dev ? "You: " : "") + last.body })),
+        waiting ? chip(waiting + " new", "blue") : el("span", { className: "muted", textContent: clock(last.created_at) }));
+    }, "Nobody has written yet."),
+  ];
+}
+
+// Only while someone is looking at the chats.
+setInterval(() => { if (data && tab === "chats" && !document.hidden) newChats().catch(() => {}); }, 10000);
+
 const KINDS = { announcement: "Announcement", poll: "Poll", feedback: "Ask for feedback" };
+const PLACES = { normal: "Devs messages, no pop-up, people can reply", important: "Pop up on screens (important)" };
 
 function newPrompt() {
   let choices;
@@ -1085,7 +1222,12 @@ function newPrompt() {
     field(formNode, "body", "Message", "", "textarea");
     choices = field(formNode, "options", "Poll choices, one per line", "", "textarea").parentNode;
     choices.hidden = true;
-    kind.onchange = () => { choices.hidden = kind.value !== "poll"; };
+    // Asking for feedback always pops up, so it has no place to choose.
+    const place = choice(formNode, "priority", "Where it shows", Object.entries(PLACES)).parentNode;
+    kind.onchange = () => {
+      choices.hidden = kind.value !== "poll";
+      place.hidden = kind.value === "feedback";
+    };
     field(formNode, "expiresAt", "Last day it shows (leave empty to keep it up)", "", "input", "date");
     const extra = el("div");
     field(extra, "ctaLabel", "Button words");
@@ -1128,6 +1270,7 @@ const today = () => new Date().toLocaleDateString("sv");
 const promptCard = (prompt) => card(
   heading(null, prompt.title, null, chip(KINDS[prompt.type] || prompt.type, "blue")),
   chips(
+    prompt.type === "feedback" || prompt.priority === "important" ? chip("Pops up", "warn") : chip(prompt.type === "poll" ? "Behind the bell" : "Devs messages"),
     prompt.createdAt ? chip("Sent " + prompt.createdAt) : null,
     prompt.expiresAt ? chip(prompt.expiresAt < today() ? "Ended " + prompt.expiresAt : "Until " + prompt.expiresAt, prompt.expiresAt < today() ? "warn" : "") : null,
   ),
@@ -1321,6 +1464,12 @@ const sections = {
     items: () => data.users,
     view: (shown) => [ownerAccount(), ...listOf(shown, userCard, "No accounts here.")],
   },
+  chats: {
+    group: "People", name: "Devs messages", short: "Chats", icon: "M4 5h16v11H9l-5 4zM8 9h8M8 12h5",
+    note: "Private chats with people, and messages to everyone that they can answer.",
+    badge: () => count(chats(), unanswered),
+    view: chatsView,
+  },
   messages: {
     group: "People", name: "Feedback", short: "Feedback", icon: "M4 5h16v11H9l-5 4z",
     note: "Feedback sent from phones. Poll answers are on each poll under Announcements.",
@@ -1332,7 +1481,7 @@ const sections = {
   },
   prompts: {
     group: "Store", name: "Announcements", short: "Notices", icon: "M4 10v4h3l8 5V5l-8 5zM18 9a4 4 0 010 6",
-    note: "Popups and polls shown on every phone.",
+    note: "Messages, pop-ups and polls sent to every phone.",
     view: () => [newPrompt(), ...listOf([...data.prompts].reverse(), promptCard, "Nothing is being shown.")],
   },
   hidden: {
@@ -1369,6 +1518,7 @@ const sections = {
 
 function go(name, show) {
   tab = name;
+  openChat = "";
   filter = show || "";
   shownApps = 40;
   $("search").value = "";
@@ -1380,6 +1530,9 @@ function go(name, show) {
 }
 
 function draw() {
+  // Before the menu, so its count leaves out what is about to be on screen.
+  const reading = tab === "chats" && chats().find((chat) => chat.voter === openChat);
+  if (reading) markSeen(reading);
   const menu = [];
   const pills = [];
   let group = "";
@@ -1409,7 +1562,7 @@ function draw() {
   $("note").textContent = section.note || "";
   $("mobile-note").textContent = section.note || "";
   $("mobile-note").hidden = !section.note;
-  $("tools").hidden = tab === "overview";
+  $("tools").hidden = tab === "overview" || !!reading;
   $("clear-search").hidden = !$("search").value;
 
   if (section.filters && !filter) filter = section.filters[0][0];
@@ -1432,7 +1585,10 @@ function draw() {
     countChip.hidden = true;
   }
 
+  const typing = document.activeElement?.id === "reply" ? document.activeElement.selectionStart : -1;
   $("view").replaceChildren(...section.view(itemsForView));
+  if (typing >= 0 && $("reply")) { $("reply").focus(); $("reply").setSelectionRange(typing, typing); }
+  if ($("talk")) $("talk").scrollTop = $("talk").scrollHeight;
 }
 
 async function doRefresh(btn) {

@@ -22,14 +22,22 @@ import app.handset.store.data.repo.ReceiptResult
 import app.handset.store.ui.theme.CanvasTypefaces
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
+import com.google.zxing.WriterException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import com.google.zxing.qrcode.QRCodeWriter
 import java.io.File
 import java.io.FileOutputStream
 
 object QrGenerator {
-    fun createThermalQrBitmap(payload: String, sizePx: Int = 512): Bitmap {
+    /** Null when [payload] is too long for a QR code, which holds about 2900 letters. */
+    fun createThermalQrBitmap(payload: String, sizePx: Int = 512): Bitmap? {
         val hints = mapOf(EncodeHintType.MARGIN to 2)
-        val matrix = QRCodeWriter().encode(payload, BarcodeFormat.QR_CODE, sizePx, sizePx, hints)
+        val matrix = try {
+            QRCodeWriter().encode(payload, BarcodeFormat.QR_CODE, sizePx, sizePx, hints)
+        } catch (_: WriterException) {
+            return null
+        }
         val bmp = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
         val paper = Color.parseColor("#F4F1EA")
         val ink = Color.parseColor("#171614")
@@ -62,11 +70,14 @@ object ReceiptCanvasExporter {
         val savedToGallery: Boolean,
     )
 
-    fun exportAndSave(context: Context, receipt: ReceiptResult): ExportOutcome {
+    suspend fun exportAndSave(context: Context, receipt: ReceiptResult): ExportOutcome = withContext(Dispatchers.IO) {
         val bitmap = render9x16Bitmap(context, receipt)
 
         // 1. Write to cache for FileProvider Share Sheet
         val exportDir = File(context.cacheDir, "exports").apply { mkdirs() }
+        // Android keeps no count of these, so the ones from before go first.
+        val dayAgo = System.currentTimeMillis() - 24 * 60 * 60 * 1000L
+        exportDir.listFiles()?.filter { it.lastModified() < dayAgo }?.forEach { it.delete() }
         val file = File(exportDir, "handset_receipt_${System.currentTimeMillis()}.png")
         FileOutputStream(file).use { out ->
             bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
@@ -85,7 +96,7 @@ object ReceiptCanvasExporter {
             }
             val resolver = context.contentResolver
             val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return@runCatching false
-            resolver.openOutputStream(uri)?.use { out ->
+            checkNotNull(resolver.openOutputStream(uri)).use { out ->
                 bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -106,7 +117,7 @@ object ReceiptCanvasExporter {
             }.getOrDefault(false)
         }
 
-        return ExportOutcome(shareUri = shareUri, savedToGallery = savedToGallery)
+        ExportOutcome(shareUri = shareUri, savedToGallery = savedToGallery)
     }
 
     fun launchShareSheet(context: Context, uri: Uri) {

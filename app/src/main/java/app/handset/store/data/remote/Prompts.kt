@@ -12,7 +12,7 @@ data class Prompt(
     val id: String,
     /** announcement, poll, feedback or action. */
     val type: String = "announcement",
-    /** normal, or blocking for a notice that cannot be dismissed. */
+    /** normal waits in Devs messages, important also pops up, blocking pops up and cannot be dismissed. */
     val priority: String = "normal",
     val title: String = "",
     val body: String = "",
@@ -23,6 +23,8 @@ data class Prompt(
     val expiresAt: String = "",
     /** The day it was first published, as yyyy-MM-dd. Empty on older entries. */
     val createdAt: String = "",
+    /** The same in milliseconds. Zero on older entries. */
+    val sentAt: Long = 0,
     val options: List<String> = emptyList(),
     val ctaLabel: String = "",
     val ctaUrl: String = "",
@@ -33,10 +35,22 @@ data class Prompt(
 
     // A blocking notice needs a way forward, or a bad entry would lock people out.
     val isBlocking: Boolean get() = priority == "blocking" && hasCta
+
+    // A request for feedback is in no list, so popping up is the only way to see it.
+    val popsUp: Boolean get() = priority == "important" || type == "feedback" || isBlocking
+
+    /** Shown in Devs messages, where people can answer it. The rest is behind the bell. */
+    val inChat: Boolean get() = type != "poll" && !popsUp
 }
 
 @Serializable
-data class PromptFeed(val prompts: List<Prompt> = emptyList())
+data class PromptFeed(
+    val prompts: List<Prompt> = emptyList(),
+    /** When a developer last wrote to anyone. Phones look for their own messages only once this moves. */
+    val chatAt: Long = 0,
+    /** When a developer last wrote to each person, by the tag only that person's phone knows. */
+    val chats: Map<String, Long>? = null,
+)
 
 /** Whether this version of the app should show the prompt today. */
 fun Prompt.isLive(versionCode: Int, today: LocalDate = LocalDate.now()): Boolean =
@@ -48,8 +62,8 @@ fun Prompt.isLive(versionCode: Int, today: LocalDate = LocalDate.now()): Boolean
         (type != "feedback" || endpointUrl.startsWith("https://"))
 
 /**
- * The prompt to pop up now. A blocking one always wins. Otherwise only the newest can pop up, once.
- * Older ones wait in the list, so nobody is handed a stack of them.
+ * The prompt to pop up now. A blocking one always wins. Otherwise only the newest important one can, once.
+ * All others wait in their lists, so nobody is handed a stack of them.
  */
 fun pickPrompt(
     prompts: List<Prompt>,
@@ -61,7 +75,7 @@ fun pickPrompt(
     val live = prompts.filter { it.isLive(versionCode, today) && launches >= it.minLaunches }
     val (questions, news) = live.partition { it.type == "feedback" }
     return live.firstOrNull { it.isBlocking }
-        ?: news.lastOrNull()?.takeIf { it.id !in handled }
+        ?: news.lastOrNull { it.popsUp }?.takeIf { it.id !in handled }
         ?: questions.lastOrNull()?.takeIf { it.id !in handled }
 }
 

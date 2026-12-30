@@ -27,7 +27,7 @@ fun LedProgressMeter(
         animationSpec = spring(dampingRatio = 0.85f, stiffness = 360f),
         label = "progressMeter",
     )
-    val fillColor = if (complete) HandsetColors.TrustVerified else HandsetColors.AccentBlue
+    val fillColor = if (complete) HandsetColors.TrustVerified else HandsetColors.Accent
     Box(
         modifier = modifier
             .fillMaxWidth()

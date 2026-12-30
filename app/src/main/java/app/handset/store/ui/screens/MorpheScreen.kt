@@ -6,6 +6,7 @@ import androidx.compose.material.icons.rounded.WorkOutline
 import androidx.compose.material.icons.rounded.Handyman
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import app.handset.store.ui.components.TrustBadges
 import app.handset.store.ui.components.pressSink
 import app.handset.store.ui.components.reveal
 import app.handset.store.ui.components.HandsetAlertDialog
@@ -147,7 +148,7 @@ fun MorpheScreen(
     val displayedBuilds = remember(
         allMorpheBuilds,
         coreApps,
-        state.installedPackageNames,
+        state.onPhone,
         searchQuery,
         activeFilter,
         sortMode,
@@ -166,10 +167,10 @@ fun MorpheScreen(
                 MorpheFilterGroup.UTILITY -> app.category == StoreCategory.UTILITY || app.category == StoreCategory.PRIVACY || app.category == StoreCategory.HEALTH || app.category == StoreCategory.DEVELOPMENT ||
                     app.category == StoreCategory.BROWSERS
             }
-            val installedOk = !installedOnly || (app.packageName.isNotBlank() && app.packageName in state.installedPackageNames)
+            val installedOk = !installedOnly || (app in state.onPhone)
             (q.isNotEmpty() || catOk) && installedOk && SearchMatcher.matches(app, q)
         }
-        SearchMatcher.sortApps(matched, sortMode, q, state.installedPackageNames)
+        SearchMatcher.sortApps(matched, sortMode, q, state.onPhone)
     }
 
     val pills = remember(str) {
@@ -201,7 +202,7 @@ fun MorpheScreen(
                     onValueChange = { slug = it },
                     singleLine = true,
                     textStyle = HandsetType.MonoData.copy(color = HandsetColors.InkPrimary),
-                    cursorBrush = SolidColor(HandsetColors.AccentBlue),
+                    cursorBrush = SolidColor(HandsetColors.Accent),
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(CircleShape)
@@ -300,7 +301,7 @@ fun MorpheScreen(
                             SortMenu(sortMode = sortMode, onSelect = { sortMode = it })
                             Spacer(Modifier.width(8.dp))
                             val missing = displayedBuilds.filter {
-                                it.packageName.isBlank() || it.packageName !in state.installedPackageNames
+                                it !in state.onPhone
                             }
                             OverflowMenu(
                                 buildList {
@@ -321,7 +322,7 @@ fun MorpheScreen(
                     key = { _, it -> "mrp:${it.id}" },
                     contentType = { _, _ -> "morphe_row" },
                 ) { idx, app ->
-                    val isInstalled = app.packageName.isNotBlank() && app.packageName in state.installedPackageNames
+                    val isInstalled = app in state.onPhone
                     val dl = state.downloadStates[app.id] ?: AppInstallProgress.Idle
                     val subtitle = remember(app.id, app.summary, app.replacesLabel) {
                         if (app.replacesLabel.isNotBlank() && app.replacesLabel != "Legacy Android App") {
@@ -373,6 +374,7 @@ fun MorpheScreen(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
+                            TrustBadges(app, Modifier.padding(top = 4.dp))
                         }
                         Spacer(Modifier.width(12.dp))
                         StoreActionPill(

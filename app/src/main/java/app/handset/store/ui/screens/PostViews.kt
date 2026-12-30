@@ -1,7 +1,7 @@
 package app.handset.store.ui.screens
 
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import app.handset.store.ui.components.IosGroupedCard
+import app.handset.store.ui.components.HorizontalHairline
 import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.PaddingValues
@@ -75,7 +75,7 @@ import java.io.ByteArrayOutputStream
 
 @Composable
 private fun richText(text: String) = buildAnnotatedString {
-    val link = TextLinkStyles(SpanStyle(color = HandsetColors.AccentBlue, textDecoration = TextDecoration.Underline))
+    val link = TextLinkStyles(SpanStyle(color = HandsetColors.Accent, textDecoration = TextDecoration.Underline))
     PostMarkup.spans(text).forEach { span ->
         val style = SpanStyle(
             fontWeight = if (span.bold) FontWeight.Bold else null,
@@ -102,7 +102,7 @@ private fun PostBody(body: String) {
                 )
                 is PostBlock.Paragraph -> Text(richText(block.text), style = HandsetType.Reading, color = HandsetColors.InkPrimary)
                 is PostBlock.Quote -> Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Box(Modifier.width(3.dp).fillMaxHeight().background(HandsetColors.AccentBlue))
+                    Box(Modifier.width(3.dp).fillMaxHeight().background(HandsetColors.Accent))
                     Text(richText(block.text), style = HandsetType.Reading, color = HandsetColors.InkSecondary)
                 }
                 is PostBlock.Item -> Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -245,7 +245,7 @@ internal fun shrinkPicture(context: Context, uri: Uri, longest: Int): ByteArray?
     }
 }.getOrNull()
 
-/** One post in a list. Where [onEdit] and [onDelete] are given, a menu offers them. */
+/** One post as a plain row. Where [onEdit] and [onDelete] are given, a menu offers them. */
 @Composable
 internal fun PostRow(
     title: String,
@@ -258,60 +258,48 @@ internal fun PostRow(
     noteColor: Color = HandsetColors.InkSecondary,
 ) {
     var menu by remember { mutableStateOf(false) }
-    IosGroupedCard(modifier = Modifier.padding(horizontal = HandsetDimens.ScreenPad, vertical = 6.dp)) {
-        Column(Modifier.clickable(onClick = onOpen)) {
-            Row(
-                Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(14.dp),
-            ) {
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    author?.let { AuthorLine(it) }
-                    Text(title, style = HandsetType.CardTitle, color = HandsetColors.InkPrimary, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    if (note.isNotBlank()) {
-                        Text(note, style = HandsetType.BodySmall, color = noteColor, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    }
-                }
-                if (cover != null) {
-                    AsyncImage(
-                        model = cover,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.size(96.dp).clip(RoundedCornerShape(HandsetDimens.WellRadius)).background(HandsetColors.BgWell),
-                    )
+    Column(Modifier.clickable(onClick = onOpen).padding(horizontal = HandsetDimens.ScreenPad)) {
+        Row(Modifier.padding(top = 16.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(title, style = HandsetType.CardTitle, color = HandsetColors.InkPrimary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                if (note.isNotBlank()) {
+                    Text(note, style = HandsetType.BodySmall, color = noteColor, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
             }
-            val editable = onEdit != null && onDelete != null
-            if (author != null || editable) {
-                // Less at the start, so the heart lines up with the text above it.
-                Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                    author?.let { LikeButton(it.id) }
-                    Spacer(Modifier.weight(1f))
-                    author?.let {
-                        Text(
-                            readingTime(it),
-                            style = HandsetType.TileLabel,
-                            color = HandsetColors.InkSecondary,
-                            modifier = Modifier.padding(end = 12.dp),
-                        )
-                    }
-                    if (editable) {
-                        Box {
-                            IconButton(onClick = { menu = true }) {
-                                Icon(Icons.Rounded.MoreVert, contentDescription = "Post options", tint = HandsetColors.InkSecondary)
-                            }
-                            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                                DropdownMenuItem(text = { Text("Edit") }, onClick = { menu = false; onEdit?.invoke() })
-                                DropdownMenuItem(
-                                    text = { Text("Delete", color = HandsetColors.DangerLocked) },
-                                    onClick = { menu = false; onDelete?.invoke() },
-                                )
-                            }
-                        }
-                    }
-                }
-            } else {
-                Spacer(Modifier.height(8.dp))
+            if (cover != null) {
+                AsyncImage(
+                    model = cover,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.size(72.dp).clip(RoundedCornerShape(HandsetDimens.WellRadius)).background(HandsetColors.BgWell),
+                )
             }
         }
+        Row(Modifier.fillMaxWidth().height(48.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                author?.let { "${it.authorName.ifBlank { it.author }} · ${readingTime(it)}" }.orEmpty(),
+                style = HandsetType.TileLabel,
+                color = HandsetColors.InkSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            author?.let { LikeButton(it.id) }
+            if (onEdit != null && onDelete != null) {
+                Box {
+                    IconButton(onClick = { menu = true }) {
+                        Icon(Icons.Rounded.MoreVert, contentDescription = "Post options", tint = HandsetColors.InkSecondary)
+                    }
+                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                        DropdownMenuItem(text = { Text("Edit") }, onClick = { menu = false; onEdit() })
+                        DropdownMenuItem(
+                            text = { Text("Delete", color = HandsetColors.DangerLocked) },
+                            onClick = { menu = false; onDelete() },
+                        )
+                    }
+                }
+            }
+        }
+        HorizontalHairline()
     }
 }

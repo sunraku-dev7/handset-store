@@ -1,10 +1,14 @@
 package app.handset.store.data.repo
 
+import app.handset.store.data.model.HandsetAppItem
 import kotlinx.serialization.json.JsonArray
 import app.handset.store.data.model.StoreCategory
 import app.handset.store.data.network.HttpClientProvider
+import io.ktor.client.request.head
+import io.ktor.http.isSuccess
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNull
@@ -40,29 +44,143 @@ object LinkPreview {
         val host = uri.host.lowercase(Locale.ROOT).removePrefix("www.")
         if (uri.scheme != "https" || host !in hosts) return null
         val parts = uri.path.split('/').filter { it.isNotBlank() }
-        val path = if (host == "f-droid.org") {
-            parts.getOrNull(parts.indexOf("packages") + 1)?.takeIf { "packages" in parts }
-        } else {
-            parts.takeIf { it.size >= 2 }?.take(2)?.joinToString("/")?.removeSuffix(".git")
+        val path = when {
+            host == "f-droid.org" ->
+                parts.getOrNull(parts.indexOf("packages") + 1)?.takeIf { "packages" in parts }
+            host == "gitlab.com" ->
+                parts.takeWhile { it != "-" }.takeIf { it.size >= 2 }?.joinToString("/")?.removeSuffix(".git")
+            else ->
+                parts.takeIf { it.size >= 2 }?.take(2)?.joinToString("/")?.removeSuffix(".git")
         }
         path?.let { host to it }
     }.getOrNull()
 
-    private val markdownImage = Regex("""!\[[^\]]*]\(\s*<?([^)\s>]+)""")
-    private val htmlImage = Regex("""<img[^>]+src\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
-    private val shotName = Regex("screenshot|screen_|/screens?/|preview|phonescreenshots", RegexOption.IGNORE_CASE)
+    /**
+     * The store app a link leads to, if any. `findListed` on the server follows the same rules.
+     * A project that was renamed keeps its owner and package. The same package from another owner is a fork, which may be suggested.
+     */
+    fun listed(link: String, packageName: String, apps: List<HandsetAppItem>): HandsetAppItem? {
+        val (host, path) = target(link) ?: return null
+        val wanted = packageName.ifEmpty { if (host == "f-droid.org") path else "" }
+        return apps.firstOrNull { app ->
+            if (app.id.startsWith("radar:")) return@firstOrNull false
+            val (appHost, appPath) = target(app.page.ifEmpty { app.projectUrl }) ?: return@firstOrNull false
+            val sameOwner = host == appHost && path.substringBefore('/').equals(appPath.substringBefore('/'), ignoreCase = true)
+            (host == appHost && path.equals(appPath, ignoreCase = true)) ||
+                (wanted.isNotEmpty() && app.packageName.equals(wanted, ignoreCase = true) &&
+                    (host == "f-droid.org" || appHost == "f-droid.org" || sameOwner))
+        }
+    }
+
+    private val markdownImage = Regex("""!\[([^\]]*)]\(\s*<?([^)\s>]+)""")
+    private val htmlImgTag = Regex("""<img\b[^>]+>""", RegexOption.IGNORE_CASE)
+    private val attrSrc = Regex("""\bsrc\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+    private val attrAlt = Regex("""\balt\s*=\s*["']([^"']*)["']""", RegexOption.IGNORE_CASE)
+    private val headingLine = Regex("""^\s*(#{1,4}\s|<h[1-4]\b)""", RegexOption.IGNORE_CASE)
+    private val shotHeading = Regex("""screen|preview|gallery|showcase|demo""", RegexOption.IGNORE_CASE)
+    private val shotName = Regex("""screenshot|screen_|/screens?/|preview|phonescreenshots|user-attachments/assets/|user-images\.githubusercontent\.com/""", RegexOption.IGNORE_CASE)
+    private val skipImage = Regex("""shields\.io|badge|trendshift|capsule-render|readme-typing-svg|skillicons\.dev|count\.getloli|ko-fi|paypal|buymeacoffee|contributors|\.svg(\?|$)|logo|banner|get-?it|ic_launcher""", RegexOption.IGNORE_CASE)
 
     /** Images in a readme that look like screenshots, as full https links. Badges and logos are left out. */
-    fun readmeImages(markdown: String, base: String): List<String> =
-        (markdownImage.findAll(markdown) + htmlImage.findAll(markdown))
-            .map { it.groupValues[1] }
-            .mapNotNull { runCatching { URI(base).resolve(it.replace(" ", "%20")).toString() }.getOrNull() }
-            .filter { it.startsWith("https://") && shotName.containsMatchIn(it) && "shields.io" !in it && !it.endsWith(".svg") }
-            // A file page on GitHub is not the picture itself.
-            .map { it.replace(Regex("""github\.com/([^/]+/[^/]+)/blob/"""), "raw.githubusercontent.com/$1/") }
-            .distinct()
-            .take(MAX_SHOTS)
-            .toList()
+    fun readmeImages(markdown: String, base: String): List<String> {
+        val found = LinkedHashSet<String>()
+        var under = false
+        for (line in markdown.lines()) {
+            if (headingLine.containsMatchIn(line)) {
+                under = shotHeading.containsMatchIn(line)
+            }
+            val candidates = sequence {
+                for (m in markdownImage.findAll(line)) {
+                    yield(m.groupValues[1] to m.groupValues[2])
+                }
+                for (tag in htmlImgTag.findAll(line)) {
+                    val rawTag = tag.value
+                    val src = attrSrc.find(rawTag)?.groupValues?.get(1) ?: continue
+                    val alt = attrAlt.find(rawTag)?.groupValues?.get(1).orEmpty()
+                    yield(alt to src)
+                }
+            }
+            for ((alt, rawUrl) in candidates) {
+                val clean = rawUrl.replace("&amp;", "&").replace(" ", "%20")
+                val resolved = runCatching { URI(base).resolve(clean).toString() }.getOrNull() ?: continue
+                val normalized = resolved.replace(Regex("""github\.com/([^/]+/[^/]+)/blob/"""), "raw.githubusercontent.com/$1/")
+                if (!normalized.startsWith("https://")) continue
+                if (skipImage.containsMatchIn(normalized)) continue
+                if (under || shotName.containsMatchIn(normalized) || shotName.containsMatchIn(alt)) {
+                    found += normalized
+                    if (found.size >= MAX_SHOTS) return found.toList()
+                }
+            }
+        }
+        return found.toList()
+    }
+
+    private val pictureSuffix = """\.(png|jpe?g|webp)$"""
+    private val treeFolders = listOf(
+        Regex("""(^|/)metadata/(android/)?[^/]+/(images/)?phoneScreenshots/[^/]+$pictureSuffix""", RegexOption.IGNORE_CASE),
+        Regex("""(^|/)listings/[^/]+/(graphics/)?phone-screenshots/[^/]+$pictureSuffix""", RegexOption.IGNORE_CASE),
+        Regex("""(^|/)(screenshots?|screens|docs/img|docs/images)/([^/]+/)?[^/]+$pictureSuffix""", RegexOption.IGNORE_CASE),
+        Regex("""(^|/)screenshot[^/]*$pictureSuffix""", RegexOption.IGNORE_CASE),
+    )
+    private val skipTreePath = Regex("""(^|/)(src/(androidTest|test)|node_modules|third_party|vendor)/|golden|snapshot""", RegexOption.IGNORE_CASE)
+    private val digitRun = Regex("""(\d+)""")
+
+    private fun naturalSortKey(path: String): String =
+        digitRun.replace(path.lowercase(Locale.ROOT)) { it.value.padStart(6, '0') }
+
+    // apps-zh.webp is left out when apps-en.webp is there too.
+    private val otherLanguage =
+        Regex("""([-_])(ar|de|es|fa|fr|hi|id|it|ja|ko|nl|pl|pt|ru|tr|uk|vi|zh)([-_][a-z]{2,4})?(?=\.[a-z]+$)""")
+
+    /** Screenshot URLs discovered inside a repository's file tree. */
+    fun treeShots(paths: List<String>, base: String): List<String> {
+        val present = paths.mapTo(HashSet()) { it.lowercase(Locale.ROOT) }
+        val candidates = paths.filterNot { path ->
+            val name = path.lowercase(Locale.ROOT)
+            skipTreePath.containsMatchIn(path) ||
+                (otherLanguage.containsMatchIn(name) && otherLanguage.replace(name, "$1en") in present)
+        }
+        for (pattern in treeFolders) {
+            val matches = candidates.filter { pattern.containsMatchIn(it) }
+            if (matches.isEmpty()) continue
+            val preferred = matches.firstOrNull { "/en-us/" in it.lowercase(Locale.ROOT) }
+                ?: matches.minWithOrNull(compareBy<String> { it.count { ch -> ch == '/' } }.thenBy { it.length })
+                ?: continue
+            val dir = preferred.substringBeforeLast('/', "")
+            val prefix = if (dir.isEmpty()) "" else "$dir/"
+            return matches
+                .filter { if (prefix.isEmpty()) '/' !in it else it.startsWith(prefix) && '/' !in it.removePrefix(prefix) }
+                .sortedBy(::naturalSortKey)
+                .take(MAX_SHOTS)
+                .map { base + it.replace(" ", "%20") }
+        }
+        return emptyList()
+    }
+
+    private val gradleFiles = listOf(
+        "app/build.gradle.kts",
+        "app/build.gradle",
+        "android/app/build.gradle.kts",
+        "android/app/build.gradle",
+        "build.gradle.kts",
+        "build.gradle",
+    )
+    private val appIdRegex = Regex("""\bapplicationId\s*=?\s*["']([A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)+)["']""")
+    private val namespaceRegex = Regex("""\bnamespace\s*=?\s*["']([A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)+)["']""")
+
+    /** Reads the Android package id from the first matching Gradle file in [paths]. */
+    private suspend fun gradlePackageName(paths: List<String>, base: String): String {
+        val byLower = paths.associateBy { it.lowercase(Locale.ROOT) }
+        val file = gradleFiles.firstNotNullOfOrNull { target ->
+            byLower[target.lowercase(Locale.ROOT)]
+                ?: paths.firstOrNull { it.endsWith("/$target", ignoreCase = true) }
+        } ?: return ""
+        val content = textOrNull(base + file.replace(" ", "%20")) ?: return ""
+        return (appIdRegex.find(content) ?: namespaceRegex.find(content))
+            ?.groupValues?.getOrNull(1)
+            ?.takeIf { '$' !in it }
+            .orEmpty()
+    }
 
     /** The newest APK among a list of releases, from the GitHub or Codeberg API. */
     fun apkIn(releases: String): String? = runCatching {
@@ -72,18 +190,86 @@ object LinkPreview {
             .firstOrNull { it.endsWith(".apk", ignoreCase = true) }.orEmpty()
     }.getOrNull()
 
-    // The store listing icon first, then the launcher icon from the largest folder.
+    // The store listing icon first, then the launcher icon from the largest folder. worker/src/owner.js has the same list.
     private val iconFiles = listOf(
         "(^|/)metadata/(android/)?en-US/images/icon\\.(png|webp|jpg)$",
-        "(^|/)src/main/ic_launcher-playstore\\.png$",
-        "(^|/)src/main/res/(mipmap|drawable)-xxxhdpi[^/]*/ic_launcher\\.(png|webp)$",
-        "(^|/)src/main/res/(mipmap|drawable)-xxhdpi[^/]*/ic_launcher\\.(png|webp)$",
-        "(^|/)src/main/res/(mipmap|drawable)-xhdpi[^/]*/ic_launcher\\.(png|webp)$",
+        "(^|/)listings/en-US/(graphics/)?icon/[^/]+\\.(png|webp|jpg)$",
+        "(^|/)ic_launcher-playstore\\.png$",
+        "(^|/)res/(mipmap|drawable)-xxxhdpi[^/]*/(ic_launcher|app_?icon|launcher_icon)\\.(png|webp)$",
+        "(^|/)res/(mipmap|drawable)-xxhdpi[^/]*/(ic_launcher|app_?icon|launcher_icon)\\.(png|webp)$",
+        "(^|/)res/(mipmap|drawable)-xhdpi[^/]*/(ic_launcher|app_?icon|launcher_icon)\\.(png|webp)$",
     ).map { Regex(it, RegexOption.IGNORE_CASE) }
 
+    // For projects whose launcher icon is only a drawing in code.
+    private val logoFiles = listOf(
+        "^([^/]+/){0,3}(app[-_]?)?icon\\.(png|webp|svg)$",
+        "^([^/]+/){0,3}(app[-_]?)?logo\\.(png|webp|svg)$",
+        "(^|/)res/(mipmap|drawable)[^/]*/ic_launcher[^/]*(artwork|foreground)[^/]*\\.(png|webp)$",
+    ).map { Regex(it, RegexOption.IGNORE_CASE) }
+
+    // Bundled libraries and their samples bring icons of their own.
+    private val notTheApp = Regex(
+        "(^|/)(samples?|demos?|examples?|third[-_]?party|external|vendor|node_modules|jni|libs?|submodules|debug|test|androidTest|wear|tv)/",
+        RegexOption.IGNORE_CASE,
+    )
+
+    /** Where most projects keep their icon, for when the list of files cannot be read. */
+    private val usualIcons = listOf(
+        "fastlane/metadata/android/en-US/images/icon.png",
+        "metadata/en-US/images/icon.png",
+        "app/src/main/ic_launcher-playstore.png",
+        "app/src/main/res/mipmap-xxxhdpi/ic_launcher.webp",
+        "app/src/main/res/mipmap-xxxhdpi/ic_launcher.png",
+        "android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png",
+        "assets/icon.png",
+        "assets/images/icon.png",
+        "assets/logo.png",
+        "icon.png",
+        "logo.png",
+    )
+
+    /** The first picture in a readme whose file is named as an icon or logo. */
+    fun readmeIcon(markdown: String, base: String): String =
+        (markdownImage.findAll(markdown).map { it.range.first to it.groupValues[2] } +
+            htmlImgTag.findAll(markdown).mapNotNull { tag -> attrSrc.find(tag.value)?.let { tag.range.first to it.groupValues[1] } })
+            .sortedBy { it.first }
+            .mapNotNull { (_, link) -> runCatching { URI(base).resolve(link.replace(" ", "%20")).toString() }.getOrNull() }
+            .map { it.replace(Regex("github\\.com/([^/]+/[^/]+)/blob/"), "raw.githubusercontent.com/$1/") }
+            .firstOrNull { it.startsWith("https://") && logoName.containsMatchIn(it.substringBefore('?')) && !notALogo.containsMatchIn(it) }
+            .orEmpty()
+
+    private val logoName = Regex("(icon|logo|ic_launcher)[^/]*\\.(png|webp|jpe?g|svg)$", RegexOption.IGNORE_CASE)
+    private val notALogo = Regex("shields\\.io|badge|get-?it|skillicons|ko-fi|paypal|buymeacoffee|f-?droid|play-?store|obtainium", RegexOption.IGNORE_CASE)
+
+    /** The app's own icon, or empty. Its owner's picture is never used, because that is a person's face. */
+    private suspend fun iconFrom(paths: List<String>, base: String, project: String, readme: String?): String = coroutineScope {
+        iconIn(paths, project)?.let { return@coroutineScope base + it.replace(" ", "%20") }
+        if (paths.isEmpty()) {
+            usualIcons.map { file -> async { (base + file).takeIf { exists(it) } } }.awaitAll().firstNotNullOfOrNull { it }
+                ?.let { return@coroutineScope it }
+        }
+        readme?.let { readmeIcon(it, base) }.orEmpty()
+    }
+
+    private suspend fun exists(url: String): Boolean = try {
+        HttpClientProvider.client.head(url).status.isSuccess()
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        false
+    }
+
     /** The app's own icon among a repository's files, or null when it keeps none as a picture. */
-    fun iconIn(paths: List<String>): String? =
-        iconFiles.firstNotNullOfOrNull { wanted -> paths.filter(wanted::containsMatchIn).minByOrNull { it.length } }
+    fun iconIn(paths: List<String>, project: String = ""): String? {
+        // Some keep only a vector launcher icon, and a logo file named after the project.
+        val named = project.takeIf { it.isNotBlank() }?.let {
+            Regex("(^|/)${Regex.escape(it)}[-_](logo|icon)\\.(svg|png|webp)$", RegexOption.IGNORE_CASE)
+        }
+        val own = paths.filterNot(notTheApp::containsMatchIn)
+        return (iconFiles + listOfNotNull(named) + logoFiles).firstNotNullOfOrNull { wanted ->
+            own.filter(wanted::containsMatchIn).minWithOrNull(compareBy({ "src/main/" !in it }, { it.length }))
+        }
+    }
 
     /** The file paths in a git tree from the GitHub or Codeberg API. */
     private fun treePaths(body: String): List<String> = runCatching {
@@ -176,9 +362,47 @@ object LinkPreview {
         return LinkInfo(
             path.substringAfter('/'), githubDescription(page, path),
             readme?.let { readmeImages(it, base) }.orEmpty(),
-            author = owner, icon = "https://github.com/$owner.png",
+            author = owner, icon = iconFrom(emptyList(), base, path.substringAfter('/'), readme),
         )
     }
+
+    private val fdroidShotAttr = Regex("""(?:href|src)\s*=\s*["']([^"']+/(?:phone|sevenInch)Screenshots/[^"']+)["']""", RegexOption.IGNORE_CASE)
+    private val playShotTag = Regex("""<img\b[^>]+>""", RegexOption.IGNORE_CASE)
+    private val playShotSrc = Regex("""\bsrc\s*=\s*["'](https://play-lh\.googleusercontent\.com/[^"'=]+)""", RegexOption.IGNORE_CASE)
+    private val playShotAlt = Regex("""\balt\s*=\s*["']Screenshot(?:\s+image|\s+\d)""", RegexOption.IGNORE_CASE)
+
+    fun fdroidImages(page: String, base: String): List<String> =
+        fdroidShotAttr.findAll(page)
+            .map { it.groupValues[1].replace("&amp;", "&").replace(" ", "%20") }
+            .mapNotNull { runCatching { URI(base).resolve(it).toString() }.getOrNull() }
+            .filter { it.startsWith("https://") }
+            .distinct()
+            .take(MAX_SHOTS)
+            .toList()
+            .ifEmpty { readmeImages(page, base) }
+
+    fun playImages(page: String): List<String> =
+        playShotTag.findAll(page)
+            .filter { playShotAlt.containsMatchIn(it.value) }
+            .mapNotNull { playShotSrc.find(it.value)?.groupValues?.get(1)?.plus("=w720") }
+            .distinct()
+            .take(MAX_SHOTS)
+            .toList()
+
+    private suspend fun fdroidShots(pkg: String): List<String> {
+        if (pkg.isBlank()) return emptyList()
+        val base = "https://f-droid.org/en/packages/$pkg/"
+        return textOrNull(base)?.let { fdroidImages(it, base) }.orEmpty()
+    }
+
+    private suspend fun playShots(pkg: String): List<String> {
+        if (pkg.isBlank()) return emptyList()
+        return textOrNull("https://play.google.com/store/apps/details?hl=en&id=$pkg")
+            ?.let(::playImages).orEmpty()
+    }
+
+    private suspend fun fallbackStoreShots(pkg: String): List<String> =
+        if (pkg.isBlank()) emptyList() else fdroidShots(pkg).ifEmpty { playShots(pkg) }
 
     // Store listings kept in the repository are the best screenshots.
     private suspend fun listedShots(path: String): List<String> =
@@ -190,10 +414,72 @@ object LinkPreview {
                 }.getOrNull()
             }.orEmpty()
 
+    private suspend fun githubTreePaths(path: String): List<String> =
+        textOrNull("https://api.github.com/repos/$path/git/trees/HEAD?recursive=1")?.let(::treePaths).orEmpty()
+
+    private suspend fun gitlabTreePaths(encoded: String): List<String> =
+        textOrNull("https://gitlab.com/api/v4/projects/$encoded/repository/tree?recursive=true&per_page=100")
+            ?.let { body ->
+                runCatching {
+                    Json.parseToJsonElement(body).jsonArray.mapNotNull { el ->
+                        el.jsonObject["path"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.content
+                    }
+                }.getOrNull()
+            }.orEmpty()
+
+    private fun apkInGitlab(releases: String): String? = runCatching {
+        Json.parseToJsonElement(releases).jsonArray.firstNotNullOfOrNull { rel ->
+            val obj = rel.jsonObject
+            val links = (obj["assets"] as? JsonObject)?.get("links") as? JsonArray
+            val fromLinks = links.orEmpty().mapNotNull { linkEl ->
+                val link = linkEl.jsonObject
+                val u = link.string("direct_asset_url").ifBlank { link.string("url") }
+                link.string("name").ifBlank { u.substringAfterLast('/') }
+            }.firstOrNull { it.endsWith(".apk", ignoreCase = true) }
+            fromLinks ?: Regex("""([^/\s"')]+\.apk)\b""", RegexOption.IGNORE_CASE)
+                .find(obj.string("description"))?.groupValues?.get(1)
+        }.orEmpty()
+    }.getOrNull()
+
     /** Screenshots for a listed GitHub project that shipped without any. */
-    suspend fun shots(path: String): List<String> = listedShots(path).ifEmpty {
+    suspend fun shots(path: String): List<String> {
         val base = "https://raw.githubusercontent.com/$path/HEAD/"
-        textOrNull(base + "README.md")?.let { readmeImages(it, base) }.orEmpty()
+        return listedShots(path).ifEmpty {
+            treeShots(githubTreePaths(path), base)
+        }.ifEmpty {
+            textOrNull(base + "README.md")?.let { readmeImages(it, base) }.orEmpty()
+        }
+    }
+
+    /** Finds screenshots from the app's repository host or store page when none are stored yet. */
+    suspend fun shotsFor(repoSlug: String, downloadUrl: String, packageName: String): List<String> {
+        val slug = repoSlug.trim()
+        val fromRepo = when {
+            slug.isNotBlank() && "gitlab.com" in downloadUrl -> {
+                val encoded = URLEncoder.encode(slug, "UTF-8")
+                val project = textOrNull("https://gitlab.com/api/v4/projects/$encoded")?.let(::parseObject)
+                val branch = project?.string("default_branch")?.ifBlank { "main" } ?: "main"
+                val base = "https://gitlab.com/$slug/-/raw/$branch/"
+                treeShots(gitlabTreePaths(encoded), base).ifEmpty {
+                    val readme = project?.string("readme_url")?.replace("/-/blob/", "/-/raw/").orEmpty()
+                    if (readme.isNotBlank()) textOrNull(readme)?.let { readmeImages(it, readme) }.orEmpty() else emptyList()
+                }
+            }
+            slug.isNotBlank() && "codeberg.org" in downloadUrl -> {
+                val repo = textOrNull("https://codeberg.org/api/v1/repos/$slug")?.let(::parseObject)
+                val branch = repo?.string("default_branch")?.ifBlank { "main" } ?: "main"
+                val base = "https://codeberg.org/$slug/raw/branch/$branch/"
+                val paths = textOrNull("https://codeberg.org/api/v1/repos/$slug/git/trees/$branch?recursive=true&per_page=1000")
+                    ?.let(::treePaths).orEmpty()
+                treeShots(paths, base).ifEmpty {
+                    textOrNull(base + "README.md")?.let { readmeImages(it, base) }.orEmpty()
+                }
+            }
+            slug.count { it == '/' } == 1 && (!downloadUrl.startsWith("https://") || "github.com" in downloadUrl) ->
+                shots(slug)
+            else -> emptyList()
+        }
+        return fromRepo.ifEmpty { fallbackStoreShots(packageName) }
     }
 
     // The requests run side by side, and the name is shown before the slower ones finish.
@@ -212,26 +498,47 @@ object LinkPreview {
         }
         val basic = LinkInfo(
             repo.string("name"), repo.string("description"), emptyList(),
-            author = repo.owner("login"), icon = repo.owner("avatar_url"), topics = repo.topics(),
+            // A team's picture is its logo.
+            author = repo.owner("login"), icon = if (repo.owner("type") == "Organization") repo.owner("avatar_url") else "", topics = repo.topics(),
         )
-        onBasic(basic)
-        val shots = listed.await().ifEmpty { readme.await()?.let { readmeImages(it, base) }.orEmpty() }
-        // Without one in the files, the owner's picture stays.
-        val icon = tree.await()?.let { iconIn(treePaths(it)) }?.let { base + it.replace(" ", "%20") }
-        basic.copy(screenshots = shots, icon = icon ?: basic.icon, apk = release.await()?.let(::apkIn))
+        onBasic(basic.copy(icon = ""))
+        val paths = tree.await()?.let(::treePaths).orEmpty()
+        val pkg = gradlePackageName(paths, base)
+        val shots = listed.await()
+            .ifEmpty { treeShots(paths, base) }
+            .ifEmpty { readme.await()?.let { readmeImages(it, base) }.orEmpty() }
+            .ifEmpty { fallbackStoreShots(pkg) }
+        val icon = iconFrom(paths, base, path.substringAfterLast('/'), readme.await())
+        basic.copy(
+            screenshots = shots,
+            icon = icon.ifEmpty { basic.icon },
+            apk = release.await()?.let(::apkIn),
+            packageName = pkg,
+        )
     }
 
-    private suspend fun gitlab(path: String): LinkInfo {
-        val project = parseObject(text("https://gitlab.com/api/v4/projects/${URLEncoder.encode(path, "UTF-8")}"))
+    private suspend fun gitlab(path: String): LinkInfo = coroutineScope {
+        val encoded = URLEncoder.encode(path, "UTF-8")
+        val release = async { textOrNull("https://gitlab.com/api/v4/projects/$encoded/releases") }
+        val tree = async { gitlabTreePaths(encoded) }
+        val project = parseObject(text("https://gitlab.com/api/v4/projects/$encoded"))
+        val branch = project.string("default_branch").ifBlank { "main" }
+        val base = "https://gitlab.com/$path/-/raw/$branch/"
+        val paths = tree.await()
+        val pkg = gradlePackageName(paths, base)
         val readme = project.string("readme_url").replace("/-/blob/", "/-/raw/")
-        val shots = if (readme.isBlank()) emptyList() else textOrNull(readme)?.let { readmeImages(it, readme) }.orEmpty()
+        val shots = treeShots(paths, base)
+            .ifEmpty { if (readme.isBlank()) emptyList() else textOrNull(readme)?.let { readmeImages(it, readme) }.orEmpty() }
+            .ifEmpty { fallbackStoreShots(pkg) }
         val namespace = project["namespace"] as? JsonObject
-        val icon = project.string("avatar_url")
-            .ifBlank { namespace?.string("avatar_url").orEmpty() }
+        val avatar = project.string("avatar_url")
+            .ifBlank { namespace?.takeIf { it.string("kind") == "group" }?.string("avatar_url").orEmpty() }
             .let { if (it.startsWith("/")) "https://gitlab.com$it" else it }
-        return LinkInfo(
+        val icon = iconFrom(paths, base, path.substringAfterLast('/'), null).ifEmpty { avatar }
+        LinkInfo(
             project.string("name"), project.string("description"), shots,
-            author = namespace?.string("name").orEmpty(), icon = icon, topics = project.topics(),
+            author = namespace?.string("name").orEmpty(), icon = icon,
+            apk = release.await()?.let(::apkInGitlab), packageName = pkg, topics = project.topics(),
         )
     }
 
@@ -242,23 +549,33 @@ object LinkPreview {
         val base = "https://codeberg.org/$path/raw/branch/$branch/"
         val basic = LinkInfo(
             repo.string("name"), repo.string("description"), emptyList(),
-            author = repo.owner("login"), icon = repo.owner("avatar_url"), topics = repo.topics(),
+            author = repo.owner("login"), topics = repo.topics(),
         )
         onBasic(basic)
+        val readme = async { textOrNull(base + "README.md") }
         val tree = async { textOrNull("https://codeberg.org/api/v1/repos/$path/git/trees/$branch?recursive=true&per_page=1000") }
-        val shots = textOrNull(base + "README.md")?.let { readmeImages(it, base) }.orEmpty()
-        val icon = tree.await()?.let { iconIn(treePaths(it)) }?.let { base + it.replace(" ", "%20") }
-        basic.copy(screenshots = shots, icon = icon ?: basic.icon, apk = release.await()?.let(::apkIn))
+        val paths = tree.await()?.let(::treePaths).orEmpty()
+        val pkg = gradlePackageName(paths, base)
+        val shots = treeShots(paths, base)
+            .ifEmpty { readme.await()?.let { readmeImages(it, base) }.orEmpty() }
+            .ifEmpty { fallbackStoreShots(pkg) }
+        basic.copy(
+            screenshots = shots,
+            icon = iconFrom(paths, base, path.substringAfterLast('/'), readme.await()),
+            apk = release.await()?.let(::apkIn),
+            packageName = pkg,
+        )
     }
 
     private suspend fun fdroid(pkg: String): LinkInfo {
         val base = "https://f-droid.org/en/packages/$pkg/"
         val page = text(base)
-        val title = meta(page, "title").substringBefore(" | F-Droid")
+        val title = meta(page, "title").substringBefore(" | F-Droid").trim()
         require(title.isNotBlank())
+        val shots = fdroidImages(page, base).ifEmpty { playShots(pkg) }
         return LinkInfo(
-            title, meta(page, "description"), readmeImages(page, base),
-            icon = meta(page, "image"), apk = "$pkg.apk", packageName = pkg,
+            title, meta(page, "description"), shots,
+            author = "F-Droid", icon = meta(page, "image"), apk = "$pkg.apk", packageName = pkg,
         )
     }
 }

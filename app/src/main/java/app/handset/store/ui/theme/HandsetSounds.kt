@@ -29,24 +29,24 @@ import kotlin.math.exp
 import kotlin.math.sin
 
 enum class HandsetSoundEvent {
-    CLICK,
-    DIAL_TICK,
-    DOCK_SWITCH,
-    PULL_REFRESH,
-    SEARCH_ACTIVATE,
-    SCREENSHOT_SCROLL,
-    CAROUSEL_SCROLL,
-    ROW_SCROLL,
+    TAP,
+    SLIDER_TICK,
+    TAB_CHANGE,
+    REFRESH,
+    SEARCH_OPEN,
+    PICTURE_TICK,
+    CARD_TICK,
+    LIST_TICK,
     PLAN_ADD,
-    DOWNLOAD_START,
-    DOWNLOAD_END,
-    UPDATE_AVAILABLE,
-    APP_INSTALL,
-    INSTALL_BLOCKED,
+    NEW_VERSION,
+    FETCH_BEGIN,
+    FETCH_DONE,
+    INSTALLED,
+    BLOCKED,
     RADAR_PING,
-    APK_DELETE,
-    APP_UNINSTALL,
-    VOLUME_ADJUST,
+    FILE_DELETED,
+    REMOVED,
+    VOLUME_PREVIEW,
     LOCK,
     PRINT,
     CHIME,
@@ -86,28 +86,28 @@ private const val G6 = 1568
 
 /** The whole sound set: one note for a tap and a few for a chime. Computed in memory, so no audio files are bundled. */
 private fun notesFor(event: HandsetSoundEvent): List<Note> = when (event) {
-    HandsetSoundEvent.CLICK -> listOf(Note(G6, 26, level = 0.11), Note(G5, 34, level = 0.07))
-    HandsetSoundEvent.DIAL_TICK, HandsetSoundEvent.ROW_SCROLL, HandsetSoundEvent.SCREENSHOT_SCROLL ->
+    HandsetSoundEvent.TAP -> listOf(Note(G6, 26, level = 0.11), Note(G5, 34, level = 0.07))
+    HandsetSoundEvent.SLIDER_TICK, HandsetSoundEvent.LIST_TICK, HandsetSoundEvent.PICTURE_TICK ->
         listOf(Note(G6, 9, level = 0.045))
-    HandsetSoundEvent.CAROUSEL_SCROLL -> listOf(Note(D6, 12, level = 0.06))
-    HandsetSoundEvent.VOLUME_ADJUST -> listOf(Note(D6, 90, level = 0.2))
-    HandsetSoundEvent.DOCK_SWITCH -> listOf(Note(D5, 70, level = 0.1), Note(A5, 120, atMs = 16, level = 0.12))
-    HandsetSoundEvent.PULL_REFRESH -> listOf(Note(D5, 130, level = 0.16), Note(A5, 220, atMs = 60, level = 0.14))
-    HandsetSoundEvent.SEARCH_ACTIVATE -> listOf(Note(G5, 90, level = 0.13), Note(D6, 160, atMs = 34, level = 0.11))
+    HandsetSoundEvent.CARD_TICK -> listOf(Note(D6, 12, level = 0.06))
+    HandsetSoundEvent.VOLUME_PREVIEW -> listOf(Note(D6, 90, level = 0.2))
+    HandsetSoundEvent.TAB_CHANGE -> listOf(Note(D5, 70, level = 0.1), Note(A5, 120, atMs = 16, level = 0.12))
+    HandsetSoundEvent.REFRESH -> listOf(Note(D5, 130, level = 0.16), Note(A5, 220, atMs = 60, level = 0.14))
+    HandsetSoundEvent.SEARCH_OPEN -> listOf(Note(G5, 90, level = 0.13), Note(D6, 160, atMs = 34, level = 0.11))
     HandsetSoundEvent.PLAN_ADD -> listOf(Note(B5, 90, level = 0.14), Note(D6, 180, atMs = 45, level = 0.13))
-    HandsetSoundEvent.DOWNLOAD_START -> listOf(Note(G4, 180), Note(D5, 300, atMs = 80, level = 0.2))
-    HandsetSoundEvent.DOWNLOAD_END -> listOf(Note(D5, 200, level = 0.2), Note(G5, 260, atMs = 80, level = 0.2), Note(B5, 460, atMs = 160, level = 0.2))
-    HandsetSoundEvent.UPDATE_AVAILABLE -> listOf(Note(B4, 260), Note(E5, 420, atMs = 120, level = 0.2))
-    HandsetSoundEvent.APP_INSTALL, HandsetSoundEvent.CHIME -> listOf(
+    HandsetSoundEvent.FETCH_BEGIN -> listOf(Note(G4, 180), Note(D5, 300, atMs = 80, level = 0.2))
+    HandsetSoundEvent.FETCH_DONE -> listOf(Note(D5, 200, level = 0.2), Note(G5, 260, atMs = 80, level = 0.2), Note(B5, 460, atMs = 160, level = 0.2))
+    HandsetSoundEvent.NEW_VERSION -> listOf(Note(B4, 260), Note(E5, 420, atMs = 120, level = 0.2))
+    HandsetSoundEvent.INSTALLED, HandsetSoundEvent.CHIME -> listOf(
         Note(G4, 420, level = 0.2),
         Note(D5, 440, atMs = 75, level = 0.2),
         Note(G5, 500, atMs = 150, level = 0.19),
         Note(B5, 650, atMs = 225, level = 0.17),
     )
-    HandsetSoundEvent.INSTALL_BLOCKED -> listOf(Note(E5, 160, level = 0.18), Note(B4, 300, atMs = 110, level = 0.2))
+    HandsetSoundEvent.BLOCKED -> listOf(Note(E5, 160, level = 0.18), Note(B4, 300, atMs = 110, level = 0.2))
     HandsetSoundEvent.RADAR_PING -> listOf(Note(A5, 260, level = 0.15), Note(E5, 340, atMs = 120, level = 0.11))
-    HandsetSoundEvent.APK_DELETE -> listOf(Note(A5, 90, level = 0.14), Note(D5, 200, atMs = 55, level = 0.14))
-    HandsetSoundEvent.APP_UNINSTALL -> listOf(Note(G5, 120, level = 0.16), Note(D4, 300, atMs = 75, level = 0.18))
+    HandsetSoundEvent.FILE_DELETED -> listOf(Note(A5, 90, level = 0.14), Note(D5, 200, atMs = 55, level = 0.14))
+    HandsetSoundEvent.REMOVED -> listOf(Note(G5, 120, level = 0.16), Note(D4, 300, atMs = 75, level = 0.18))
     HandsetSoundEvent.LOCK -> listOf(Note(D5, 60, level = 0.14), Note(G5, 130, atMs = 36, level = 0.13))
     HandsetSoundEvent.PRINT -> listOf(Note(D6, 16, level = 0.08))
 }
@@ -173,10 +173,10 @@ internal fun renderCue(style: SoundStyle, event: HandsetSoundEvent): ShortArray 
 }
 
 private val scrollEvents = setOf(
-    HandsetSoundEvent.DIAL_TICK,
-    HandsetSoundEvent.ROW_SCROLL,
-    HandsetSoundEvent.SCREENSHOT_SCROLL,
-    HandsetSoundEvent.CAROUSEL_SCROLL,
+    HandsetSoundEvent.SLIDER_TICK,
+    HandsetSoundEvent.LIST_TICK,
+    HandsetSoundEvent.PICTURE_TICK,
+    HandsetSoundEvent.CARD_TICK,
 )
 
 /** Plays the app's feedback sounds, honouring the user settings and the ringer mode. */
@@ -221,10 +221,10 @@ class HandsetSounds(context: Context) {
             if (now - lastPlayed[event.ordinal] < gap) return@launch
             if (!preview) {
                 // A tap that follows a richer cue in the same gesture would only muddy it.
-                if (event == HandsetSoundEvent.CLICK && now - lastCueAt < 140L) return@launch
+                if (event == HandsetSoundEvent.TAP && now - lastCueAt < 140L) return@launch
             }
             lastPlayed[event.ordinal] = now
-            if (event != HandsetSoundEvent.CLICK && event !in scrollEvents) lastCueAt = now
+            if (event != HandsetSoundEvent.TAP && event !in scrollEvents) lastCueAt = now
             runCatching {
                 val track = tracks.getOrPut(event) { newTrack(renderCue(style, event)) }
                 track.setVolume(level)
@@ -254,7 +254,7 @@ class HandsetSounds(context: Context) {
         .build()
         .also { it.write(samples, 0, samples.size) }
 
-    fun tap() = play(HandsetSoundEvent.CLICK)
+    fun tap() = play(HandsetSoundEvent.TAP)
     fun toggle() = play(HandsetSoundEvent.PLAN_ADD)
     fun lock() = play(HandsetSoundEvent.LOCK)
     fun print() = play(HandsetSoundEvent.PRINT)
@@ -283,20 +283,20 @@ private fun TickOnChange(source: Any, event: HandsetSoundEvent, position: () -> 
 
 @Composable
 fun ScrollTickEffect(listState: LazyListState, stepPx: Int = 180) =
-    TickOnChange(listState, HandsetSoundEvent.ROW_SCROLL) {
+    TickOnChange(listState, HandsetSoundEvent.LIST_TICK) {
         if (!listState.isScrollInProgress) null
         else (listState.firstVisibleItemIndex.toLong() shl 20) or (listState.firstVisibleItemScrollOffset / stepPx).toLong()
     }
 
 @Composable
 fun ScrollTickEffect(gridState: LazyGridState, stepPx: Int = 180) =
-    TickOnChange(gridState, HandsetSoundEvent.ROW_SCROLL) {
+    TickOnChange(gridState, HandsetSoundEvent.LIST_TICK) {
         if (!gridState.isScrollInProgress) null
         else (gridState.firstVisibleItemIndex.toLong() shl 20) or (gridState.firstVisibleItemScrollOffset / stepPx).toLong()
     }
 
 @Composable
 fun ScrollTickEffect(scrollState: ScrollState, stepPx: Int = 180) =
-    TickOnChange(scrollState, HandsetSoundEvent.DIAL_TICK) {
+    TickOnChange(scrollState, HandsetSoundEvent.SLIDER_TICK) {
         if (!scrollState.isScrollInProgress) null else (scrollState.value / stepPx).toLong()
     }

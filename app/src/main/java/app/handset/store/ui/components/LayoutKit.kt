@@ -1,5 +1,8 @@
 package app.handset.store.ui.components
 
+import app.handset.store.engine.AppInstallProgress
+import app.handset.store.data.repo.sizeLabel
+import androidx.compose.ui.graphics.Color
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.platform.LocalDensity
 import kotlinx.coroutines.delay
@@ -45,6 +48,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
@@ -62,26 +66,79 @@ data class TileAction(
     val label: String,
     val icon: ImageVector,
     val active: Boolean = false,
+    val enabled: Boolean = true,
     val onClick: () -> Unit,
 )
 
+/** The one main action of a page or sheet. [lime] is for getting an app. */
+@Composable
+fun WideButton(label: String, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true, lime: Boolean = false) {
+    val sounds = LocalHandsetSounds.current
+    val (fill, ink) = when {
+        !enabled -> HandsetColors.BgElevated to HandsetColors.InkSecondary
+        lime -> HandsetColors.Lime to HandsetColors.OnLime
+        else -> HandsetColors.Accent to HandsetColors.OnAccent
+    }
+    Box(
+        modifier
+            .fillMaxWidth()
+            .heightIn(min = 52.dp)
+            .clip(RoundedCornerShape(HandsetDimens.WellRadius))
+            .background(fill)
+            .clickable(enabled = enabled, role = Role.Button) {
+                sounds?.tap()
+                onClick()
+            }
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(label, style = HandsetType.CardTitle, color = ink, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+/** Gets one app. While that runs, the same place shows how far it is and stops it. */
+@Composable
+fun InstallButton(label: String, progress: AppInstallProgress, onClick: () -> Unit, onCancel: () -> Unit, modifier: Modifier = Modifier, open: Boolean = false) {
+    when (progress) {
+        is AppInstallProgress.Resolving -> WavyDownloadBar("Finding the right file...", null, modifier, onCancel = onCancel)
+        is AppInstallProgress.Downloading -> {
+            val fraction = progress.fraction.takeIf { progress.totalBytes > 0L }
+            WavyDownloadBar(
+                label = "Downloading · ${sizeLabel(progress.downloadedBytes).ifEmpty { "0 MB" }}",
+                fraction = fraction,
+                modifier = modifier,
+                percentText = fraction?.let { "${(it * 100).toInt()}%" },
+                onCancel = onCancel,
+            )
+        }
+        is AppInstallProgress.VerifyingSignature -> WavyDownloadBar("Checking the download...", null, modifier)
+        is AppInstallProgress.Installing -> WavyDownloadBar("Installing...", null, modifier)
+        else -> {
+            // The small pills shout their label. A wide button does not have to.
+            val calm = if (label == label.uppercase()) label.lowercase().replaceFirstChar(Char::titlecase) else label
+            WideButton(calm, onClick, modifier, lime = !open)
+        }
+    }
+}
+
 /** Equal-width icon and label tiles, [perRow] to a line, so no action sits off screen. */
 @Composable
-fun ActionTileGrid(actions: List<TileAction>, modifier: Modifier = Modifier, perRow: Int = 4) {
+fun ActionTileGrid(actions: List<TileAction>, modifier: Modifier = Modifier, perRow: Int = 4, fill: Color = HandsetColors.BgSurface) {
     val sounds = LocalHandsetSounds.current
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         actions.chunked(perRow).forEach { line ->
             Row(Modifier.fillMaxWidth().height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 line.forEach { action ->
-                    val ink = if (action.active) HandsetColors.OnAccent else HandsetColors.AccentBlue
+                    val ink = if (action.active) HandsetColors.OnAccent else HandsetColors.Accent
                     Column(
                         modifier = Modifier
                             .weight(1f)
+                            .alpha(if (action.enabled) 1f else 0.4f)
                             .fillMaxHeight()
                             .heightIn(min = 60.dp)
                             .clip(RoundedCornerShape(HandsetDimens.WellRadius))
-                            .background(if (action.active) HandsetColors.AccentBlue else HandsetColors.BgSurface)
-                            .clickable(role = Role.Button) {
+                            .background(if (action.active) HandsetColors.Accent else fill)
+                            .clickable(enabled = action.enabled, role = Role.Button) {
                                 sounds?.tap()
                                 action.onClick()
                             }
@@ -128,7 +185,7 @@ fun SortMenu(sortMode: Int, onSelect: (Int) -> Unit) {
                 .padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(Icons.Rounded.SwapVert, contentDescription = str.sortLabel, tint = HandsetColors.AccentBlue, modifier = Modifier.size(16.dp))
+            Icon(Icons.Rounded.SwapVert, contentDescription = str.sortLabel, tint = HandsetColors.Accent, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(6.dp))
             Text(options[sortMode.coerceIn(0, options.lastIndex)], style = HandsetType.TileLabel, color = HandsetColors.InkPrimary, maxLines = 1)
         }
@@ -137,7 +194,7 @@ fun SortMenu(sortMode: Int, onSelect: (Int) -> Unit) {
                 DropdownMenuItem(
                     text = { Text(label, style = HandsetType.Body, color = HandsetColors.InkPrimary) },
                     trailingIcon = if (index == sortMode) {
-                        { Icon(Icons.Rounded.Check, contentDescription = null, tint = HandsetColors.AccentBlue) }
+                        { Icon(Icons.Rounded.Check, contentDescription = null, tint = HandsetColors.Accent) }
                     } else {
                         null
                     },
@@ -169,7 +226,7 @@ fun OverflowMenu(actions: List<TileAction>, modifier: Modifier = Modifier) {
                 },
             contentAlignment = Alignment.Center,
         ) {
-            Icon(Icons.Rounded.MoreHoriz, contentDescription = "More", tint = HandsetColors.AccentBlue, modifier = Modifier.size(20.dp))
+            Icon(Icons.Rounded.MoreHoriz, contentDescription = "More", tint = HandsetColors.Accent, modifier = Modifier.size(20.dp))
         }
         ActionMenu(actions, expanded = open, onDismiss = { open = false })
     }
@@ -182,9 +239,9 @@ fun ActionMenu(actions: List<TileAction>, expanded: Boolean, onDismiss: () -> Un
         actions.forEach { action ->
             DropdownMenuItem(
                 text = { Text(action.label, style = HandsetType.Body, color = HandsetColors.InkPrimary) },
-                leadingIcon = { Icon(action.icon, contentDescription = null, tint = HandsetColors.AccentBlue) },
+                leadingIcon = { Icon(action.icon, contentDescription = null, tint = HandsetColors.Accent) },
                 trailingIcon = if (action.active) {
-                    { Icon(Icons.Rounded.Check, contentDescription = "On", tint = HandsetColors.AccentBlue) }
+                    { Icon(Icons.Rounded.Check, contentDescription = "On", tint = HandsetColors.Accent) }
                 } else {
                     null
                 },

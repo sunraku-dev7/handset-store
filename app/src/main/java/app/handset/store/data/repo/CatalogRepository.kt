@@ -1,29 +1,35 @@
 package app.handset.store.data.repo
 
+import kotlinx.coroutines.CancellationException
+import app.handset.store.HandsetApp
 import java.security.MessageDigest
 import android.provider.Settings
 import android.annotation.SuppressLint
+import app.handset.store.engine.DeviceScannerEngine
 import app.handset.store.data.remote.HandsetApi
 import app.handset.store.data.model.TrackerReport
 import android.content.Context
 import android.os.Build
 import app.handset.store.BuildConfig
-import app.handset.store.data.catalog.CatalogDataPlane
+import app.handset.store.data.catalog.Shelf
 import app.handset.store.data.local.CachedAppEntity
 import app.handset.store.data.local.CartridgeEntity
+import app.handset.store.data.local.PlanItemEntity
+import app.handset.store.data.local.RadarRepoEntity
+import app.handset.store.data.local.UserPreferences
 import app.handset.store.data.local.HandsetDao
 import app.handset.store.data.model.AbiChoice
 import app.handset.store.data.model.AppTierDetail
 import app.handset.store.data.model.CartridgeFeed
 import app.handset.store.data.model.CatalogAppRecord
-import app.handset.store.data.model.CatalogIndex
 import app.handset.store.data.model.EffortLevel
 import app.handset.store.data.model.FeedbackPromptConfig
 import app.handset.store.data.model.HandsetAppItem
+import io.ktor.client.request.head
 import app.handset.store.data.model.HandsetOverlay
+import app.handset.store.data.model.PatchChoice
 import app.handset.store.data.model.MorpheCatalog
 import app.handset.store.data.model.PriceEntry
-import app.handset.store.data.model.ReleaseBucketEntry
 import app.handset.store.data.model.ResolvedReleaseAsset
 import app.handset.store.data.model.SelfUpdateReleaseInfo
 import app.handset.store.data.model.StarterCollection
@@ -31,6 +37,7 @@ import app.handset.store.data.model.StoreCategory
 import app.handset.store.data.model.TrustTier
 import app.handset.store.data.model.UpgradeCategory
 import app.handset.store.data.network.HttpClientProvider
+import app.handset.store.data.remote.FdroidPage
 import app.handset.store.data.remote.Prompt
 import app.handset.store.data.remote.PromptFeed
 import app.handset.store.data.remote.RemoteControls
@@ -38,32 +45,77 @@ import java.io.File
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 
 class CatalogRepository(
     private val context: Context,
     private val dao: HandsetDao,
 ) {
     private val json = HttpClientProvider.json
+    private val play get() = (context.applicationContext as HandsetApp).play
     private val cachedDetails = ConcurrentHashMap<String, AppTierDetail>()
 
-    // id to (added, updated). Kept in memory so the Room schema does not change.
+    // id to the APKs of its release. An empty list means the catalog link is the only one.
+    private val releaseFiles = ConcurrentHashMap<String, List<CandidateAsset>>()
+
+    // id to (added, updated). Kept in memory + a small JSON cache so the Room schema stays untouched.
     private val catalogDates = ConcurrentHashMap<String, Pair<String, String>>()
+    private val datesCache: File get() = File(context.filesDir, "catalog_dates.json")
+    private var datesLoaded = false
+
+    private fun ensureCatalogDatesLoaded() = synchronized(DATES_LOCK) {
+        if (!datesLoaded) {
+            runCatching {
+                if (datesCache.isFile) {
+                    decodeCatalogDates(datesCache.readText(), json).forEach { (id, pair) -> catalogDates.putIfAbsent(id, pair) }
+                }
+            }
+            datesLoaded = true
+        }
+    }
+
+    private fun saveCatalogDates() = synchronized(DATES_LOCK) {
+        // Load first, or a fresh instance (the background worker) would save only what it just added.
+        ensureCatalogDatesLoaded()
+        runCatching { writeAtomically(datesCache, encodeCatalogDates(catalogDates, json).toByteArray()) }
+    }
+
+    private fun writeAtomically(file: File, bytes: ByteArray) {
+        val temp = File(file.path + ".tmp")
+        temp.writeBytes(bytes)
+        if (!temp.renameTo(file)) file.writeBytes(bytes)
+    }
+
+    private class Extras(val choices: List<PatchChoice>, val notes: String, val needs: String, val stars: Int)
+
+    private val extras = ConcurrentHashMap<String, Extras>()
+    private val chosenBuilds = UserPreferences(context).chosenBuildsFlow
 
     @Volatile
     var morpheRepoSlug: String = DEFAULT_MORPHE_BUILDS_REPO
@@ -71,25 +123,60 @@ class CatalogRepository(
     @Volatile
     var abiPreference: AbiChoice = AbiChoice.AUTO
 
-    // What the owner dashboard changes applies at once. Without a server the data host is used.
-    private val ownerFiles: List<String>
-        get() = if (HandsetApi.configured) listOf(HandsetApi.fileBase) else HttpClientProvider.FRESH_MIRRORS
+    private val newsBoard = NewsBoard.get(context)
+
+    /** What the owner dashboard changes: from the signed notices, or the server when this build has no key for them. */
+    private suspend fun ownerFile(path: String, deadHosts: MutableSet<String>? = null): String {
+        if (newsBoard == null) {
+            val hosts = if (HandsetApi.configured) listOf(HandsetApi.fileBase) else HttpClientProvider.FRESH_MIRRORS
+            return HttpClientProvider.fetchWithFailover(hosts, path, deadHosts).decodeToString()
+        }
+        val part = when (path) {
+            "catalog/approved" -> newsBoard.file("approved")
+            else -> newsBoard.news()?.get(path.removeSuffix(".json"))
+        }
+        return checkNotNull(part) { "No notices yet" }.toString()
+    }
+
+    val hasNewsBoard: Boolean get() = newsBoard != null
+
+    suspend fun latestNews(): News? = newsBoard?.news()?.let { json.decodeFromJsonElement(News.serializer(), it) }
 
     private val controlsCache: File get() = File(context.filesDir, "controls.json")
     private val remoteControls = MutableStateFlow<RemoteControls?>(null)
+    @Volatile
+    private var diskControls: RemoteControls? = null
+    private val diskControlsLoaded = AtomicBoolean(false)
 
     private val votesCache: File get() = File(context.filesDir, "votes.json")
     private val remoteVotes = MutableStateFlow<Map<String, Int>?>(null)
+    @Volatile
+    private var diskVotes: Map<String, Int>? = null
+    private val diskVotesLoaded = AtomicBoolean(false)
 
-    private fun cachedVotes(): Map<String, Int> = remoteVotes.value
-        ?: runCatching { json.decodeFromString<Map<String, Int>>(votesCache.readText()) }.getOrDefault(emptyMap())
+    private val shelf = Shelf(
+        folder = context.filesDir,
+        json = json,
+        bundled = { context.assets.open("catalog.json").use { it.readBytes() } },
+        read = { HttpClientProvider.fetchWithFailover(HttpClientProvider.SHELF_MIRRORS, it) },
+    )
 
-    private suspend fun refreshVotes() = withContext(Dispatchers.IO) {
+    private fun cachedVotes(): Map<String, Int> {
+        remoteVotes.value?.let { return it }
+        if (diskVotesLoaded.compareAndSet(false, true)) {
+            diskVotes = runCatching { json.decodeFromString<Map<String, Int>>(votesCache.readText()) }.getOrNull()
+        }
+        return diskVotes.orEmpty()
+    }
+
+    private suspend fun refreshVotes(deadHosts: MutableSet<String>? = null) = withContext(Dispatchers.IO) {
         runCatching {
-            val text = HttpClientProvider.fetchWithFailover(HttpClientProvider.FRESH_MIRRORS, "votes.json")
+            val text = HttpClientProvider.fetchWithFailover(HttpClientProvider.FRESH_MIRRORS, "votes.json", deadHosts)
                 .decodeToString()
             val votes = json.decodeFromString<Map<String, Int>>(text)
-            votesCache.writeText(text)
+            writeAtomically(votesCache, text.toByteArray())
+            diskVotes = votes
+            diskVotesLoaded.set(true)
             remoteVotes.value = votes
         }
         Unit
@@ -97,34 +184,65 @@ class CatalogRepository(
 
     private val acceptedCache: File get() = File(context.filesDir, "accepted.json")
     private val remoteAccepted = MutableStateFlow<List<AcceptedApp>?>(null)
+    @Volatile
+    private var diskAccepted: List<AcceptedApp>? = null
+    private val diskAcceptedLoaded = AtomicBoolean(false)
 
-    private fun cachedAccepted(): List<AcceptedApp> = remoteAccepted.value
-        ?: runCatching { json.decodeFromString<AcceptedList>(acceptedCache.readText()).apps }.getOrDefault(emptyList())
+    private fun cachedAccepted(): List<AcceptedApp> {
+        remoteAccepted.value?.let { return it }
+        if (diskAcceptedLoaded.compareAndSet(false, true)) {
+            diskAccepted = runCatching { json.decodeFromString<AcceptedList>(acceptedCache.readText()).apps }.getOrNull()
+        }
+        return diskAccepted.orEmpty()
+    }
 
     /** Fetches what the owner has accepted, so it is in the store without waiting for a catalog build. */
-    suspend fun refreshAccepted() = withContext(Dispatchers.IO) {
+    suspend fun refreshAccepted(deadHosts: MutableSet<String>? = null) = withContext(Dispatchers.IO) {
         if (HandsetApi.configured) {
             runCatching {
-                val text = HttpClientProvider.fetchWithFailover(ownerFiles, "catalog/approved").decodeToString()
-                val apps = json.decodeFromString<AcceptedList>(text).apps
-                acceptedCache.writeText(text)
+                val text = ownerFile("catalog/approved", deadHosts)
+                val known = cachedAccepted().associate { it.id to it.version }
+                val apps = coroutineScope {
+                    json.decodeFromString<AcceptedList>(text).apps.map { app ->
+                        async {
+                            if (app.source.kind != "fdroid") return@async app
+                            val pkg = app.`package`.ifBlank { app.source.`package` }
+                            app.copy(version = resolveFromFdroid(pkg)?.versionTag ?: known[app.id].orEmpty())
+                        }
+                    }.awaitAll()
+                }
+                writeAtomically(acceptedCache, json.encodeToString(AcceptedList.serializer(), AcceptedList(apps)).toByteArray())
+                ensureCatalogDatesLoaded()
+                apps.forEach { app ->
+                    if (app.addedAt.isNotBlank()) {
+                        catalogDates.putIfAbsent(app.id, app.addedAt to app.addedAt)
+                    }
+                }
+                saveCatalogDates()
+                diskAccepted = apps
+                diskAcceptedLoaded.set(true)
                 remoteAccepted.value = apps
             }
         }
         Unit
     }
 
-    private fun cachedControls(): RemoteControls = remoteControls.value
-        ?: runCatching { json.decodeFromString<RemoteControls>(controlsCache.readText()) }
-            .getOrDefault(RemoteControls())
+    private fun cachedControls(): RemoteControls {
+        remoteControls.value?.let { return it }
+        if (diskControlsLoaded.compareAndSet(false, true)) {
+            diskControls = runCatching { json.decodeFromString<RemoteControls>(controlsCache.readText()) }.getOrNull()
+        }
+        return diskControls ?: RemoteControls()
+    }
 
     /** Fetches the kill switch list. The last good copy stays in use when the host is unreachable. */
-    suspend fun refreshRemoteControls() = withContext(Dispatchers.IO) {
+    suspend fun refreshRemoteControls(deadHosts: MutableSet<String>? = null) = withContext(Dispatchers.IO) {
         runCatching {
-            val text = HttpClientProvider.fetchWithFailover(ownerFiles, "controls.json")
-                .decodeToString()
+            val text = ownerFile("controls.json", deadHosts)
             val controls = json.decodeFromString<RemoteControls>(text)
-            controlsCache.writeText(text)
+            writeAtomically(controlsCache, text.toByteArray())
+            diskControls = controls
+            diskControlsLoaded.set(true)
             remoteControls.value = controls
         }
         Unit
@@ -148,12 +266,9 @@ class CatalogRepository(
     private val bundledAsEntities: List<CachedAppEntity> by lazy {
         bundledCatalog.map { a ->
             catalogDates.putIfAbsent(a.id, a.addedAt to a.updatedAt)
-            val repo = when {
-                !a.githubRepo.isNullOrBlank() -> a.githubRepo.lowercase(Locale.ROOT)
-                !a.gitlabRepo.isNullOrBlank() -> a.gitlabRepo.lowercase(Locale.ROOT)
-                !a.codebergRepo.isNullOrBlank() -> a.codebergRepo.lowercase(Locale.ROOT)
-                else -> ""
-            }
+            val repo = a.repo.lowercase(Locale.ROOT)
+            releaseFiles.putIfAbsent(a.id, a.releaseAssets())
+            extras.putIfAbsent(a.id, Extras(a.choices, a.notes, a.needs, a.stars))
             if (a.screenshots.isNotEmpty() || a.description.isNotBlank() || a.officialSite.isNotBlank()) {
                 cachedDetails.putIfAbsent(
                     a.id,
@@ -172,11 +287,11 @@ class CatalogRepository(
                 description = a.description,
                 iconUrl = a.icon,
                 category = a.category,
-                version = a.latestVersion.ifBlank { a.version },
+                version = a.version,
                 size = a.size,
                 repo = repo,
                 downloadUrl = a.downloadUrl,
-                releaseKeyword = a.releaseKeyword.orEmpty(),
+                fileMatch = a.fileMatch,
             )
         }
     }
@@ -193,10 +308,85 @@ class CatalogRepository(
         overlays.associateBy { it.packageName }
     }
     val prices: Map<String, PriceEntry> by lazy {
-        loadAsset("prices.json")
+        loadNewest("prices.json")
     }
+
+    /** The paid plan each app was checked to replace, by app id. The first one listed counts. */
+    private val planOf: Map<String, String> by lazy {
+        buildMap { prices.forEach { (key, price) -> price.saves.forEach { putIfAbsent(it, key) } } }
+    }
+    private val priceKeyByPackage: Map<String, String> by lazy {
+        buildMap { prices.forEach { (key, price) -> if (price.app.isNotBlank()) putIfAbsent(price.app, key) } }
+    }
+
+    internal fun resolveSavingsKey(
+        id: String,
+        packageName: String,
+        replaces: List<String>,
+        tier: TrustTier,
+        summary: String,
+        job: SwapJob?,
+    ): String? {
+        planOf[id]?.let { return it }
+        if (tier == TrustTier.UNOFFICIAL) {
+            val pkgKey = priceKeyByPackage[packageName] ?: replaces.firstNotNullOfOrNull { priceKeyByPackage[it] }
+            val entry = pkgKey?.let { prices[it] }
+            if (pkgKey != null && entry != null && patchedUnlocksPlan(summary, entry)) return pkgKey
+            return null
+        }
+        if (job != null && id in job.partly) return null
+        replaces.firstNotNullOfOrNull { priceKeyByPackage[it] }?.let { return it }
+        val jobPlan = job?.plan?.takeIf { it.isNotBlank() && it in prices }
+        if (jobPlan != null) return jobPlan
+        return null
+    }
+    val swaps: SwapFinder by lazy {
+        SwapFinder(loadNewest("jobs.json"), runCatching { loadNewest<Map<String, Original>>("originals.json") }.getOrDefault(emptyMap()))
+    }
+
+    // Trying every rule on every app takes a moment, so the answers are kept until the rules change.
+    private val jobsFile: File get() = File(context.cacheDir, "app-jobs.json")
+    private val jobs: ConcurrentHashMap<String, String> by lazy {
+        val rules = maxOf(downloaded("jobs.json").lastModified(), appUpdatedAt).toString()
+        val saved = runCatching { json.decodeFromString<Map<String, String>>(jobsFile.readText()) }.getOrNull()
+        ConcurrentHashMap(saved?.takeIf { it["rules"] == rules } ?: mapOf("rules" to rules))
+    }
+    @Volatile
+    private var newJobs = false
+
+    private fun jobOf(id: String, name: String, about: String): SwapJob? {
+        val key = "$id ${name.hashCode() * 31 + about.hashCode()}"
+        val job = jobs[key] ?: swaps.jobOf(id, name, about)?.job.orEmpty().also {
+            jobs[key] = it
+            newJobs = true
+        }
+        return if (job.isEmpty()) null else swaps.jobNamed(job)
+    }
+
+    private fun saveJobs() {
+        if (!newJobs) return
+        newJobs = false
+        runCatching { writeAtomically(jobsFile, json.encodeToString<Map<String, String>>(jobs.toMap()).toByteArray()) }
+    }
+
+    /** The app that [app] takes the place of, as package and facts. Null when there is no such app. */
+    fun originalOf(app: HandsetAppItem): Pair<String, Original>? =
+        // An app taken from Google Play is no swap: it has its own ads and trackers.
+        if (app.isFromPlay) null
+        // The card names the plan, so what it says is gone must be about the app that sells it.
+        else if (app.savingsKey != null && app.trustTier == TrustTier.VERIFIED_SOURCE) {
+            prices[app.savingsKey]?.app?.let { pkg -> swaps.original(pkg)?.let { pkg to it } }
+                ?: swaps.originalOf(app, jobOf(app.id, app.name, app.summary))
+        } else swaps.originalOf(app, if (app.trustTier == TrustTier.VERIFIED_SOURCE) jobOf(app.id, app.name, app.summary) else null)
+
+    /** What a well known paid app costs. Null when we have not checked its price. */
+    fun priceOf(packageName: String): PriceEntry? = prices.values.firstOrNull { it.app == packageName }
+
     val trackers: Map<String, TrackerReport> by lazy {
-        loadAsset("trackers.json")
+        loadNewest("trackers.json")
+    }
+    val trust: TrustBook by lazy {
+        runCatching { TrustBook(context.assets.open("trust.txt").bufferedReader().use { it.readLines() }.asSequence()) }.getOrDefault(TrustBook())
     }
     val diagnoses: Map<String, List<String>> by lazy {
         loadAsset("diagnoses.json")
@@ -210,13 +400,44 @@ class CatalogRepository(
         loadAsset("collections.json")
     }
 
+    private val appUpdatedAt: Long by lazy {
+        runCatching { context.packageManager.getPackageInfo(context.packageName, 0).lastUpdateTime }.getOrDefault(0L)
+    }
+
+    private fun downloaded(filename: String) = File(context.filesDir, filename)
+
+    /** The copy from the data host, unless the one shipped with the app is newer. */
+    private inline fun <reified T> loadNewest(filename: String): T {
+        val fresh = downloaded(filename).takeIf { it.lastModified() > appUpdatedAt }
+        return fresh?.let { runCatching { json.decodeFromString<T>(it.readText()) }.getOrNull() } ?: loadAsset(filename)
+    }
+
+    /** Prices and swap rules change between app updates. A new copy is used from the next start. */
+    private suspend fun refreshSwapData(deadHosts: MutableSet<String>) {
+        // Each file waits its own day, so one that could not be reached is asked for at the next sync.
+        suspend fun save(filename: String, check: (String) -> Unit) = runCatching {
+            val asked = File(context.cacheDir, "asked-$filename")
+            if (System.currentTimeMillis() - asked.lastModified() < 24 * 60 * 60 * 1000L) return@runCatching
+            val text = HttpClientProvider.fetchWithFailover(HttpClientProvider.FRESH_MIRRORS, filename, deadHosts).decodeToString()
+            check(text)
+            val file = downloaded(filename)
+            if (!file.exists() || file.readText() != text) writeAtomically(file, text.toByteArray())
+            asked.writeText("")
+        }
+        save("jobs.json") { check(json.decodeFromString<List<SwapJob>>(it).isNotEmpty()) }
+        save("originals.json") { check(json.decodeFromString<Map<String, Original>>(it).isNotEmpty()) }
+        save("prices.json") { check(json.decodeFromString<Map<String, PriceEntry>>(it).any { entry -> entry.value.saves.isNotEmpty() }) }
+        save("trackers.json") { check(json.decodeFromString<Map<String, TrackerReport>>(it).isNotEmpty()) }
+    }
+
     private inline fun <reified T> loadAsset(filename: String): T {
         val text = context.assets.open(filename).bufferedReader().use { it.readText() }
         return json.decodeFromString(text)
     }
 
     fun observeAllApps(): Flow<List<HandsetAppItem>> {
-        return combine(dao.observeCachedApps(), dao.observeCartridges(), remoteControls, remoteVotes, remoteAccepted) { cached, cartridges, _, _, _ ->
+        val listed = combine(dao.observeCachedApps(), dao.observeCartridges(), remoteControls, remoteVotes, remoteAccepted) { cached, cartridges, _, _, _ ->
+            ensureCatalogDatesLoaded()
             val votes = cachedVotes()
             val controls = cachedControls()
             val enabledCartridges = cartridges.filter { it.enabled }.map { it.title }.toSet()
@@ -254,17 +475,19 @@ class CatalogRepository(
 
             // 4. Apps accepted on the dashboard, where nothing listed already covers them
             val accepted = cachedAccepted()
-            val acceptedOn = accepted.associate { it.id to it.addedAt }
-            for (row in acceptedRows(accepted, merged.values)) {
-                // Puts it at the top of New.
-                acceptedOn[row.id]?.let { catalogDates[row.id] = it to it }
-                merged[row.id] = mergeCachedWithOverlay(row, null)
-            }
             for (app in accepted) {
+                if (app.addedAt.isNotBlank()) {
+                    catalogDates.putIfAbsent(app.id, app.addedAt to app.addedAt)
+                }
                 if (app.screenshots.isNotEmpty()) {
                     cachedDetails.putIfAbsent(app.id, AppTierDetail(description = app.summary, screenshots = app.screenshots))
                 }
             }
+            for (row in acceptedRows(accepted, merged.values)) {
+                merged[row.id] = mergeCachedWithOverlay(row, null)
+            }
+
+            saveJobs()
 
             // Blocking runs last so it also covers overlay, bundled and feed entries.
             merged.values.filterNot { item ->
@@ -283,11 +506,24 @@ class CatalogRepository(
                     .thenByDescending { it.isCurated }
                     .thenBy { it.name.lowercase(Locale.ROOT) },
             )
-        }.flowOn(Dispatchers.Default)
+        }
+        return combine(listed, chosenBuilds, sizeChanges) { apps, chosen, _ -> apps.map { withAskedSize(withExtras(it, chosen[it.id])) } }
+            .flowOn(Dispatchers.Default)
+    }
+
+    private fun withExtras(item: HandsetAppItem, chosen: String?): HandsetAppItem {
+        val extra = extras[item.id] ?: return item
+        val usual = extra.choices.firstOrNull()
+        val known = item.copy(stars = extra.stars, notesUrl = extra.notes, patchChoices = extra.choices, patchKey = usual?.key.orEmpty(), needs = extra.needs, page = cachedDetails[item.id]?.officialSite.orEmpty())
+        val pick = extra.choices.firstOrNull { it.key == chosen }
+        return if (pick == null || pick == usual) known else known.withPatch(pick)
     }
 
     private fun buildFromOverlayOnly(ov: HandsetOverlay): HandsetAppItem {
         val tier = if (ov.trustTier == "UNOFFICIAL") TrustTier.UNOFFICIAL else TrustTier.VERIFIED_SOURCE
+        val job = if (tier == TrustTier.VERIFIED_SOURCE && planOf[ov.appId] == null) {
+            jobOf(ov.appId, ov.fallbackName, ov.fallbackSummary)
+        } else null
         return HandsetAppItem(
             id = ov.appId,
             name = ov.fallbackName,
@@ -301,7 +537,7 @@ class CatalogRepository(
             sizeLabel = "Varies",
             repoSlug = ov.fallbackRepo.lowercase(Locale.ROOT),
             downloadUrl = ov.fallbackUrl.ifBlank { "#" },
-            releaseKeyword = "",
+            fileMatch = "",
             screenshots = emptyList(),
             replaces = ov.replaces,
             replacesLabel = normalizeReplacesLabel(ov.replacesLabel),
@@ -310,7 +546,7 @@ class CatalogRepository(
             tradeoffLoss = ov.tradeoffLoss,
             trustTier = tier,
             signingFingerprint = ov.signingFingerprint,
-            savingsKey = ov.savingsKey,
+            savingsKey = resolveSavingsKey(ov.appId, ov.packageName, ov.replaces, tier, ov.fallbackSummary, job),
             shortCode = ov.shortCode,
             license = ov.license,
             permissionsNote = ov.permissionsNote,
@@ -331,7 +567,14 @@ class CatalogRepository(
                 row.name.contains("Mod", ignoreCase = true) -> TrustTier.UNOFFICIAL
             else -> TrustTier.VERIFIED_SOURCE
         }
-        val dynSwap = if (ov == null) DYNAMIC_APP_SWAPS[row.id] else null
+        val summary = ov?.fallbackSummary?.ifBlank { row.description } ?: row.description.ifBlank { "Community Android release." }
+        val replaces = ov?.replaces ?: emptyList()
+        // A patched build replaces the app it was made from, and that is already in its name.
+        val job = if (!isCartridge && tier == TrustTier.VERIFIED_SOURCE && (ov == null || planOf[row.id] == null)) {
+            jobOf(row.id, row.name, summary)
+        } else null
+        val dynSwap = if (ov != null) null else DYNAMIC_APP_SWAPS[row.id]
+            ?: job?.let { found -> (DYNAMIC_APP_SWAPS.values.firstOrNull { it.second == found.instead }?.first ?: return@let null) to found.instead }
         val storeCat = ov?.let { StoreCategory.fromId(it.handsetCategory) }
             ?: StoreCategory.mapCategory(row.category, row.name, row.description)
         val upCat = ov?.let { UpgradeCategory.fromId(it.upgradeCategory.ifBlank { it.handsetCategory }) }
@@ -346,7 +589,7 @@ class CatalogRepository(
             name = if (tier == TrustTier.UNOFFICIAL && !row.name.endsWith("*")) "${row.name}*" else row.name,
             packageName = row.packageName,
             author = row.author.ifBlank { ov?.fallbackAuthor.orEmpty() },
-            summary = ov?.fallbackSummary?.ifBlank { row.description } ?: row.description.ifBlank { "Community Android release." },
+            summary = summary,
             iconUrl = row.iconUrl.ifBlank { ov?.fallbackIconUrl.orEmpty() },
             category = storeCat,
             upgradeCategory = upCat,
@@ -354,9 +597,9 @@ class CatalogRepository(
             sizeLabel = row.size,
             repoSlug = row.repo.ifBlank { ov?.fallbackRepo.orEmpty() }.lowercase(Locale.ROOT),
             downloadUrl = row.downloadUrl.ifBlank { ov?.fallbackUrl ?: "#" },
-            releaseKeyword = row.releaseKeyword,
+            fileMatch = row.fileMatch,
             screenshots = emptyList(),
-            replaces = ov?.replaces ?: emptyList(),
+            replaces = replaces,
             replacesLabel = normalizedReplacesLabel,
             effort = ov?.let { EffortLevel.fromId(it.effort) } ?: EffortLevel.NEEDS_SIDELOAD,
             tradeoffGain = ov?.tradeoffGain ?: "Open / alternative Android release without Play Store lock-in.",
@@ -367,7 +610,7 @@ class CatalogRepository(
             },
             trustTier = tier,
             signingFingerprint = ov?.signingFingerprint.orEmpty(),
-            savingsKey = ov?.savingsKey ?: DYNAMIC_SAVINGS_KEYS[row.id],
+            savingsKey = resolveSavingsKey(row.id, row.packageName, replaces, tier, summary, job),
             shortCode = ov?.shortCode ?: "",
             license = ov?.license ?: if (tier == TrustTier.UNOFFICIAL) "Unofficial" else "FOSS / Public",
             permissionsNote = ov?.permissionsNote ?: "Inspect Android permissions during install.",
@@ -378,107 +621,73 @@ class CatalogRepository(
         )
     }
 
-    /**
-     * Fetches the catalog from `apps.json`, trying each mirror in turn.
-     */
-    suspend fun syncCatalogData(fullCatalog: Boolean = true): Result<Int> = withContext(Dispatchers.IO) {
-        refreshRemoteControls()
-        refreshVotes()
-        refreshAccepted()
-        runCatching {
-            val bytes = HttpClientProvider.fetchWithFailover(HttpClientProvider.MAIN_MIRRORS, "apps.json")
-            val catalogApps = json.decodeFromString<List<CatalogAppRecord>>(bytes.decodeToString())
-            val entities = catalogApps
-                .filter { it.platform.equals("Android", ignoreCase = true) || it.platform.isBlank() }
-                .map { a ->
-                    catalogDates[a.id] = a.addedAt to a.updatedAt
-                    val repo = when {
-                        !a.githubRepo.isNullOrBlank() -> a.githubRepo.lowercase(Locale.ROOT)
-                        !a.gitlabRepo.isNullOrBlank() -> a.gitlabRepo.lowercase(Locale.ROOT)
-                        !a.codebergRepo.isNullOrBlank() -> a.codebergRepo.lowercase(Locale.ROOT)
-                        else -> ""
-                    }
-                    if (a.screenshots.isNotEmpty() || a.description.isNotBlank() || a.officialSite.isNotBlank()) {
-                        // The pictures shipped with the app were checked; published ones may be dead.
-                        cachedDetails[a.id] = AppTierDetail(
-                            description = a.description,
-                            screenshots = bundledShots[a.id] ?: a.screenshots,
-                            officialSite = a.officialSite,
-                        )
-                    }
-                    CachedAppEntity(
-                        id = a.id,
-                        name = a.name,
-                        packageName = a.packageName,
-                        author = a.author,
-                        description = a.description,
-                        iconUrl = a.icon,
-                        category = a.category,
-                        version = a.latestVersion.ifBlank { a.version },
-                        size = a.size,
-                        repo = repo,
-                        downloadUrl = a.downloadUrl,
-                        releaseKeyword = a.releaseKeyword.orEmpty(),
-                    )
-                }
-            if (entities.isNotEmpty()) {
-                dao.replacePrimaryCatalog(entities)
-            }
-            entities.size
-        }.recoverCatching {
-            val indexBytes = HttpClientProvider.fetchWithFailover(HttpClientProvider.DATA_MIRRORS, "index.json")
-            val index = json.decodeFromString<CatalogIndex>(indexBytes.decodeToString())
-            val partBytes = index.part_bytes.coerceAtLeast(1)
-            val allParts = if (fullCatalog) {
-                (0 until 256).map { "%02x".format(it) }
-            } else {
-                overlays.map { CatalogDataPlane.partOf(it.appId, partBytes) }.distinct()
-            }
-            val collected = ArrayList<CachedAppEntity>(1800)
-            allParts.chunked(32).forEach { batch ->
-                collected.addAll(fetchPartsDecoded(batch))
-            }
-            if (collected.isNotEmpty()) {
-                dao.replacePrimaryCatalog(collected)
-            }
-            dao.getCachedApps().size.coerceAtLeast(bundledAsEntities.size)
-        }.recover {
-            bundledAsEntities.size
+    /** Brings the catalog up to date, see [Shelf]. Without a network the copy on the phone stays. */
+    suspend fun syncCatalogData(): Result<Int> = withContext(Dispatchers.IO) {
+        coroutineScope {
+            val deadHosts = ConcurrentHashMap.newKeySet<String>()
+            val controlsJob = async { refreshRemoteControls(deadHosts) }
+            val votesJob = async { refreshVotes(deadHosts) }
+            val acceptedJob = async { refreshAccepted(deadHosts) }
+            val swapDataJob = async { refreshSwapData(deadHosts) }
+            moveSavedIds()
+            // A list saved by 2.0.3 must not stay when the new one cannot be fetched yet.
+            if (!shelf.started) runCatching { showCatalog(shelf.copy()) }
+            val catalogResult = runCatching { showCatalog(shelf.refresh()) }.recover { bundledAsEntities.size }
+            controlsJob.await()
+            votesJob.await()
+            acceptedJob.await()
+            swapDataJob.await()
+            catalogResult
         }
     }
 
-    private suspend fun fetchPartsDecoded(parts: List<String>): List<CachedAppEntity> = coroutineScope {
-        val decoded = parts.map { part ->
-            async {
-                runCatching {
-                    val bin = HttpClientProvider.fetchWithFailover(
-                        HttpClientProvider.DATA_MIRRORS,
-                        CatalogDataPlane.catalogFile(part),
-                    )
-                    CatalogDataPlane.decodeCatalog(bin)
-                }.getOrDefault(emptyList())
-            }
-        }.awaitAll().flatten()
-
-        decoded
-            .filter { it.platform.equals("Android", ignoreCase = true) || it.platform == "Unknown" }
-            .map { app ->
-                CachedAppEntity(
-                    id = app.id,
-                    name = app.name,
-                    packageName = app.packageName,
-                    author = app.author,
-                    description = "",
-                    iconUrl = app.icon,
-                    category = app.category,
-                    version = app.version,
-                    size = app.size,
-                    repo = app.repo,
-                    downloadUrl = app.downloadUrl,
-                    releaseKeyword = app.releaseKeyword,
+    private suspend fun showCatalog(body: ByteArray): Int {
+        val entities = json.decodeFromString<List<CatalogAppRecord>>(body.decodeToString()).map { a ->
+            catalogDates[a.id] = a.addedAt to a.updatedAt
+            releaseFiles[a.id] = a.releaseAssets()
+            extras[a.id] = Extras(a.choices, a.notes, a.needs, a.stars)
+            if (a.screenshots.isNotEmpty() || a.description.isNotBlank() || a.officialSite.isNotBlank()) {
+                // The pictures shipped with the app were checked; published ones may be dead.
+                cachedDetails[a.id] = AppTierDetail(
+                    description = a.description,
+                    screenshots = bundledShots[a.id] ?: a.screenshots,
+                    officialSite = a.officialSite,
                 )
             }
+            CachedAppEntity(
+                id = a.id,
+                name = a.name,
+                packageName = a.packageName,
+                author = a.author,
+                description = a.description,
+                iconUrl = a.icon,
+                category = a.category,
+                version = a.version,
+                size = a.size,
+                repo = a.repo.lowercase(Locale.ROOT),
+                downloadUrl = a.downloadUrl,
+                fileMatch = a.fileMatch,
+            )
+        }
+        if (entities.isNotEmpty()) {
+            saveCatalogDates()
+            dao.replacePrimaryCatalog(entities)
+        }
+        return entities.size
     }
+
+    /** Plans and bookmarks saved by 2.0.3 and older keep working after an app got its new id. */
+    private suspend fun moveSavedIds() {
+        dao.savedIds().toSet().forEach { id -> renamedIds[id]?.let { dao.moveSavedId(id, it) } }
+    }
+
+    // Ids used up to 2.0.3 and what they are now.
+    private val renamedIds: Map<String, String> by lazy {
+        runCatching { loadAsset<Map<String, String>>("renamed.json") }.getOrDefault(emptyMap())
+    }
+
+    /** The id an app has now, for links shared from an older version. */
+    fun currentId(id: String): String = renamedIds[id] ?: id
 
     /** The app's own GitHub project. A rebuilt app's repository belongs to the builder, so it has none. */
     fun githubProject(app: HandsetAppItem): String? = app.repoSlug.takeIf { slug ->
@@ -487,7 +696,102 @@ class CatalogRepository(
     }
 
     suspend fun projectShots(app: HandsetAppItem): List<String> = withContext(Dispatchers.IO) {
-        githubProject(app)?.let { LinkPreview.shots(it) }.orEmpty()
+        val slug = if (app.repoSlug == DEFAULT_MORPHE_BUILDS_REPO) "" else app.repoSlug
+        LinkPreview.shotsFor(slug, app.downloadUrl, app.packageName).also { found ->
+            if (found.isNotEmpty()) {
+                val current = cachedDetails[app.id]
+                cachedDetails[app.id] = current?.copy(screenshots = found)
+                    ?: AppTierDetail(description = app.summary, screenshots = found)
+            }
+        }
+    }
+
+    /** What the newest release says it changed, or empty when it says nothing. Throws when nobody could be asked. */
+    suspend fun releaseNotes(app: HandsetAppItem): String = withContext(Dispatchers.IO) {
+        val tagged = Regex("^https://github\\.com/([^/]+/[^/]+)/releases/tag/(.+)$").find(app.notesUrl)
+        (tagged?.groupValues?.get(1) ?: githubProject(app))?.let { project ->
+            return@withContext githubNotes(project, tagged?.groupValues?.get(2).orEmpty(), app.version)
+        }
+        val onFdroid = "f-droid.org" in app.downloadUrl
+        val page = ReleaseLink.read(if (onFdroid) LinkHost.FDROID.address + app.packageName else app.downloadUrl)
+            ?.takeIf { it.host != LinkHost.GITHUB } ?: return@withContext ""
+        val asked = attempt { linkedRelease(page)?.entry?.notes.orEmpty() }
+        asked.getOrNull()?.ifEmpty { null }?.let { return@withContext it }
+        // F-Droid has notes only for some apps. Their GitHub projects often say more.
+        val project = if (!onFdroid) null else context.assets.open("known_apps.txt").bufferedReader().useLines { lines ->
+            lines.firstOrNull { it.startsWith("${app.packageName}\t") }?.substringAfterLast('\t')?.takeIf { it.count { c -> c == '/' } == 1 }
+        }
+        if (project != null) githubNotes(project, "", app.version) else asked.getOrThrow()
+    }
+
+    private suspend fun <T> attempt(block: suspend () -> T): Result<T> = runCatching { block() }.onFailure { if (it is CancellationException) throw it }
+
+    /** GitHub's API has an hourly limit and leaves pre-releases out. Its feed has neither, and some projects only keep a changelog file. */
+    private suspend fun githubNotes(project: String, tag: String, version: String): String {
+        val release = attempt {
+            val which = if (tag.isEmpty()) "latest" else "tags/$tag"
+            val text = HttpClientProvider.fetchAbsoluteText("https://api.github.com/repos/$project/releases/$which")
+            readableNotes(json.decodeFromString<JsonObject>(text)["body"]?.jsonPrimitive?.contentOrNull.orEmpty())
+        }
+        release.getOrNull()?.ifEmpty { null }?.let { return it }
+        val feed = attempt { feedNotes(HttpClientProvider.fetchAbsoluteText("https://github.com/$project/releases.atom"), tag, version) }
+        feed.getOrNull()?.ifEmpty { null }?.let { return it }
+        val log = attempt { changelogNotes(HttpClientProvider.fetchAbsoluteText("https://raw.githubusercontent.com/$project/HEAD/CHANGELOG.md"), version) }
+        // The store server's copy of a release can come without notes, so only the feed proves there are none.
+        return log.getOrNull()?.ifEmpty { null } ?: feed.getOrThrow()
+    }
+
+    // Sizes the catalog does not carry, kept on the phone so a page does not wait for them again.
+    private val sizesCache: File get() = File(context.filesDir, "sizes.json")
+    private val askedSizes: ConcurrentHashMap<String, AskedSize> by lazy {
+        ConcurrentHashMap(runCatching { json.decodeFromString<Map<String, AskedSize>>(sizesCache.readText()) }.getOrDefault(emptyMap()))
+    }
+    private val sizeChanges = MutableStateFlow(0)
+
+    private fun sizeKey(app: HandsetAppItem) = "${app.id} ${app.version} ${app.downloadUrl}"
+
+    private fun withAskedSize(app: HandsetAppItem): HandsetAppItem =
+        if (app.sizeLabel != "Varies") app else askedSizes[sizeKey(app)]?.let { app.copy(sizeLabel = sizeLabel(it.bytes)) } ?: app
+
+    @Synchronized
+    private fun keepSizes() {
+        val now = System.currentTimeMillis()
+        askedSizes.values.removeAll { it.isOlderThan(30, now) }
+        runCatching { writeAtomically(sizesCache, json.encodeToString<Map<String, AskedSize>>(askedSizes.toMap()).toByteArray()) }
+        sizeChanges.update { it + 1 }
+    }
+
+    /** Asks ahead for the sizes the catalog leaves out, so they are there when a page opens. */
+    suspend fun warmSizes() = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        val missing = observeAllApps().first().filter { app ->
+            val asked = askedSizes[sizeKey(app)]
+            !app.isFromPlay && if (asked == null) app.sizeLabel == "Varies" else asked.isOlderThan(7, now)
+        }
+        // shortcut: 30 a start, because GitHub answers 60 questions an hour; the rest follow at the next start.
+        val lanes = Semaphore(3)
+        val found = coroutineScope {
+            missing.take(30).map { app -> async { lanes.withPermit { askSize(app) } } }.awaitAll()
+        }
+        if (found.any { it > 0 }) keepSizes()
+    }
+
+    /** How big the download of [app] is, as its server says. Empty when it does not. */
+    suspend fun downloadSize(app: HandsetAppItem): String = withContext(Dispatchers.IO) {
+        askedSizes[sizeKey(app)]?.let { return@withContext sizeLabel(it.bytes) }
+        val size = askSize(app)
+        if (size > 0) keepSizes()
+        sizeLabel(size)
+    }
+
+    private suspend fun askSize(app: HandsetAppItem): Long {
+        val file = resolveBestApk(app).getOrNull() ?: return 0L
+        val bytes = if (file.parts.isNotEmpty()) file.parts.sumOf { it.sizeBytes } else file.sizeBytes
+        val size = if (bytes > 0) bytes else runCatching {
+            HttpClientProvider.client.head(file.downloadUrl).headers["Content-Length"]?.toLongOrNull()
+        }.getOrNull() ?: 0L
+        if (size > 0) askedSizes[sizeKey(app)] = AskedSize(size, System.currentTimeMillis())
+        return size
     }
 
     /** Earlier releases that carry an APK for this phone. Throws when GitHub cannot be asked. */
@@ -502,39 +806,17 @@ class CatalogRepository(
                 CandidateAsset(name, o["size"]?.jsonPrimitive?.content?.toLongOrNull() ?: 0L, url)
             }.orEmpty()
             val tag = release["tag_name"]?.jsonPrimitive?.content ?: return@olderOf null
-            pickBestApkAsset(assets, app.releaseKeyword)?.let { best ->
+            pickBestApkAsset(assets, app.fileMatch)?.let { best ->
                 ResolvedReleaseAsset(tag, best.name, best.url, best.size, best.abiLabel, "GitHub Releases", older = true)
             }
         }
     }
 
-    /**
-     * Loads app description and screenshots from detail shards or cached catalog entries.
-     */
-    suspend fun fetchAppDetail(appId: String): AppTierDetail? = withContext(Dispatchers.IO) {
+    /** Description and screenshots, as the catalog carries them. */
+    fun fetchAppDetail(appId: String): AppTierDetail? {
         val local = cachedDetails[appId]
-        val remote = runCatching {
-            val path = CatalogDataPlane.detailPath(appId)
-            val bytes = HttpClientProvider.fetchWithFailover(HttpClientProvider.DATA_MIRRORS, path)
-            val obj = json.decodeFromString<JsonObject>(bytes.decodeToString())
-            val elem = obj[appId] ?: return@runCatching null
-            json.decodeFromJsonElement<AppTierDetail>(elem)
-        }.getOrNull()
-
-        val shipped = bundledShots[appId]
-        when {
-            remote != null && shipped != null -> remote.copy(
-                screenshots = shipped,
-                officialSite = remote.officialSite.ifBlank { local?.officialSite.orEmpty() },
-            )
-            remote != null && remote.screenshots.isNotEmpty() -> remote
-            remote != null && local != null -> remote.copy(
-                screenshots = local.screenshots,
-                officialSite = remote.officialSite.ifBlank { local.officialSite },
-            )
-            remote != null -> remote
-            else -> local
-        }
+        val shipped = bundledShots[appId] ?: return local
+        return local?.copy(screenshots = shipped) ?: AppTierDetail(screenshots = shipped)
     }
 
     /**
@@ -620,11 +902,11 @@ class CatalogRepository(
         }
     }
 
-    suspend fun fetchPrompts(): List<Prompt> = withContext(Dispatchers.IO) {
+    /** Null when the server cannot be reached, which is not the same as having nothing to say. */
+    suspend fun fetchPrompts(): PromptFeed? = withContext(Dispatchers.IO) {
         runCatching {
-            val bytes = HttpClientProvider.fetchWithFailover(ownerFiles, "prompts.json")
-            json.decodeFromString<PromptFeed>(bytes.decodeToString()).prompts
-        }.getOrDefault(emptyList())
+            json.decodeFromString<PromptFeed>(ownerFile("prompts.json"))
+        }.getOrNull()
     }
 
     /**
@@ -691,7 +973,7 @@ class CatalogRepository(
         sizeLabel = "2.7 MB",
         repoSlug = HANDSET_STORE_REPO,
         downloadUrl = "https://github.com/$HANDSET_STORE_REPO/releases/latest",
-        releaseKeyword = "apk",
+        fileMatch = "apk",
         screenshots = emptyList(),
         replaces = emptyList(),
         replacesLabel = "Play Store",
@@ -709,38 +991,109 @@ class CatalogRepository(
     )
 
     /**
-     * Tier 1: O(installed apps) update check via `versions/<pp>.bin`, plus a direct
-     * live check against GitHub Releases for `app.handset.store` itself.
+     * The version each of these apps should have. The catalog is as old as its last build, so each app's own project is
+     * asked too, unless that was done in the last [askAgainMs].
      */
-    suspend fun checkLatestVersions(appIds: List<String>): Map<String, String> = withContext(Dispatchers.IO) {
-        if (appIds.isEmpty()) return@withContext emptyMap()
-        val parts = appIds.map { CatalogDataPlane.partOf(it, 1) }.distinct()
-        val out = HashMap<String, String>()
+    suspend fun checkLatestVersions(appIds: Collection<String>, askAgainMs: Long = 0): Map<String, String> = withContext(Dispatchers.IO) {
+        val wanted = appIds.toSet()
+        val listed = observeAllApps().first().filter { it.id in wanted }
+        val out = ConcurrentHashMap<String, String>()
+        val turns = Semaphore(8)
         coroutineScope {
-            val selfDeferred = if (HANDSET_STORE_APP_ID in appIds) {
-                async { fetchSelfUpdateRelease() }
-            } else {
-                null
+            if (HANDSET_STORE_APP_ID in wanted) {
+                launch { attempt { fetchSelfUpdateRelease() }.getOrNull()?.versionTag?.takeIf { it.isNotBlank() }?.let { out[HANDSET_STORE_APP_ID] = it } }
             }
-            val maps = parts.map { part ->
-                async {
-                    runCatching {
-                        val bytes = HttpClientProvider.fetchWithFailover(
-                            HttpClientProvider.DATA_MIRRORS,
-                            CatalogDataPlane.versionsFile(part),
-                        )
-                        CatalogDataPlane.decodeVersions(bytes)
-                    }.getOrDefault(emptyMap())
-                }
-            }.awaitAll()
-            maps.forEach { out.putAll(it) }
-            selfDeferred?.await()?.let { selfRel ->
-                if (selfRel.versionTag.isNotBlank()) {
-                    out[HANDSET_STORE_APP_ID] = selfRel.versionTag
-                }
+            for (app in listed) {
+                if (app.id == HANDSET_STORE_APP_ID) continue
+                launch { out[app.id] = turns.withPermit { askNewest(app, askAgainMs) }?.versionTag ?: app.version }
             }
         }
         out
+    }
+
+    /** The release that is newer than the catalog's, or null. Asks the project unless that was done in the last [askAgainMs]. */
+    suspend fun askNewest(app: HandsetAppItem, askAgainMs: Long): ResolvedReleaseAsset? = withContext(Dispatchers.IO) {
+        val key = buildKey(app)
+        val now = System.currentTimeMillis()
+        if (now - (newestAsked[key] ?: 0) !in 0 until askAgainMs) {
+            attempt { newestOf(app) }.onSuccess { found ->
+                newestAsked[key] = now
+                if (found != null) newest[key] = found
+            }
+        }
+        newest[key]
+    }
+
+    /** [app] with the version and size its project offers now, for its page. */
+    suspend fun current(app: HandsetAppItem): HandsetAppItem {
+        val found = askNewest(app, PAGE_ASKS_AGAIN_MS) ?: return app
+        val bytes = found.sizeBytes.takeIf { it > 0 } ?: withContext(Dispatchers.IO) {
+            attempt { HttpClientProvider.client.head(found.downloadUrl).headers["Content-Length"]?.toLongOrNull() }.getOrNull() ?: 0L
+        }
+        return app.copy(version = found.versionTag, sizeLabel = sizeLabel(bytes))
+    }
+
+    // Every file of a release found that way, by the address of the one for this phone.
+    private val newestFiles = ConcurrentHashMap<String, List<CandidateAsset>>()
+    private val newest = ConcurrentHashMap<String, ResolvedReleaseAsset>()
+    private val newestAsked = ConcurrentHashMap<String, Long>()
+
+    // The address changes with the catalog and with the maker someone picked, and the file with the processor.
+    private fun buildKey(app: HandsetAppItem) = "${app.id} ${app.downloadUrl} ${abiPreference.id}"
+
+    /** What an app's project has released since the catalog was made. Null when there is nothing newer for this phone. */
+    // shortcut: apps whose files never change address (tag "all") wait for the catalog, compare file dates if people miss those
+    private suspend fun newestOf(app: HandsetAppItem): ResolvedReleaseAsset? {
+        val link = app.downloadUrl
+        val repo = app.repoSlug.trim().lowercase(Locale.ROOT)
+        val file = link.substringAfterLast('/').substringBefore('?')
+        fun picked(version: String?, assets: List<CandidateAsset>, keyword: String, host: String): ResolvedReleaseAsset? {
+            val best = pickBestApkAsset(assets, keyword)?.takeIf { it.abiLabel != "other-abi" } ?: return null
+            val name = version ?: versionNow(app.version, file, best.name) ?: return null
+            newestFiles[best.url] = assets
+            return ResolvedReleaseAsset(name, best.name, best.url, best.size, best.abiLabel, host)
+        }
+        val found = when {
+            link.contains("f-droid.org", ignoreCase = true) -> resolveFromFdroid(app.packageName)
+            repo.count { it == '/' } != 1 -> null
+            repo == DEFAULT_MORPHE_BUILDS_REPO -> patchedName(file)?.let { name ->
+                newestPatched()[name]?.let { picked(it.version, it.files, name, "GitHub Releases") }
+            }
+            link.startsWith("https://github.com/") -> {
+                val was = tagIn(link)
+                val tag = runInterruptible { newestGithubTag(repo) }
+                if (was.isEmpty() || tag.isEmpty() || tag == was) null else runInterruptible { fetchGithubReleaseByHtml(repo, tag) }?.let { (_, assets) ->
+                    picked(versionNow(app.version, was, tag), assets, app.fileMatch, "GitHub Releases")
+                }
+            }
+            link.startsWith("https://gitlab.com/") || link.startsWith("https://codeberg.org/") ->
+                resolveFromHostApi(repo, app.fileMatch, null, link)?.let { best ->
+                    (versionNow(app.version, tagIn(link), best.versionTag) ?: versionNow(app.version, file, best.assetName))?.let { best.copy(versionTag = it) }
+                }
+            else -> null
+        }
+        return found?.takeIf { DeviceScannerEngine.computeUpdateState(it.versionTag, app.version).first }
+    }
+
+    /** GitHub sends "latest" on to the release's own page. Following it has no hourly limit, unlike the API. */
+    private fun newestGithubTag(repo: String): String {
+        val request = okhttp3.Request.Builder().url("https://github.com/$repo/releases/latest").head().build()
+        return HttpClientProvider.downloadOkHttpClient.newCall(request).execute().use { reply ->
+            check(reply.isSuccessful || reply.code == 404) { "HTTP ${reply.code} for $repo" }
+            tagIn(reply.request.url.toString())
+        }
+    }
+
+    private val patchedLock = Mutex()
+    private var patched: Pair<Long, Map<String, Patched>> = 0L to emptyMap()
+
+    // One list for all the patched apps, so apps checked together share it.
+    private suspend fun newestPatched(): Map<String, Patched> = patchedLock.withLock {
+        val now = System.currentTimeMillis()
+        if (now - patched.first !in 0 until 60_000L) {
+            patched = now to json.decodeFromString<PatchedIndex>(HttpClientProvider.fetchPublicText(PATCHED_INDEX)).newest()
+        }
+        patched.second
     }
 
     private fun isRollingBuildRepo(repo: String): Boolean {
@@ -763,6 +1116,12 @@ class CatalogRepository(
             if (app.id == HANDSET_STORE_APP_ID || app.packageName == HANDSET_STORE_PACKAGE) {
                 fetchSelfUpdateRelease()?.let { return@runCatching it }
             }
+            // The file behind the version the app's page and the update list show.
+            if (abiOverride == null) newest[buildKey(app)]?.let { return@runCatching it }
+
+            if (app.isFromPlay) {
+                return@runCatching play.release(app.packageName)?.files?.first() ?: error("Google Play has no file of ${app.name} for this phone")
+            }
 
             val effectiveAbi = abiOverride ?: abiPreference
             val directApk = if (
@@ -782,6 +1141,11 @@ class CatalogRepository(
             }
 
             val rawRepo = app.repoSlug.trim().lowercase(Locale.ROOT)
+            if (app.downloadUrl.contains("f-droid.org", ignoreCase = true) && app.packageName.isNotBlank()) {
+                if (directApk != null) return@runCatching directApk
+                resolveFromFdroid(app.packageName)?.let { return@runCatching it }
+                error("No compatible APK found on F-Droid for ${app.name}")
+            }
             // The catalog picks the NullForge build. Its newest release may be a beta, or not hold this app.
             if (rawRepo == DEFAULT_MORPHE_BUILDS_REPO && directApk != null) {
                 return@runCatching directApk
@@ -792,7 +1156,7 @@ class CatalogRepository(
                 rawRepo
             }
             val rolling = repo.isNotEmpty() && isRollingBuildRepo(repo)
-            if (repo == DEFAULT_MORPHE_BUILDS_REPO && ReleaseAssetNames.isBlankKeyword(app.releaseKeyword)) {
+            if (repo == DEFAULT_MORPHE_BUILDS_REPO && ReleaseAssetNames.isBlankKeyword(app.fileMatch)) {
                 return@runCatching directApk ?: error("No verified build for ${app.name} yet")
             }
 
@@ -804,7 +1168,7 @@ class CatalogRepository(
             if (repo.isNotEmpty()) {
                 // For rolling daily repos (Morphe / rvb) or updates, live host prevents stale 404 tags.
                 if (preferFreshRelease || rolling) {
-                    val hostFirst = resolveFromHostApi(repo, app.releaseKeyword, effectiveAbi, app.downloadUrl)
+                    val hostFirst = resolveFromHostApi(repo, app.fileMatch, effectiveAbi, app.downloadUrl)
                     if (hostFirst != null) {
                         return@runCatching hostFirst.copy(
                             fallbackDownloadUrl = hostFirst.fallbackDownloadUrl.ifBlank { directApk?.downloadUrl.orEmpty() },
@@ -812,57 +1176,27 @@ class CatalogRepository(
                     }
                 }
 
-                // Try Tier 3 releases/<h1/h2>.json (fast CDN, no GitHub API rate limit)
-                val tier3 = runCatching {
-                    val path = CatalogDataPlane.releasesPath(repo)
-                    val bytes = HttpClientProvider.fetchWithFailover(HttpClientProvider.DATA_MIRRORS, path)
-                    val bucket = json.decodeFromString<JsonObject>(bytes.decodeToString())
-                    val entryElem = bucket[repo] ?: return@runCatching null
-                    json.decodeFromJsonElement<ReleaseBucketEntry>(entryElem)
-                }.getOrNull()
-
-                var tier3Resolved: ResolvedReleaseAsset? = null
-                if (tier3 != null && tier3.r.isNotEmpty()) {
-                    val release = tier3.r.firstOrNull { it.p == 0 } ?: tier3.r.first()
-                    val repoPrefix = tier3.p.ifEmpty { "https://github.com/$repo/releases/download/" }
-                    val base = CatalogDataPlane.releaseBase(repoPrefix, release.t, release.b)
-                    val best = pickBestApkAsset(
-                        assets = release.a.map {
-                            CandidateAsset(
-                                name = it.n,
-                                size = it.s,
-                                url = CatalogDataPlane.assetUrl(base, it.n, it.u),
-                            )
-                        },
-                        keyword = app.releaseKeyword,
-                        abiOverride = effectiveAbi,
+                // The catalog names the files, so most downloads start without asking GitHub first.
+                val listed = releaseFiles[app.id]
+                val saved = listed?.let { pickBestApkAsset(it, app.fileMatch, effectiveAbi) }?.let { best ->
+                    ResolvedReleaseAsset(
+                        versionTag = app.version,
+                        assetName = best.name,
+                        downloadUrl = best.url,
+                        sizeBytes = best.size,
+                        abiMatch = best.abiLabel,
+                        hostLabel = hostLabelFor(best.url),
+                        fallbackDownloadUrl = directApk?.downloadUrl.orEmpty(),
                     )
-                    if (best != null) {
-                        tier3Resolved = ResolvedReleaseAsset(
-                            versionTag = release.t,
-                            assetName = best.name,
-                            downloadUrl = best.url,
-                            sizeBytes = best.size,
-                            abiMatch = best.abiLabel,
-                            hostLabel = hostLabelFor(best.url),
-                            fallbackDownloadUrl = directApk?.downloadUrl.orEmpty(),
-                        )
-                    }
-                }
+                } ?: directApk.takeIf { listed != null }
 
-                if (!preferFreshRelease && !rolling && tier3Resolved != null) {
-                    return@runCatching tier3Resolved
-                }
-
-                // Direct Host API fallback (GitHub API + un-ratelimited HTML / GitLab / Codeberg)
                 if (!preferFreshRelease && !rolling) {
-                    val hostResolved = resolveFromHostApi(repo, app.releaseKeyword, effectiveAbi, app.downloadUrl)
-                    if (hostResolved != null) {
-                        return@runCatching hostResolved
-                    }
+                    if (saved != null) return@runCatching saved
+                    // Not in the catalog (a cartridge, for example), so the host has to say.
+                    resolveFromHostApi(repo, app.fileMatch, effectiveAbi, app.downloadUrl)?.let { return@runCatching it }
                 }
-                if (tier3Resolved != null) {
-                    return@runCatching tier3Resolved
+                if (saved != null) {
+                    return@runCatching saved
                 }
             }
 
@@ -870,9 +1204,9 @@ class CatalogRepository(
                 return@runCatching directApk
             }
 
-            // F-Droid Package API fallback when package name exists
+            // F-Droid fallback when the package name is known
             if (app.packageName.isNotBlank() && app.repoSlug.isBlank()) {
-                val fdroidResolved = resolveFromFdroidApi(app.packageName)
+                val fdroidResolved = resolveFromFdroid(app.packageName)
                 if (fdroidResolved != null) {
                     return@runCatching fdroidResolved
                 }
@@ -891,8 +1225,8 @@ class CatalogRepository(
             return@withContext listOfNotNull(fetchSelfUpdateRelease())
         }
         val rawRepo = app.repoSlug.trim().lowercase(Locale.ROOT)
-        // One pinned build, so there is no architecture to choose.
-        if (rawRepo == DEFAULT_MORPHE_BUILDS_REPO) {
+        // One pinned build or F-Droid package, so there is no architecture to choose.
+        if (rawRepo == DEFAULT_MORPHE_BUILDS_REPO || app.downloadUrl.contains("f-droid.org", ignoreCase = true)) {
             return@withContext emptyList()
         }
         val repo = if (rawRepo.isEmpty() || rawRepo in RETIRED_BUILD_REPOS) {
@@ -903,7 +1237,7 @@ class CatalogRepository(
         if (repo.isEmpty()) {
             return@withContext emptyList()
         }
-        if (repo == DEFAULT_MORPHE_BUILDS_REPO && ReleaseAssetNames.isBlankKeyword(app.releaseKeyword)) {
+        if (repo == DEFAULT_MORPHE_BUILDS_REPO && ReleaseAssetNames.isBlankKeyword(app.fileMatch)) {
             return@withContext emptyList()
         }
 
@@ -912,98 +1246,49 @@ class CatalogRepository(
 
         // Rolling build repos replace tags daily; resolve live host first so ABI picker never offers 404 URLs.
         if (rolling) {
-            val liveFirst = resolveVariantsFromHostApi(repo, app.releaseKeyword, deviceAbis)
+            val liveFirst = resolveVariantsFromHostApi(repo, app.fileMatch, deviceAbis, app.downloadUrl)
             if (liveFirst.isNotEmpty()) {
                 return@withContext liveFirst
             }
         }
 
-        val tier3 = runCatching {
-            val path = CatalogDataPlane.releasesPath(repo)
-            val bytes = HttpClientProvider.fetchWithFailover(HttpClientProvider.DATA_MIRRORS, path)
-            val bucket = json.decodeFromString<JsonObject>(bytes.decodeToString())
-            val entryElem = bucket[repo] ?: return@runCatching null
-            json.decodeFromJsonElement<ReleaseBucketEntry>(entryElem)
-        }.getOrNull()
-
-        if (tier3 != null && tier3.r.isNotEmpty()) {
-            val release = tier3.r.firstOrNull { it.p == 0 } ?: tier3.r.first()
-            val repoPrefix = tier3.p.ifEmpty { "https://github.com/$repo/releases/download/" }
-            val base = CatalogDataPlane.releaseBase(repoPrefix, release.t, release.b)
-            val ranked = rankApkAssets(
-                assets = release.a.map {
-                    CandidateAsset(
-                        name = it.n,
-                        size = it.s,
-                        url = CatalogDataPlane.assetUrl(base, it.n, it.u),
-                    )
-                },
-                keyword = app.releaseKeyword,
-                abiPreference = AbiChoice.AUTO,
-                deviceAbis = deviceAbis,
-            )
-            if (ranked.isNotEmpty()) {
-                return@withContext ranked.map { asset ->
-                    ResolvedReleaseAsset(
-                        versionTag = release.t,
-                        assetName = asset.name,
-                        downloadUrl = asset.url,
-                        sizeBytes = asset.size,
-                        abiMatch = asset.abiLabel,
-                        hostLabel = hostLabelFor(asset.url),
-                    )
-                }
+        val newer = newest[buildKey(app)]
+        val listed = if (newer == null) releaseFiles[app.id] else newestFiles[newer.downloadUrl] ?: return@withContext listOf(newer)
+        if (listed != null) {
+            return@withContext rankApkAssets(listed, app.fileMatch, AbiChoice.AUTO, deviceAbis).map { asset ->
+                ResolvedReleaseAsset(
+                    versionTag = newer?.versionTag ?: app.version,
+                    assetName = asset.name,
+                    downloadUrl = asset.url,
+                    sizeBytes = asset.size,
+                    abiMatch = asset.abiLabel,
+                    hostLabel = hostLabelFor(asset.url),
+                )
             }
         }
 
-        val hostVariants = resolveVariantsFromHostApi(repo, app.releaseKeyword, deviceAbis)
+        val hostVariants = resolveVariantsFromHostApi(repo, app.fileMatch, deviceAbis, app.downloadUrl)
         if (hostVariants.isNotEmpty()) {
             return@withContext hostVariants
         }
         emptyList()
     }
 
-    private fun fetchGithubLatestByHtml(repo: String): Pair<String, List<CandidateAsset>>? {
-        return runCatching {
-            val latestReq = okhttp3.Request.Builder()
-                .url("https://github.com/$repo/releases/latest")
-                .header("User-Agent", "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36")
-                .build()
-            val finalUrl = HttpClientProvider.downloadOkHttpClient.newCall(latestReq).execute().use { resp ->
-                if (!resp.isSuccessful) return@runCatching null
-                resp.request.url.toString()
-            }
-            val tag = finalUrl.trimEnd('/').substringAfterLast('/', "")
-            if (tag.isBlank() || tag == "latest" || tag == "releases") return@runCatching null
-
-            val expReq = okhttp3.Request.Builder()
-                .url("https://github.com/$repo/releases/expanded_assets/$tag")
-                .header("User-Agent", "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36")
-                .build()
-            val html = HttpClientProvider.downloadOkHttpClient.newCall(expReq).execute().use { resp ->
-                if (!resp.isSuccessful) return@runCatching null
-                resp.body?.string().orEmpty()
-            }
-            if (html.isBlank()) return@runCatching null
-
-            val hrefRegex = Regex("""href="([^"]+\.apk)"""", RegexOption.IGNORE_CASE)
-            val seen = HashSet<String>()
-            val assets = hrefRegex.findAll(html).mapNotNull { m ->
-                val rawHref = m.groupValues[1]
-                val fullUrl = if (rawHref.startsWith("http")) rawHref else "https://github.com$rawHref"
-                if (!seen.add(fullUrl)) return@mapNotNull null
-                val name = fullUrl.substringAfterLast('/').substringBefore('?')
-                CandidateAsset(name = name, size = 0L, url = fullUrl)
-            }.toList()
-            if (assets.isEmpty()) null else tag to assets
-        }.getOrNull()
-    }
+    private fun fetchGithubReleaseByHtml(repo: String, wantedTag: String = ""): Pair<String, List<CandidateAsset>>? =
+        runCatching { GithubPage.release(repo, wantedTag) }.getOrNull()?.takeIf { it.second.isNotEmpty() }
 
     private suspend fun resolveVariantsFromHostApi(
         repo: String,
         keyword: String,
         deviceAbis: List<String>,
+        link: String = "",
     ): List<ResolvedReleaseAsset> {
+        if (link.startsWith("https://gitlab.com/")) {
+            return resolveVariantsFromGitlabRepo(repo, keyword, deviceAbis)
+        }
+        if (link.startsWith("https://codeberg.org/")) {
+            return resolveVariantsFromCodebergRepo(repo, keyword, deviceAbis)
+        }
         runCatching {
             val ghText = HttpClientProvider.fetchAbsoluteText("https://api.github.com/repos/$repo/releases/latest")
             val ghObj = json.decodeFromString<JsonObject>(ghText)
@@ -1023,7 +1308,7 @@ class CatalogRepository(
             }
         }
         // Un-ratelimited HTML fallback when GitHub API hits 403 rate limit or latest is pre-release
-        fetchGithubLatestByHtml(repo)?.let { (tag, assets) ->
+        fetchGithubReleaseByHtml(repo)?.let { (tag, assets) ->
             val ranked = rankApkAssets(assets, keyword, AbiChoice.AUTO, deviceAbis)
             if (ranked.isNotEmpty()) {
                 return ranked.map { best ->
@@ -1031,6 +1316,15 @@ class CatalogRepository(
                 }
             }
         }
+        return resolveVariantsFromCodebergRepo(repo, keyword, deviceAbis)
+            .ifEmpty { resolveVariantsFromGitlabRepo(repo, keyword, deviceAbis) }
+    }
+
+    private suspend fun resolveVariantsFromCodebergRepo(
+        repo: String,
+        keyword: String,
+        deviceAbis: List<String>,
+    ): List<ResolvedReleaseAsset> {
         runCatching {
             val cbText = HttpClientProvider.fetchAbsoluteText("https://codeberg.org/api/v1/repos/$repo/releases/latest")
             val cbObj = json.decodeFromString<JsonObject>(cbText)
@@ -1050,6 +1344,63 @@ class CatalogRepository(
             }
         }
         return emptyList()
+    }
+
+    private suspend fun resolveVariantsFromGitlabRepo(
+        repo: String,
+        keyword: String,
+        deviceAbis: List<String>,
+    ): List<ResolvedReleaseAsset> {
+        gitlabReleaseAssets(repo)?.let { (tag, assets) ->
+            val ranked = rankApkAssets(assets, keyword, AbiChoice.AUTO, deviceAbis)
+            if (ranked.isNotEmpty()) {
+                return ranked.map { best ->
+                    ResolvedReleaseAsset(tag, best.name, best.url, best.size, best.abiLabel, "GitLab Releases")
+                }
+            }
+        }
+        return emptyList()
+    }
+
+    private suspend fun gitlabReleaseAssets(repo: String): Pair<String, List<CandidateAsset>>? = runCatching {
+        val encoded = repo.replace("/", "%2F")
+        val glText = HttpClientProvider.fetchAbsoluteText("https://gitlab.com/api/v4/projects/$encoded/releases")
+        val arr = json.decodeFromString<JsonArray>(glText)
+        val rel = arr.firstOrNull()?.jsonObject ?: return@runCatching null
+        (rel["tag_name"]?.jsonPrimitive?.content ?: "latest") to gitlabAssets(repo, rel)
+    }.getOrNull()
+
+    private suspend fun gitlabAssets(repo: String, rel: JsonObject): List<CandidateAsset> {
+        val links = rel["assets"]?.jsonObject?.get("links")?.jsonArray.orEmpty()
+        val fromLinks = links.mapNotNull { el ->
+            val o = el.jsonObject
+            val u = o["direct_asset_url"]?.jsonPrimitive?.content
+                ?: o["url"]?.jsonPrimitive?.content
+                ?: return@mapNotNull null
+            // The link's label can be anything, such as "Download".
+            val fileName = u.substringAfterLast('/').substringBefore('?')
+            val label = o["name"]?.jsonPrimitive?.content ?: fileName
+            CandidateAsset(if (fileName.endsWith(".apk", ignoreCase = true) && !label.endsWith(".apk", ignoreCase = true)) fileName else label, 0L, u)
+        }
+        if (fromLinks.any { it.name.endsWith(".apk", ignoreCase = true) || it.url.contains(".apk", ignoreCase = true) }) {
+            return fromLinks
+        }
+        val desc = rel["description"]?.jsonPrimitive?.content.orEmpty()
+        val inNotes = Regex("""\(([^)\s"']+\.apk)\)""", RegexOption.IGNORE_CASE).findAll(desc).map { it.groupValues[1] }.toList()
+        // Files attached to the notes are served under the project's number, not its name.
+        val base = if (inNotes.any { it.startsWith("/uploads/") }) {
+            val project = json.decodeFromString<JsonObject>(
+                HttpClientProvider.fetchAbsoluteText("https://gitlab.com/api/v4/projects/${repo.replace("/", "%2F")}"),
+            )
+            "https://gitlab.com/-/project/${project["id"]?.jsonPrimitive?.content}"
+        } else {
+            "https://gitlab.com/$repo"
+        }
+        val fromDesc = inNotes.map { raw ->
+            val fullUrl = if (raw.startsWith("http")) raw else "$base/${raw.trimStart('/')}"
+            CandidateAsset(fullUrl.substringAfterLast('/'), 0L, fullUrl)
+        }
+        return fromLinks + fromDesc
     }
 
     private suspend fun resolveFromHostApi(
@@ -1088,7 +1439,7 @@ class CatalogRepository(
         }
 
         // Un-ratelimited GitHub HTML fallback when API hits 403 rate limit
-        fetchGithubLatestByHtml(repo)?.let { (tag, htmlAssets) ->
+        fetchGithubReleaseByHtml(repo)?.let { (tag, htmlAssets) ->
             pickBestApkAsset(htmlAssets, keyword, abiOverride)?.let { best ->
                 return ResolvedReleaseAsset(tag, best.name, best.url, best.size, best.abiLabel, "GitHub Releases")
             }
@@ -1120,24 +1471,9 @@ class CatalogRepository(
         keyword: String,
         abiOverride: AbiChoice? = null,
     ): ResolvedReleaseAsset? {
-        runCatching {
-            val encoded = repo.replace("/", "%2F")
-            val glText = HttpClientProvider.fetchAbsoluteText("https://gitlab.com/api/v4/projects/$encoded/releases")
-            val arr = json.decodeFromString<kotlinx.serialization.json.JsonArray>(glText)
-            val rel = arr.firstOrNull()?.jsonObject ?: return@runCatching null
-            val tag = rel["tag_name"]?.jsonPrimitive?.content ?: "latest"
-            val links = rel["assets"]?.jsonObject?.get("links")?.jsonArray.orEmpty()
-            val glAssets = links.mapNotNull { el ->
-                val o = el.jsonObject
-                val u = o["direct_asset_url"]?.jsonPrimitive?.content
-                    ?: o["url"]?.jsonPrimitive?.content
-                    ?: return@mapNotNull null
-                val n = o["name"]?.jsonPrimitive?.content ?: u.substringAfterLast('/')
-                CandidateAsset(n, 0L, u)
-            }
-            pickBestApkAsset(glAssets, keyword, abiOverride)?.let { best ->
-                return ResolvedReleaseAsset(tag, best.name, best.url, best.size, best.abiLabel, "GitLab Releases")
-            }
+        val (tag, glAssets) = gitlabReleaseAssets(repo) ?: return null
+        pickBestApkAsset(glAssets, keyword, abiOverride)?.let { best ->
+            return ResolvedReleaseAsset(tag, best.name, best.url, best.size, best.abiLabel, "GitLab Releases")
         }
         return null
     }
@@ -1227,22 +1563,168 @@ class CatalogRepository(
         }
     }
 
-    private suspend fun resolveFromFdroidApi(packageName: String): ResolvedReleaseAsset? = runCatching {
-        val text = HttpClientProvider.fetchAbsoluteText("https://f-droid.org/api/v1/packages/$packageName")
-        val obj = json.decodeFromString<JsonObject>(text)
-        val verCode = obj["suggestedVersionCode"]?.jsonPrimitive?.content ?: return@runCatching null
-        val verName = obj["packages"]?.jsonArray?.firstOrNull()?.jsonObject
-            ?.get("versionName")?.jsonPrimitive?.content ?: verCode
-        val apkName = "${packageName}_$verCode.apk"
-        ResolvedReleaseAsset(
-            versionTag = verName,
-            assetName = apkName,
-            downloadUrl = "https://f-droid.org/repo/$apkName",
-            sizeBytes = 0L,
-            abiMatch = "universal",
-            hostLabel = "F-Droid Official",
+    private suspend fun resolveFromFdroid(packageName: String): ResolvedReleaseAsset? =
+        runCatching { FdroidPage.read(packageName)?.file }.getOrNull()
+
+    /**
+     * The release behind a link someone tapped, or null when it has no APK for this phone.
+     * Fails when the page could not be read.
+     */
+    suspend fun linkedRelease(link: ReleaseLink, preReleases: Boolean = false, fileHas: String = ""): LinkedRelease? = withContext(Dispatchers.IO) {
+        coroutineScope {
+            // Reading the catalog takes a moment on a cold start, so the site is asked at the same time.
+            val catalog = async { observeAllApps().first { it.isNotEmpty() } }
+            // Some projects publish their files only on F-Droid.
+            releaseBehind(link, catalog, preReleases, fileHas) ?: link.takeIf { fileHas.isEmpty() }?.onFdroid(catalog.await())?.let { page ->
+                releaseBehind(page, catalog)?.let { LinkedRelease(it.entry.copy(id = link.id), it.files) }
+            }
+        }
+    }
+
+    /** What the store itself knows about a link, without asking anyone. */
+    suspend fun listedBehind(link: ReleaseLink): HandsetAppItem? =
+        withContext(Dispatchers.IO) {
+            val apps = observeAllApps().first { it.isNotEmpty() }
+            link.listedIn(apps) ?: if (link.host != LinkHost.GITHUB) null else {
+                // The store takes some apps from F-Droid, whose list also names their GitHub projects.
+                val packages = context.assets.open("known_apps.txt").bufferedReader().useLines { Sideloaded.packagesOf(link.project, it) }
+                apps.filter { it.packageName in packages && it.trustTier != TrustTier.UNOFFICIAL && !it.id.startsWith("radar:") }.singleOrNull()
+            }
+        }
+
+    /** Matches files on the phone with the apps of F-Droid and IzzyOnDroid, using only the list shipped with the app. */
+    // shortcut: versions are as old as this release, publish the list beside prices.json when that hides too many updates
+    suspend fun sideloaded(looksAfter: Set<String>): SideloadReport = withContext(Dispatchers.IO) {
+        val apps = DeviceScannerEngine.fromFiles(context).filter { it.packageName != HANDSET_STORE_PACKAGE }
+        context.assets.open("known_apps.txt").bufferedReader().useLines { Sideloaded.match(apps, looksAfter, it) }
+    }
+
+    /** The same app on F-Droid or IzzyOnDroid, for when Google Play will not give it. */
+    suspend fun onOpenShelf(packageName: String): ReleaseLink? = withContext(Dispatchers.IO) {
+        listOf(LinkHost.FDROID, LinkHost.IZZY).firstOrNull { host ->
+            runCatching { if (host == LinkHost.IZZY) FdroidPage.readIzzy(packageName) else FdroidPage.read(packageName) }
+                .onFailure { if (it is CancellationException) throw it }.getOrNull() != null
+        }?.let { ReleaseLink(it, packageName) }
+    }
+
+    private suspend fun releaseBehind(
+        link: ReleaseLink,
+        catalog: Deferred<List<HandsetAppItem>>,
+        preReleases: Boolean = false,
+        fileHas: String = "",
+    ): LinkedRelease? {
+        if (link.host == LinkHost.PLAY) return play.release(link.project)
+        if (link.host.byPackage) {
+            val page = (if (link.host == LinkHost.IZZY) FdroidPage.readIzzy(link.project) else FdroidPage.read(link.project))
+                ?: return null
+            val listed = link.listedIn(catalog.await())
+            return LinkedRelease(
+                RadarRepoEntity(
+                    id = link.id,
+                    name = listed?.name ?: page.name.ifBlank { link.project },
+                    author = link.host.label,
+                    repoUrl = link.source,
+                    packageName = link.project,
+                    latestVersion = page.file.versionTag,
+                    sizeLabel = page.sizeLabel,
+                    downloadUrl = page.file.downloadUrl,
+                    iconUrl = listed?.iconUrl ?: page.icon,
+                    description = page.about,
+                    notes = page.news,
+                ),
+                listOf(page.file),
+            )
+        }
+
+        val release: JsonObject?
+        val tag: String
+        val files: List<CandidateAsset>
+        val releases = runCatching { releasesOf(link, preReleases) }.getOrElse { problem ->
+            // GitHub's hourly limit for people without an account. The page itself still answers, without notes or sizes.
+            if (link.host != LinkHost.GITHUB) throw problem
+            null
+        }
+        val listed = link.listedIn(catalog.await())
+        val keyword = listed?.fileMatch.orEmpty()
+        fun wanted(all: List<CandidateAsset>) = if (fileHas.isEmpty()) all else all.filter { it.name.contains(fileHas, ignoreCase = true) }
+        if (releases != null) {
+            val fitting = releases.firstNotNullOfOrNull { candidate ->
+                runnable(wanted(assetsOf(link, candidate)), link, keyword).takeIf { it.isNotEmpty() }?.let { candidate to it }
+            } ?: return null
+            release = fitting.first
+            files = fitting.second
+            tag = release["tag_name"]?.jsonPrimitive?.content.orEmpty()
+        } else {
+            val (name, assets) = fetchGithubReleaseByHtml(link.project, link.tag) ?: error("Could not read the release")
+            release = null
+            tag = name
+            files = runnable(wanted(assets), link, keyword).ifEmpty { return null }
+        }
+        return LinkedRelease(
+            RadarRepoEntity(
+                id = link.id,
+                name = listed?.name ?: link.name,
+                author = link.project.substringBefore('/'),
+                repoUrl = link.source,
+                packageName = listed?.packageName.orEmpty(),
+                latestVersion = tag,
+                sizeLabel = sizeLabel(files.first().size),
+                downloadUrl = files.first().url,
+                iconUrl = listed?.iconUrl ?: link.icon,
+                includePreReleases = preReleases || release?.get("prerelease")?.jsonPrimitive?.content == "true",
+                assetFilter = fileHas,
+                notes = readableNotes(((release?.get("body") ?: release?.get("description")) as? JsonPrimitive)?.contentOrNull.orEmpty()),
+            ),
+            files.map { ResolvedReleaseAsset(tag, it.name, it.url, it.size, it.abiLabel, "${link.host.label} Releases", older = link.tag.isNotEmpty()) },
         )
-    }.getOrNull()
+    }
+
+    /** The release a link names, or the newest ones. Pre-releases come last unless they are asked for. */
+    private suspend fun releasesOf(link: ReleaseLink, preReleases: Boolean): List<JsonObject> {
+        val api = when (link.host) {
+            LinkHost.GITLAB -> "https://gitlab.com/api/v4/projects/${link.project.replace("/", "%2F")}/releases"
+            LinkHost.CODEBERG -> "https://codeberg.org/api/v1/repos/${link.project}/releases"
+            else -> "https://api.github.com/repos/${link.project}/releases"
+        }
+        if (link.tag.isEmpty()) {
+            val some = if (link.host == LinkHost.CODEBERG) "limit=10" else "per_page=10"
+            return json.decodeFromString<JsonArray>(HttpClientProvider.fetchAbsoluteText("$api?$some")).map { it.jsonObject }
+                .sortedBy { !preReleases && it["prerelease"]?.jsonPrimitive?.content == "true" }
+        }
+        val one = if (link.host == LinkHost.GITLAB) "$api/${inAddress(link.tag)}" else "$api/tags/${inAddress(link.tag)}"
+        return listOf(json.decodeFromString<JsonObject>(HttpClientProvider.fetchAbsoluteText(one)))
+    }
+
+    private suspend fun assetsOf(link: ReleaseLink, release: JsonObject): List<CandidateAsset> =
+        if (link.host == LinkHost.GITLAB) {
+            gitlabAssets(link.project, release)
+        } else {
+            release["assets"]?.jsonArray?.mapNotNull { element ->
+                val o = element.jsonObject
+                val name = o["name"]?.jsonPrimitive?.content ?: return@mapNotNull null
+                val url = o["browser_download_url"]?.jsonPrimitive?.content ?: return@mapNotNull null
+                CandidateAsset(name, o["size"]?.jsonPrimitive?.content?.toLongOrNull() ?: 0L, url)
+            }.orEmpty()
+        }
+
+    /**
+     * The APKs of a release this phone can run. First comes the file the link names, or else the one the store
+     * installs for this app, or else the most open build of those named after the project, as some releases carry a second app.
+     */
+    private fun runnable(assets: List<CandidateAsset>, link: ReleaseLink, keyword: String): List<CandidateAsset> {
+        val cpus = Build.SUPPORTED_ABIS.toSet() + "universal"
+        fun best(list: List<CandidateAsset>, word: String = "") = pickBestApkAsset(list, word)?.takeIf { it.abiLabel in cpus }
+        fun mostOpen(list: List<CandidateAsset>) =
+            list.groupBy { flavorRank(it.name, link.name) }.toSortedMap().values.firstNotNullOfOrNull { best(it) }
+        val project = SwapFinder.plain(link.name)
+        val first = best(assets.filter { it.name == link.file })
+            ?: keyword.takeIf { it.isNotBlank() && it != "apk" }?.let { best(assets, it) }
+            ?: mostOpen(assets.filter { project in SwapFinder.plain(it.name) })
+            ?: mostOpen(assets) ?: return emptyList()
+        return (listOf(first) + assets.mapNotNull { best(listOf(it)) }).distinctBy { it.name }
+    }
+
+    suspend fun addToPlan(appIds: List<String>) = dao.insertPlanItems(appIds.map { PlanItemEntity(appId = it) })
 
     private fun pickBestApkAsset(
         assets: List<CandidateAsset>,
@@ -1278,7 +1760,8 @@ class CatalogRepository(
             }
             dao.clearCartridgeApps(feed.name)
             val entities = feed.apps.map { a ->
-                val repo = a.githubRepo ?: a.gitlabRepo ?: a.codebergRepo ?: ""
+                // Older cartridges name the project only by its page.
+                val repo = a.repo.ifBlank { a.officialSite.substringAfter("https://github.com/", "").split('/').take(2).joinToString("/") }
                 CachedAppEntity(
                     id = "${feed.name}:${a.id.ifBlank { a.packageName }}",
                     name = a.name,
@@ -1287,11 +1770,11 @@ class CatalogRepository(
                     description = a.description,
                     iconUrl = a.icon,
                     category = a.category,
-                    version = a.latestVersion.ifBlank { a.version },
+                    version = a.version,
                     size = a.size,
                     repo = repo.lowercase(Locale.ROOT),
                     downloadUrl = a.downloadUrl,
-                    releaseKeyword = a.releaseKeyword.orEmpty(),
+                    fileMatch = a.fileMatch,
                     cartridgeName = feed.name,
                 )
             }
@@ -1325,12 +1808,19 @@ class CatalogRepository(
         val abiLabel: String = "universal",
     )
 
+    private fun CatalogAppRecord.releaseAssets(): List<CandidateAsset> = files.map { file ->
+        CandidateAsset(file.name, file.bytes, file.url.ifEmpty { downloadUrl.substringBeforeLast('/') + "/" + file.name })
+    }
+
     companion object {
+        private val DATES_LOCK = Any()
         const val HANDSET_STORE_APP_ID = "handset-store"
         const val HANDSET_STORE_PACKAGE = "app.handset.store"
         const val HANDSET_STORE_REPO = "sunraku-dev7/handset-store"
         const val DEFAULT_SELF_UPDATE_FALLBACK_URL = "https://handset-catalog.handset-store.workers.dev/handset-store-latest.apk"
         const val DEFAULT_MORPHE_BUILDS_REPO = "nullcpy/rvb"
+        private const val PAGE_ASKS_AGAIN_MS = 10 * 60_000L
+        private const val PATCHED_INDEX = "https://raw.githubusercontent.com/nullcpy/nullcpy.github.io/main/data.json"
         /** Build sources the store no longer uses. Catalogs published or cached earlier can still name them. */
         val RETIRED_BUILD_REPOS = setOf(
             "sunrakudev7/handset-builds",
@@ -1340,46 +1830,46 @@ class CatalogRepository(
         )
 
         private val EXCLUDED_APP_IDS: Set<String> = setOf(
-            "disney-plus-revanced",
-            "prime-video-revanced",
-            "crunchyroll-revanced",
-            "twitch-revanced",
+            "disney-plus-morphe",
+            "prime-video-morphe",
+            "crunchyroll-morphe",
+            "twitch-morphe",
         )
 
         private val RECOMMENDED_IDS: Set<String> = setOf(
             // Media, music, and reading picks
-            "youtube-revanced", "yt-music-revanced", "newpipe", "outertune", "metrolist",
+            "youtube-morphe", "youtube-music-morphe", "newpipe", "outertune", "metrolist",
             "spotube", "simpmusic", "auxio", "antennapod", "seal",
-            "stremio-android", "cloudstream", "watchwave", "findroid", "jellyfin-android", "kodi",
-            "dantotsu", "aniyomi", "xtra",
-            "lightroom-revanced", "strava-revanced", "hevy-revanced", "duolingo-revanced",
-            "photomath-revanced", "opentracks", "fitotrack", "loop-habit-tracker",
+            "cloudstream", "watchwave", "findroid", "jellyfin-android", "kodi",
+            "anikku", "kazumi", "xtra",
+            "adobe-lightroom-morphe", "duolingo-morphe",
+            "runnerup", "flexify", "fitotrack", "loop-habit-tracker",
             // Social and privacy tools
-            "instagram-piko", "facebook-revanced", "messenger-revanced",
-            "twitter-revanced", "reddit-revanced", "tiktok-revanced",
-            "discord-revanced", "purrfectsnap", "telegram-revanced", "nekogram",
-            "bluesky", "mastodon", "pachli", "session",
-            "proton-vpn", "bitwarden", "aegis-authenticator", "keepassdx",
-            "rethink-app", "trucaller-revanced", "spamblocker", "fossify-contacts", "signal-android",
+            "instagram-morphe", "facebook-morphe", "messenger-morphe",
+            "twitter-morphe", "reddit-morphe", "tiktok-morphe",
+            "discord-morphe", "telegram-reseam",
+            "bluesky", "mastodon", "tusky", "session",
+            "proton-vpn-morphe", "bitwarden", "aegis-authenticator", "keepassdx",
+            "rethink-app", "truecaller-morphe", "spamblocker", "fossify-contacts", "signal-android",
             // DeGoogle -> Morphe / top replacements
-            "google-photos-revanced", "io.ente.photos.independent", "proton-mail-revanced", "thunderbird-android",
-            "google-keyboard", "brave", "cromite", "organic-maps", "osmand", "nextcloud", "rtranslator",
+            "google-photos-morphe", "ente-photos", "proton-mail-morphe", "thunderbird-android",
+            "googlekeyboard-morphe", "brave-browser", "cromite", "organic-maps", "osmand", "nextcloud", "rtranslator",
             // Customization -> Morphe Pro launchers & icons first, then FOSS launchers
-            "smart-launcher-revanced", "niagara-revanced", "nova-launcher-revanced",
-            "icon-revanced", "app.lawnchair", "kvaesitso", "breezy-weather", "colorblendr",
+            "smart-launcher-6-morphe", "niagara-launcher-morphe", "nova-launcher-morphe",
+            "lawnchair", "kvaesitso", "breezy-weather", "colorblendr",
             // Utilities -> Morphe Pro utilities first, then Sheet FOSS picks
-            "wps-office", "camscanner-revanced", "soild-explorer-revanced", "fx-file-explorer-indrastorms", "rar-revanced",
-            "ticktick-revanced", "xodo-revanced", "tasker-revanced", "macrodroid-revanced",
-            "oss-documentscanner", "pocketpal-ai", "cashew", "tasks-org", "super-productivity",
+            "wps-office-morphe", "camscanner-morphe", "solid-explorer-morphe", "rar-morphe",
+            "ticktick-morphe", "xodo-morphe", "tasker-morphe", "macrodroid-morphe",
+            "oss-documentscanner", "pocketpal-ai", "my-expenses", "tasks-org", "super-productivity",
             "mj-pdf", "librera-reader", "koreader", "logseq", "markor", "joplin", "saber", "standard-notes",
             "amaze-file-manager", "material-files", "sd-maid-se", "fossify-gallery", "localsend", "syncthing-android",
             "rustdesk", "gadgetbridge", "feeder", "readyou", "vlc",
             // Open Source
-            "obtainium", "aurora-store", "microG-re", "morphe", "droid-ify", "neo-store", "accrescent", "shizuku", "upm",
+            "obtainium", "aurora-store", "microg-re", "morphe", "droid-ify", "neo-store", "accrescent", "shizuku",
             // AI & Trending Gems
-            "rikkahub", "imagetoolbox", "book-story", "capyreader", "mpvex", "streamyfin", "vivi-music", "kreate", "pixelplay",
+            "rikkahub", "image-toolbox", "book-s-story", "capy-reader", "mpvex", "streamyfin", "vivi-music", "kreate", "pixelplayer",
             // Privacy extras
-            "pinterest-morphe", "stratum", "ente-auth", "keyguard", "shizuwall", "ironfox",
+            "pinterest-morphe", "stratum", "shizuwall", "ironfox",
         )
 
         private fun normalizeReplacesLabel(raw: String): String = when (raw.trim()) {
@@ -1394,32 +1884,27 @@ class CatalogRepository(
 
         private val DYNAMIC_APP_SWAPS: Map<String, Pair<UpgradeCategory, String>> = mapOf(
             // DeGoogle
-            "brave" to (UpgradeCategory.DEGOOGLE to "Chrome"),
+            "brave-browser" to (UpgradeCategory.DEGOOGLE to "Chrome"),
             "ironfox" to (UpgradeCategory.DEGOOGLE to "Chrome"),
-            "com.duckduckgo.mobile.android" to (UpgradeCategory.DEGOOGLE to "Chrome"),
-            "elixer-browser" to (UpgradeCategory.DEGOOGLE to "Chrome"),
+            "duckduckgo-privacy-browser" to (UpgradeCategory.DEGOOGLE to "Chrome"),
             "weblibre" to (UpgradeCategory.DEGOOGLE to "Chrome"),
-            "proton-mail-revanced" to (UpgradeCategory.DEGOOGLE to "Gmail"),
+            "proton-mail-morphe" to (UpgradeCategory.DEGOOGLE to "Gmail"),
             "fairemail" to (UpgradeCategory.DEGOOGLE to "Gmail"),
-            "google-photos-revanced" to (UpgradeCategory.DEGOOGLE to "Google Photos"),
-            "app.alextran.immich" to (UpgradeCategory.DEGOOGLE to "Google Photos"),
-            "google-keyboard" to (UpgradeCategory.DEGOOGLE to "Gboard"),
+            "google-photos-morphe" to (UpgradeCategory.DEGOOGLE to "Google Photos"),
+            "immich" to (UpgradeCategory.DEGOOGLE to "Google Photos"),
+            "googlekeyboard-morphe" to (UpgradeCategory.DEGOOGLE to "Gboard"),
             "heliboard" to (UpgradeCategory.DEGOOGLE to "Gboard"),
-            "heli-board" to (UpgradeCategory.DEGOOGLE to "Gboard"),
-            "heliboardl" to (UpgradeCategory.DEGOOGLE to "Gboard"),
+            "leantype-keyboard" to (UpgradeCategory.DEGOOGLE to "Gboard"),
             "florisboard" to (UpgradeCategory.DEGOOGLE to "Gboard"),
             "thumb-key" to (UpgradeCategory.DEGOOGLE to "Gboard"),
-            "mapy-revanced" to (UpgradeCategory.DEGOOGLE to "Google Maps"),
             "rtranslator" to (UpgradeCategory.DEGOOGLE to "Google Translate"),
             "firefox-translator" to (UpgradeCategory.DEGOOGLE to "Google Translate"),
             "cryptomator" to (UpgradeCategory.DEGOOGLE to "Google Drive"),
-            "immich" to (UpgradeCategory.DEGOOGLE to "Google Photos"),
 
             // Cancel Subscriptions (Morphe recommended first, then alternatives!)
-            "libre-tube" to (UpgradeCategory.SUBSCRIPTIONS_MEDIA to "YouTube"),
+            "libretube" to (UpgradeCategory.SUBSCRIPTIONS_MEDIA to "YouTube"),
             "noutube" to (UpgradeCategory.SUBSCRIPTIONS_MEDIA to "YouTube"),
             "ytdlnis" to (UpgradeCategory.SUBSCRIPTIONS_MEDIA to "YouTube"),
-            "grayjay" to (UpgradeCategory.SUBSCRIPTIONS_MEDIA to "YouTube"),
             "outertune" to (UpgradeCategory.SUBSCRIPTIONS_MEDIA to "Spotify"),
             "metrolist" to (UpgradeCategory.SUBSCRIPTIONS_MEDIA to "Spotify"),
             "archivetune" to (UpgradeCategory.SUBSCRIPTIONS_MEDIA to "Spotify"),
@@ -1429,154 +1914,113 @@ class CatalogRepository(
             "musify" to (UpgradeCategory.SUBSCRIPTIONS_MEDIA to "Spotify"),
             "vivi-music" to (UpgradeCategory.SUBSCRIPTIONS_MEDIA to "Spotify"),
             "auxio" to (UpgradeCategory.SUBSCRIPTIONS_MEDIA to "Poweramp & Audio"),
-            "pixelplay" to (UpgradeCategory.SUBSCRIPTIONS_MEDIA to "Poweramp & Audio"),
-            "symphony" to (UpgradeCategory.SUBSCRIPTIONS_MEDIA to "Poweramp & Audio"),
-            "retro-music-player" to (UpgradeCategory.SUBSCRIPTIONS_MEDIA to "Poweramp & Audio"),
+            "pixelplayer" to (UpgradeCategory.SUBSCRIPTIONS_MEDIA to "Poweramp & Audio"),
+            "retro-music" to (UpgradeCategory.SUBSCRIPTIONS_MEDIA to "Poweramp & Audio"),
             "chocola" to (UpgradeCategory.SUBSCRIPTIONS_MEDIA to "Poweramp & Audio"),
             "antennapod" to (UpgradeCategory.SUBSCRIPTIONS_MEDIA to "Audible & Podcasts"),
             "podaura" to (UpgradeCategory.SUBSCRIPTIONS_MEDIA to "Audible & Podcasts"),
-            "transistor" to (UpgradeCategory.SUBSCRIPTIONS_MEDIA to "Audible & Podcasts"),
             "voice" to (UpgradeCategory.SUBSCRIPTIONS_MEDIA to "Audible & Podcasts"),
-            "stremio-android" to (UpgradeCategory.SUBSCRIPTIONS_MEDIA to "Netflix & Streaming"),
             "findroid" to (UpgradeCategory.SUBSCRIPTIONS_MEDIA to "Netflix & Streaming"),
-            "afinity" to (UpgradeCategory.SUBSCRIPTIONS_MEDIA to "Netflix & Streaming"),
             "streamyfin" to (UpgradeCategory.SUBSCRIPTIONS_MEDIA to "Netflix & Streaming"),
-            "m3uandroid" to (UpgradeCategory.SUBSCRIPTIONS_MEDIA to "Netflix & Streaming"),
             "kodi" to (UpgradeCategory.SUBSCRIPTIONS_MEDIA to "Netflix & Streaming"),
             "vlc" to (UpgradeCategory.SUBSCRIPTIONS_MEDIA to "Netflix & Streaming"),
             "mpvex" to (UpgradeCategory.SUBSCRIPTIONS_MEDIA to "Netflix & Streaming"),
-            "mpvkt" to (UpgradeCategory.SUBSCRIPTIONS_MEDIA to "Netflix & Streaming"),
             "nextplayer" to (UpgradeCategory.SUBSCRIPTIONS_MEDIA to "Netflix & Streaming"),
             "nuvio" to (UpgradeCategory.SUBSCRIPTIONS_MEDIA to "Netflix & Streaming"),
             "cloudstream" to (UpgradeCategory.SUBSCRIPTIONS_MEDIA to "Netflix & Streaming"),
-            "dantotsu" to (UpgradeCategory.SUBSCRIPTIONS_MEDIA to "Crunchyroll & Anime"),
-            "aniyomi" to (UpgradeCategory.SUBSCRIPTIONS_MEDIA to "Crunchyroll & Anime"),
             "mihon" to (UpgradeCategory.SUBSCRIPTIONS_MEDIA to "Crunchyroll & Anime"),
-            "kotatsu" to (UpgradeCategory.SUBSCRIPTIONS_MEDIA to "Crunchyroll & Anime"),
             "xtra" to (UpgradeCategory.SUBSCRIPTIONS_MEDIA to "Twitch"),
-            "lightroom-revanced" to (UpgradeCategory.SUBSCRIPTIONS_MEDIA to "Lightroom"),
-            "strava-revanced" to (UpgradeCategory.SUBSCRIPTIONS_MEDIA to "Strava & Fitness"),
-            "hevy-revanced" to (UpgradeCategory.SUBSCRIPTIONS_MEDIA to "Strava & Fitness"),
-            "opentracks" to (UpgradeCategory.SUBSCRIPTIONS_MEDIA to "Strava & Fitness"),
+            "adobe-lightroom-morphe" to (UpgradeCategory.SUBSCRIPTIONS_MEDIA to "Lightroom"),
             "fitotrack" to (UpgradeCategory.SUBSCRIPTIONS_MEDIA to "Strava & Fitness"),
             "runnerup" to (UpgradeCategory.SUBSCRIPTIONS_MEDIA to "Strava & Fitness"),
-            "drip" to (UpgradeCategory.SUBSCRIPTIONS_MEDIA to "Strava & Fitness"),
             "gadgetbridge" to (UpgradeCategory.SUBSCRIPTIONS_MEDIA to "Strava & Fitness"),
-            "calistree-revanced" to (UpgradeCategory.SUBSCRIPTIONS_MEDIA to "Strava & Fitness"),
-            "macrofactor-revanced" to (UpgradeCategory.SUBSCRIPTIONS_MEDIA to "Strava & Fitness"),
-            "duolingo-revanced" to (UpgradeCategory.SUBSCRIPTIONS_MEDIA to "Duolingo"),
-            "photomath-revanced" to (UpgradeCategory.SUBSCRIPTIONS_MEDIA to "Duolingo"),
-            "mimo-revanced" to (UpgradeCategory.SUBSCRIPTIONS_MEDIA to "Duolingo"),
+            "duolingo-morphe" to (UpgradeCategory.SUBSCRIPTIONS_MEDIA to "Duolingo"),
 
             // Privacy (Mainstream Piko/Morphe social apps + vaults/trackers/VPN)
-            "instagram-piko" to (UpgradeCategory.PRIVACY to "Instagram"),
-            "facebook-revanced" to (UpgradeCategory.PRIVACY to "Facebook"),
-            "nobook" to (UpgradeCategory.PRIVACY to "Facebook"),
-            "messenger-revanced" to (UpgradeCategory.PRIVACY to "Messenger"),
-            "twitter-revanced" to (UpgradeCategory.PRIVACY to "X / Twitter"),
+            "instagram-morphe" to (UpgradeCategory.PRIVACY to "Instagram"),
+            "facebook-morphe" to (UpgradeCategory.PRIVACY to "Facebook"),
+            "messenger-morphe" to (UpgradeCategory.PRIVACY to "Messenger"),
+            "twitter-morphe" to (UpgradeCategory.PRIVACY to "X / Twitter"),
             "bluesky" to (UpgradeCategory.PRIVACY to "X / Twitter"),
             "mastodon" to (UpgradeCategory.PRIVACY to "X / Twitter"),
             "pachli" to (UpgradeCategory.PRIVACY to "X / Twitter"),
-            "reddit-revanced" to (UpgradeCategory.PRIVACY to "Reddit"),
-            "ml.docilealligator.infinityforreddit" to (UpgradeCategory.PRIVACY to "Reddit"),
+            "reddit-morphe" to (UpgradeCategory.PRIVACY to "Reddit"),
+            "infinity-for-reddit" to (UpgradeCategory.PRIVACY to "Reddit"),
             "pinterest-morphe" to (UpgradeCategory.PRIVACY to "Pinterest"),
-            "tiktok-revanced" to (UpgradeCategory.PRIVACY to "TikTok"),
-            "discord-revanced" to (UpgradeCategory.PRIVACY to "Discord"),
-            "purrfectsnap" to (UpgradeCategory.PRIVACY to "Snapchat"),
-            "telegram-revanced" to (UpgradeCategory.PRIVACY to "Telegram"),
+            "tiktok-morphe" to (UpgradeCategory.PRIVACY to "TikTok"),
+            "discord-morphe" to (UpgradeCategory.PRIVACY to "Discord"),
+            "telegram-reseam" to (UpgradeCategory.PRIVACY to "Telegram"),
             "nekogram" to (UpgradeCategory.PRIVACY to "Telegram"),
-            "trucaller-revanced" to (UpgradeCategory.PRIVACY to "Truecaller"),
+            "truecaller-morphe" to (UpgradeCategory.PRIVACY to "Truecaller"),
             "spamblocker" to (UpgradeCategory.PRIVACY to "Truecaller"),
-            "keepassxc" to (UpgradeCategory.PRIVACY to "Password Manager"),
             "2fas-android" to (UpgradeCategory.PRIVACY to "Google Authenticator"),
-            "ente-auth" to (UpgradeCategory.PRIVACY to "Google Authenticator"),
             "stratum" to (UpgradeCategory.PRIVACY to "Google Authenticator"),
-            "keyguard" to (UpgradeCategory.PRIVACY to "Password Manager"),
             "keepassdx" to (UpgradeCategory.PRIVACY to "Password Manager"),
-            "iyps" to (UpgradeCategory.PRIVACY to "Password Manager"),
             "flauth" to (UpgradeCategory.PRIVACY to "Google Authenticator"),
             "adaway" to (UpgradeCategory.PRIVACY to "App Trackers"),
             "dnsnet" to (UpgradeCategory.PRIVACY to "App Trackers"),
             "shizuwall" to (UpgradeCategory.PRIVACY to "App Trackers"),
-            "wgtunnel" to (UpgradeCategory.PRIVACY to "Ad-Filled Free VPNs"),
-            "proton-vpn" to (UpgradeCategory.PRIVACY to "Ad-Filled Free VPNs"),
-            "signal-foss" to (UpgradeCategory.PRIVACY to "WhatsApp / Chat"),
-            "voyager" to (UpgradeCategory.PRIVACY to "Reddit"),
+            "proton-vpn-morphe" to (UpgradeCategory.PRIVACY to "Ad-Filled Free VPNs"),
             "redreader" to (UpgradeCategory.PRIVACY to "Reddit"),
             "nora" to (UpgradeCategory.PRIVACY to "Instagram"),
             "signal-android" to (UpgradeCategory.PRIVACY to "WhatsApp / Chat"),
             "session" to (UpgradeCategory.PRIVACY to "WhatsApp / Chat"),
-            "io.element.android.x" to (UpgradeCategory.PRIVACY to "WhatsApp / Chat"),
+            "element-x" to (UpgradeCategory.PRIVACY to "WhatsApp / Chat"),
 
             // Open Source
             "shizustore" to (UpgradeCategory.OPEN_SOURCE to "Google Play Store"),
             "droid-ify" to (UpgradeCategory.OPEN_SOURCE to "Google Play Store"),
             "neo-store" to (UpgradeCategory.OPEN_SOURCE to "Google Play Store"),
             "accrescent" to (UpgradeCategory.OPEN_SOURCE to "Google Play Store"),
-            "repo-store" to (UpgradeCategory.OPEN_SOURCE to "Google Play Store"),
             "morphe" to (UpgradeCategory.OPEN_SOURCE to "Patch Managers"),
-            "upm" to (UpgradeCategory.OPEN_SOURCE to "Patch Managers"),
-            "urv-manager" to (UpgradeCategory.OPEN_SOURCE to "Patch Managers"),
+            "universal-patch-manager" to (UpgradeCategory.OPEN_SOURCE to "Patch Managers"),
 
             // Customization (Smart Launcher Morphe, Niagara Morphe, Nova Morphe, Icon Pack Studio Morphe...)
-            "smart-launcher-revanced" to (UpgradeCategory.CUSTOMIZATION to "Smart Launcher"),
-            "nova-launcher-revanced" to (UpgradeCategory.CUSTOMIZATION to "Nova Launcher"),
-            "niagara-revanced" to (UpgradeCategory.CUSTOMIZATION to "Niagara Launcher"),
+            "smart-launcher-6-morphe" to (UpgradeCategory.CUSTOMIZATION to "Smart Launcher"),
+            "nova-launcher-morphe" to (UpgradeCategory.CUSTOMIZATION to "Nova Launcher"),
+            "niagara-launcher-morphe" to (UpgradeCategory.CUSTOMIZATION to "Niagara Launcher"),
             "olauncher" to (UpgradeCategory.CUSTOMIZATION to "OEM Home Launcher"),
             "escape-launcher" to (UpgradeCategory.CUSTOMIZATION to "OEM Home Launcher"),
-            "app.olauncher" to (UpgradeCategory.CUSTOMIZATION to "OEM Home Launcher"),
             "fossify-launcher" to (UpgradeCategory.CUSTOMIZATION to "OEM Home Launcher"),
             "victoria-launcher" to (UpgradeCategory.CUSTOMIZATION to "OEM Home Launcher"),
             "lawnicons" to (UpgradeCategory.CUSTOMIZATION to "Noisy OEM Icons"),
-            "icon-revanced" to (UpgradeCategory.CUSTOMIZATION to "Noisy OEM Icons"),
             "weathermaster" to (UpgradeCategory.CUSTOMIZATION to "Ad-Filled Weather"),
-            "ventusky-revanced" to (UpgradeCategory.CUSTOMIZATION to "Ad-Filled Weather"),
+            "ventusky-morphe" to (UpgradeCategory.CUSTOMIZATION to "Ad-Filled Weather"),
             "colorblendr" to (UpgradeCategory.CUSTOMIZATION to "System Styling"),
             "smartspacer" to (UpgradeCategory.CUSTOMIZATION to "System Styling"),
             "wall-you" to (UpgradeCategory.CUSTOMIZATION to "System Styling"),
             "paperize" to (UpgradeCategory.CUSTOMIZATION to "System Styling"),
 
             // Utilities (WPS Office Morphe + Libreon, CamScanner Morphe, Solid Explorer Morphe, RAR Morphe, TickTick Morphe...)
-            "wps-office" to (UpgradeCategory.UTILITIES to "WPS Office"),
+            "wps-office-morphe" to (UpgradeCategory.UTILITIES to "WPS Office"),
             "libreon" to (UpgradeCategory.UTILITIES to "WPS Office"),
             "fadocx" to (UpgradeCategory.UTILITIES to "WPS Office"),
-            "camscanner-revanced" to (UpgradeCategory.UTILITIES to "CamScanner / Adobe Scan"),
-            "document-scanner-morphe" to (UpgradeCategory.UTILITIES to "CamScanner / Adobe Scan"),
+            "camscanner-morphe" to (UpgradeCategory.UTILITIES to "CamScanner / Adobe Scan"),
             "openscan" to (UpgradeCategory.UTILITIES to "CamScanner / Adobe Scan"),
             "fairscan" to (UpgradeCategory.UTILITIES to "CamScanner / Adobe Scan"),
-            "oss-docscan" to (UpgradeCategory.UTILITIES to "CamScanner / Adobe Scan"),
             "makeacopy" to (UpgradeCategory.UTILITIES to "CamScanner / Adobe Scan"),
-            "scanly" to (UpgradeCategory.UTILITIES to "CamScanner / Adobe Scan"),
-            "soild-explorer-revanced" to (UpgradeCategory.UTILITIES to "Solid / File Explorers"),
-            "fx-file-explorer-indrastorms" to (UpgradeCategory.UTILITIES to "Solid / File Explorers"),
+            "solid-explorer-morphe" to (UpgradeCategory.UTILITIES to "Solid / File Explorers"),
             "amaze-file-manager" to (UpgradeCategory.UTILITIES to "Solid / File Explorers"),
             "material-files" to (UpgradeCategory.UTILITIES to "Solid / File Explorers"),
-            "prism-files" to (UpgradeCategory.UTILITIES to "Solid / File Explorers"),
             "gander" to (UpgradeCategory.UTILITIES to "Solid / File Explorers"),
-            "rar-revanced" to (UpgradeCategory.UTILITIES to "WinRAR / Archives"),
-            "ticktick-revanced" to (UpgradeCategory.UTILITIES to "TickTick & Tasks"),
+            "rar-morphe" to (UpgradeCategory.UTILITIES to "WinRAR / Archives"),
+            "ticktick-morphe" to (UpgradeCategory.UTILITIES to "TickTick & Tasks"),
             "tasks-org" to (UpgradeCategory.UTILITIES to "TickTick & Tasks"),
             "super-productivity" to (UpgradeCategory.UTILITIES to "TickTick & Tasks"),
             "tomato" to (UpgradeCategory.UTILITIES to "TickTick & Tasks"),
             "loop-habit-tracker" to (UpgradeCategory.UTILITIES to "TickTick & Tasks"),
-            "loop-habit" to (UpgradeCategory.UTILITIES to "TickTick & Tasks"),
-            "xodo-revanced" to (UpgradeCategory.UTILITIES to "Xodo / PDF & Ebooks"),
+            "xodo-morphe" to (UpgradeCategory.UTILITIES to "Xodo / PDF & Ebooks"),
             "mj-pdf" to (UpgradeCategory.UTILITIES to "Xodo / PDF & Ebooks"),
-            "book-story" to (UpgradeCategory.UTILITIES to "Xodo / PDF & Ebooks"),
-            "librera" to (UpgradeCategory.UTILITIES to "Xodo / PDF & Ebooks"),
+            "book-s-story" to (UpgradeCategory.UTILITIES to "Xodo / PDF & Ebooks"),
             "librera-reader" to (UpgradeCategory.UTILITIES to "Xodo / PDF & Ebooks"),
             "koreader" to (UpgradeCategory.UTILITIES to "Xodo / PDF & Ebooks"),
-            "pdfreaderpro" to (UpgradeCategory.UTILITIES to "Xodo / PDF & Ebooks"),
             "pocketpal-ai" to (UpgradeCategory.UTILITIES to "ChatGPT / Cloud AI"),
             "rikkahub" to (UpgradeCategory.UTILITIES to "ChatGPT / Cloud AI"),
-            "gpt-mobile" to (UpgradeCategory.UTILITIES to "ChatGPT / Cloud AI"),
-            "cashew" to (UpgradeCategory.UTILITIES to "YNAB / Budget Apps"),
             "osmand" to (UpgradeCategory.DEGOOGLE to "Google Maps"),
             "rustdesk" to (UpgradeCategory.UTILITIES to "TeamViewer / Remote"),
-            "tasker-revanced" to (UpgradeCategory.UTILITIES to "Tasker"),
-            "macrodroid-revanced" to (UpgradeCategory.UTILITIES to "Tasker"),
+            "tasker-morphe" to (UpgradeCategory.UTILITIES to "Tasker"),
+            "macrodroid-morphe" to (UpgradeCategory.UTILITIES to "Tasker"),
             "notesnook" to (UpgradeCategory.UTILITIES to "Google Keep & Notes"),
-            "obsidian" to (UpgradeCategory.UTILITIES to "Google Keep & Notes"),
             "logseq" to (UpgradeCategory.UTILITIES to "Google Keep & Notes"),
             "markor" to (UpgradeCategory.UTILITIES to "Google Keep & Notes"),
             "joplin" to (UpgradeCategory.UTILITIES to "Google Keep & Notes"),
@@ -1585,151 +2029,11 @@ class CatalogRepository(
             "quillpad" to (UpgradeCategory.UTILITIES to "Google Keep & Notes"),
             "easynotes" to (UpgradeCategory.UTILITIES to "Google Keep & Notes"),
             "notallyx" to (UpgradeCategory.UTILITIES to "Google Keep & Notes"),
-            "com.philkes.notallyx" to (UpgradeCategory.UTILITIES to "Google Keep & Notes"),
             "feeder" to (UpgradeCategory.UTILITIES to "RSS & News"),
             "readyou" to (UpgradeCategory.UTILITIES to "RSS & News"),
-            "capyreader" to (UpgradeCategory.UTILITIES to "RSS & News"),
+            "capy-reader" to (UpgradeCategory.UTILITIES to "RSS & News"),
             "feedflow" to (UpgradeCategory.UTILITIES to "RSS & News"),
-            "imagetoolbox" to (UpgradeCategory.UTILITIES to "OEM Ad Gallery"),
-        )
-
-        internal val DYNAMIC_SAVINGS_KEYS: Map<String, String> = mapOf(
-            "youtube-revanced" to "youtube",
-            "newpipe" to "youtube",
-            "pipepipe" to "youtube",
-            "libre-tube" to "youtube",
-            "noutube" to "youtube",
-            "yt-music-revanced" to "yt_music",
-            "outertune" to "spotify",
-            "metrolist" to "spotify",
-            "spotube" to "spotify",
-            "simpmusic" to "spotify",
-            "riplay" to "spotify",
-            "musify" to "spotify",
-            "vivi-music" to "spotify",
-            "pixelplay" to "poweramp",
-            "auxio" to "poweramp",
-            "stremio-android" to "netflix",
-            "cloudstream" to "netflix",
-            "watchwave" to "netflix",
-            "jellyfin-android" to "netflix",
-            "findroid" to "netflix",
-            "kodi" to "netflix",
-            "nuvio" to "netflix",
-            "dantotsu" to "crunchyroll",
-            "aniyomi" to "crunchyroll",
-            "google-photos-revanced" to "google_one",
-            "io.ente.photos.independent" to "google_one",
-            "app.alextran.immich" to "google_one",
-            "smart-launcher-revanced" to "smart_launcher",
-            "nova-launcher-revanced" to "nova_launcher",
-            "niagara-revanced" to "niagara",
-            "soild-explorer-revanced" to "solid_explorer",
-            "fx-file-explorer-indrastorms" to "fx_explorer",
-            "pocketpal-ai" to "chatgpt",
-            "cashew" to "ynab",
-            "sd-maid-se" to "sd_maid",
-            "librera-reader" to "moon_reader",
-            "koreader" to "moon_reader",
-            "mj-pdf" to "xodo",
-            "wps-office" to "wps_office",
-            "trucaller-revanced" to "truecaller",
-            "spamblocker" to "truecaller",
-            "camscanner-revanced" to "camscanner",
-            "oss-documentscanner" to "camscanner",
-            "document-scanner-morphe" to "camscanner",
-            "duolingo-revanced" to "duolingo",
-            "photomath-revanced" to "photomath",
-            "lightroom-revanced" to "lightroom",
-            "strava-revanced" to "strava",
-            "opentracks" to "strava",
-            "fitotrack" to "strava",
-            "runnerup" to "strava",
-            "hevy-revanced" to "hevy",
-            "ticktick-revanced" to "ticktick",
-            "tasks-org" to "ticktick",
-            "super-productivity" to "ticktick",
-            "xodo-revanced" to "xodo",
-            "tasker-revanced" to "tasker",
-            "macrodroid-revanced" to "macrodroid",
-            "soundcloud-morphe" to "soundcloud",
-            "proton-vpn" to "proton_vpn",
-            "picsart-morphe" to "picsart",
-            "inshot-morphe" to "inshot",
-            "capcut-morphe" to "capcut",
-            "todoist-morphe" to "todoist",
-            "poweramp-morphe" to "poweramp",
-            "sdmaid2se-morphe" to "sd_maid",
-            "moonreader-morphe" to "moon_reader",
-            "adobescan-morphe" to "adobe_scan",
-            "acalendar-morphe" to "acalendar",
-            "accuweather-morphe" to "accuweather",
-            "actionnotch-morphe" to "action_notch",
-            "adguard-morphe" to "adguard",
-            "adobeacrobat-morphe" to "adobe_acrobat",
-            "appsales-morphe" to "appsales",
-            "atvtools-morphe" to "atvtools",
-            "automate-morphe" to "automate",
-            "autosync-morphe" to "autosync",
-            "backdrops-morphe" to "backdrops",
-            "batteryguru-morphe" to "battery_guru",
-            "byair-morphe" to "byair",
-            "calm-morphe" to "calm",
-            "caloriecounter-morphe" to "calorie_counter",
-            "chesscom-morphe" to "chess",
-            "citymapper-morphe" to "citymapper",
-            "cloudflarewarp-morphe" to "cloudflare_warp",
-            "cricbuzz-morphe" to "cricbuzz",
-            "eyecon-morphe" to "eyecon",
-            "fairemail-morphe" to "fairemail",
-            "fing-morphe" to "fing",
-            "foldersync-morphe" to "foldersync",
-            "hellochinese-morphe" to "hellochinese",
-            "hermit-morphe" to "hermit",
-            "holavpn-morphe" to "hola_vpn",
-            "ibispaintx-morphe" to "ibispaint",
-            "iconpacker-morphe" to "icon_packer",
-            "ilovepdf-morphe" to "ilovepdf",
-            "imagevideodatefixer-morphe" to "image_date_fixer",
-            "internetspeedmeterlite-morphe" to "internet_speed_meter",
-            "kinestop-morphe" to "kinestop",
-            "komoot-morphe" to "komoot",
-            "kwgt-morphe" to "kwgt",
-            "merriamwebsterdictionary-morphe" to "merriam_webster",
-            "microsoftword-morphe" to "microsoft_word",
-            "moneymanager-morphe" to "money_manager",
-            "musicolet-morphe" to "musicolet",
-            "myfitnesspal-morphe" to "myfitnesspal",
-            "ninjavpn-morphe" to "ninja_vpn",
-            "pandora-morphe" to "pandora",
-            "pocketcasts-morphe" to "pocket_casts",
-            "pocketwhip-morphe" to "pocket_whip",
-            "podcast-addict-morphe" to "podcast_addict",
-            "projectivylauncher-morphe" to "projectivy_launcher",
-            "protonpass-morphe" to "proton_pass",
-            "quranify-morphe" to "quranify",
-            "rar-revanced" to "rar",
-            "rumble-morphe" to "rumble",
-            "showly-morphe" to "showly",
-            "sofascore-morphe" to "sofascore",
-            "speedtest-morphe" to "speedtest",
-            "swiftbackup-morphe" to "swift_backup",
-            "symfonium-morphe" to "symfonium",
-            "terabox-morphe" to "terabox",
-            "termius-morphe" to "termius",
-            "theweatherchannel-morphe" to "the_weather_channel",
-            "tradingview-morphe" to "tradingview",
-            "trakttv-morphe" to "trakt",
-            "unifiedremote-morphe" to "unified_remote",
-            "ventusky-morphe" to "ventusky",
-            "vpnify-morphe" to "vpnify",
-            "wallcraft-morphe" to "wallcraft",
-            "webvideocast-morphe" to "web_video_cast",
-            "windscribevpn-morphe" to "windscribe",
-            "windy-morphe" to "windy",
-            "xplorefilemanager-morphe" to "xplore",
-            "xrecorder-morphe" to "xrecorder",
-            "yukafoodcosmeticscanner-morphe" to "yuka",
+            "image-toolbox" to (UpgradeCategory.UTILITIES to "OEM Ad Gallery"),
         )
 
         /**
@@ -1743,6 +2047,19 @@ class CatalogRepository(
             byId: Map<String, T>,
             byPackage: Map<String, T>,
         ): T? = if (cartridgeName != null) null else byId[id] ?: byPackage[packageName]
+
+        /** 0 for a build named as the open one, 3 for one tied to Google's or Huawei's services. */
+        internal fun flavorRank(file: String, project: String): Int {
+            val name = file.lowercase(Locale.ROOT).replace(project.lowercase(Locale.ROOT), " ")
+            val words = name.split(Regex("[^a-z0-9]+"))
+            return when {
+                "foss" in name || "floss" in name || "libre" in words -> 0
+                listOf("gplay", "playstore", "googleplay", "huawei").any { it in name } || words.any { it in setOf("play", "google", "gms", "hms") } -> 3
+                // These can carry a package name of their own.
+                "fdroid" in name -> 2
+                else -> 1
+            }
+        }
 
         internal fun selectBestApkAsset(
             assets: List<CandidateAsset>,
@@ -1761,9 +2078,11 @@ class CatalogRepository(
                 val lower = asset.name.lowercase(Locale.ROOT)
                 lower.endsWith(".apk") &&
                     !lower.contains("debug") &&
+                    !lower.contains("testapp") &&
                     !lower.contains(".idsig") &&
                     !lower.contains(".sha256") &&
-                    !lower.contains(".sig")
+                    !lower.contains(".sig") &&
+                    !ReleaseAssetNames.isLinuxPackage(lower)
             }
             if (apks.isEmpty()) return emptyList()
 
@@ -1779,24 +2098,31 @@ class CatalogRepository(
                 val low = asset.name.lowercase(Locale.ROOT)
                 "fdroid" !in low && "huawei" !in low
             }
-            val pool = nonFdroid.ifEmpty { kwFiltered }
+            // Unless the F-Droid one is all this phone can run.
+            fun runs(files: List<CandidateAsset>) = files.any { asset ->
+                val cpus = ReleaseAssetNames.cpus(asset.name)
+                cpus.isEmpty() || cpus.any { it in deviceAbis }
+            }
+            val regular = if (runs(nonFdroid)) nonFdroid else kwFiltered
+            val pool = regular.filterNot { ReleaseAssetNames.isSpecial(it.name) }.takeIf(::runs) ?: regular
             val scored = pool.map { asset ->
                 val lower = asset.name.lowercase(Locale.ROOT)
                 var score = 0
                 var abiLabel = "universal"
 
-                val hasArm64 = lower.contains("arm64") || lower.contains("v8a")
-                val hasArmV7 = lower.contains("armeabi") || lower.contains("v7a")
-                val hasX86_64 = lower.contains("x86_64") || lower.contains("x64") || lower.contains("amd64")
-                val hasAnyArchTag = hasArm64 || hasArmV7 || hasX86_64 || lower.contains("x86")
-                val isExplicitUniversal = lower.contains("universal") || lower.contains("-all") || lower.contains("_all") || !hasAnyArchTag
+                val cpus = ReleaseAssetNames.cpus(lower)
+                val matched = deviceAbis.firstOrNull { it in cpus }
+                val hasArm64 = "arm64-v8a" in cpus
+                val hasArmV7 = "armeabi-v7a" in cpus
+                val hasX86_64 = "x86_64" in cpus
+                // "arm64Universal" is for every arm64 phone, not for every processor.
+                val isExplicitUniversal = cpus.isEmpty()
 
                 when (abiPreference) {
                     AbiChoice.UNIVERSAL -> when {
                         lower.contains("universal") -> { score += 140; abiLabel = "universal" }
                         isExplicitUniversal -> { score += 120; abiLabel = "universal" }
-                        deviceAbis.any { lower.contains(it) } -> {
-                            val matched = deviceAbis.first { lower.contains(it) }
+                        matched != null -> {
                             score += 40
                             abiLabel = matched
                         }
@@ -1818,8 +2144,7 @@ class CatalogRepository(
                         else -> { score -= 100; abiLabel = "other-abi" }
                     }
                     AbiChoice.AUTO -> when {
-                        deviceAbis.any { lower.contains(it) } -> {
-                            val matched = deviceAbis.first { lower.contains(it) }
+                        matched != null -> {
                             score += if (matched == deviceAbis.firstOrNull()) 100 else 80
                             abiLabel = matched
                         }
@@ -1847,6 +2172,19 @@ class CatalogRepository(
                 .associate { it.abiLabel to ReleaseAssetNames.version(it.name) }
             return ranked.filter { ReleaseAssetNames.version(it.name) == newestPerAbi[it.abiLabel] }
         }
+
+        private val PATCH_UNLOCK_REGEX = Regex(
+            """\b(?:unlock|enable|bypass|restore)\b[^.]{0,30}\b(?:pro|premium|prime|plus|patron|vip|club|full(?:\s+version)?|word|soundcloud\s+go|server\s+auditor|unlimited|all\s+features?|ad[- ]?free)\b|\b(?:pro|premium|prime|patron|vip)\s+(?:unlock|features?|mode)\b|\b(?:eyecon|fing|ticktick)\s+(?:premium|pro)\b""",
+            RegexOption.IGNORE_CASE,
+        )
+        private val PATCH_ADS_REGEX = Regex("""\b(?:hide|remove|disable|block|skip|mute|strip)\b[^.]{0,24}\bads?\b|\bad[- ]?free\b""", RegexOption.IGNORE_CASE)
+
+        internal fun patchedUnlocksPlan(summary: String, entry: PriceEntry): Boolean {
+            if (PATCH_UNLOCK_REGEX.containsMatchIn(summary)) return true
+            val label = entry.serviceLabel.lowercase(Locale.ROOT)
+            return ("without ads" in label || "spotify" in label || "pandora" in label || "youtube" in label || "truecaller" in label) &&
+                PATCH_ADS_REGEX.containsMatchIn(summary)
+        }
     }
 }
 
@@ -1857,3 +2195,80 @@ fun olderOf(releases: JsonArray, pick: (JsonObject) -> ResolvedReleaseAsset?): L
         .mapNotNull(pick)
         .drop(1)
         .take(8)
+
+internal fun encodeCatalogDates(dates: Map<String, Pair<String, String>>, json: kotlinx.serialization.json.Json): String =
+    buildJsonObject {
+        dates.forEach { (id, pair) ->
+            put(id, JsonArray(listOf(kotlinx.serialization.json.JsonPrimitive(pair.first), kotlinx.serialization.json.JsonPrimitive(pair.second))))
+        }
+    }.toString()
+
+internal fun decodeCatalogDates(raw: String, json: kotlinx.serialization.json.Json): Map<String, Pair<String, String>> =
+    runCatching {
+        json.parseToJsonElement(raw).jsonObject.mapValues { (_, el) ->
+            val arr = el.jsonArray
+            arr.getOrNull(0)?.jsonPrimitive?.content.orEmpty() to arr.getOrNull(1)?.jsonPrimitive?.content.orEmpty()
+        }
+    }.getOrDefault(emptyMap())
+
+/** The same app as this maker builds it. */
+internal fun HandsetAppItem.withPatch(pick: PatchChoice): HandsetAppItem = copy(
+    downloadUrl = pick.apk,
+    version = pick.version,
+    packageName = pick.packageName.ifBlank { packageName },
+    author = "NullForge (${pick.by})",
+    sizeLabel = if (pick.bytes > 0) String.format(Locale.US, "%.1f MB", pick.bytes / (1024f * 1024f)) else sizeLabel,
+    notesUrl = "",
+    patchKey = pick.key,
+    needs = pick.needs,
+)
+
+/** A download size a server gave, and when it did. */
+@kotlinx.serialization.Serializable
+internal data class AskedSize(val bytes: Long, val at: Long) {
+    fun isOlderThan(days: Int, now: Long): Boolean = now - at > days * 86_400_000L
+}
+
+internal fun sizeLabel(bytes: Long): String =
+    if (bytes > 0L) String.format(Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0)) else ""
+
+/** A tag as part of a web address. Its slashes stay. */
+internal fun inAddress(tag: String): String =
+    tag.split('/').joinToString("/") { java.net.URLEncoder.encode(it, "UTF-8").replace("+", "%20") }
+
+/** Whether [name] is about [version], so that 1.2 is not found in 1.2.3 or 11.2. */
+private fun names(name: String, version: String): Boolean =
+    version.any(Char::isDigit) && Regex("(?<![0-9.])${Regex.escape(version.trimStart('v', 'V'))}(?![0-9]|\\.[0-9])").containsMatchIn(name)
+
+/** The notes of one release in a project's release feed: the one tagged [tag], else the one for [version], else the newest. */
+internal fun feedNotes(feed: String, tag: String, version: String): String {
+    val entries = feed.split("<entry>").drop(1).map { entry ->
+        val name = Regex("/releases/tag/([^\"]+)\"").find(entry)?.groupValues?.get(1).orEmpty()
+        name to Regex("<content[^>]*>(.*?)</content>", RegexOption.DOT_MATCHES_ALL).find(entry)?.groupValues?.get(1).orEmpty()
+    }
+    val chosen = if (tag.isNotEmpty()) entries.firstOrNull { it.first == tag } else entries.firstOrNull { names(it.first, version) } ?: entries.firstOrNull()
+    fun plain(text: String) = text.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'").replace("&amp;", "&")
+    // Escaped twice: once as a feed, once as a page.
+    val html = plain(chosen?.second.orEmpty()).replace(Regex("<br ?/?>|</(p|li|h[1-6])>"), "\n")
+    return plain(readableNotes(html)).takeUnless { it == "No content." }.orEmpty()
+}
+
+/** The part of a changelog file about [version], else its newest numbered part. */
+internal fun changelogNotes(markdown: String, version: String): String {
+    val parts = markdown.split(Regex("(?m)^(?=#{1,3} )"))
+        .map { it.substringBefore('\n') to it.substringAfter('\n', "") }
+        .filter { (heading, text) -> heading.any(Char::isDigit) && text.isNotBlank() }
+    return readableNotes((parts.firstOrNull { names(it.first, version) } ?: parts.firstOrNull())?.second.orEmpty())
+}
+
+/** Release text without its markup, links and commit hashes, short enough for a dialog. */
+internal fun readableNotes(markdown: String): String = markdown
+    .replace(Regex("<[^>]+>|!\\[[^\\]]*]\\([^)]*\\)"), "")
+    .replace(Regex("\\[([^\\]]*)]\\([^)]*\\)"), "$1")
+    // A hash mixes digits and letters. Part numbers and plain words stay.
+    .replace(Regex("\\(?\\b(?=[a-f]*[0-9])(?=[0-9]*[a-f])[0-9a-f]{7,40}\\b\\)?"), "")
+    .lines()
+    .map { it.trim().trimStart('#', '*', '-', '+', '>', ' ').replace(Regex("[*`_]{1,3}(?=\\S)|(?<=\\S)[*`_]{1,3}"), "").trim() }
+    .filter { it.isNotEmpty() && !it.startsWith("http") && !it.startsWith("Full Changelog", ignoreCase = true) }
+    .take(40)
+    .joinToString("\n") { it.take(220) }

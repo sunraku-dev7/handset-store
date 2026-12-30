@@ -13,8 +13,8 @@ android {
         applicationId = "app.handset.store"
         minSdk = 26
         targetSdk = 35
-        versionCode = 12
-        versionName = "2.0.3"
+        versionCode = 13
+        versionName = "2.0.4"
 
         ksp {
             arg("room.schemaLocation", "$projectDir/schemas")
@@ -58,6 +58,10 @@ android {
             .get()
             .trim()
 
+        // The signed notices phones check (worker/src/news.js). Without the key they are read from the server.
+        val newsRepo = providers.gradleProperty("handset.news.repo").orElse("").get().trim()
+        val newsKey = providers.gradleProperty("handset.news.key").orElse("").get().trim()
+
         fun escaped(value: String) = value.replace("\\", "\\\\").replace("\"", "\\\"")
 
         buildConfigField("String", "HANDSET_DATA_BASE_URL", "\"${escaped(dataBaseUrl)}\"")
@@ -66,6 +70,8 @@ android {
         buildConfigField("String", "HANDSET_CATALOG_NAME", "\"${escaped(catalogName)}\"")
         buildConfigField("String", "HANDSET_FEEDBACK_URL", "\"${escaped(feedbackEndpoint)}\"")
         buildConfigField("String", "HANDSET_API_URL", "\"${escaped(apiUrl)}\"")
+        buildConfigField("String", "HANDSET_NEWS_REPO", "\"${escaped(newsRepo)}\"")
+        buildConfigField("String", "HANDSET_NEWS_KEY", "\"${escaped(newsKey)}\"")
         buildConfigField("String", "HANDSET_FEEDBACK_KEY", "\"${escaped(feedbackKey)}\"")
     }
 
@@ -137,6 +143,7 @@ dependencies {
     implementation(libs.coil.network.okhttp)
 
     implementation(libs.zxing.core)
+    implementation(libs.gplayapi)
     implementation(libs.shizuku.api)
     implementation(libs.shizuku.provider)
 

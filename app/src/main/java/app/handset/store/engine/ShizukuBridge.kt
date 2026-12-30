@@ -1,5 +1,9 @@
 package app.handset.store.engine
 
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 import android.content.ComponentName
 import android.content.Context
 import android.content.ServiceConnection
@@ -19,9 +23,10 @@ import java.io.File
 /** Privileged install and shell access through a Shizuku user service. */
 object ShizukuBridge {
     private const val PERMISSION_REQUEST = 7311
-    private const val BIND_TIMEOUT_MS = 15_000L
+    private const val BIND_TIMEOUT_MS = 10_000L
+    private const val HANDOVER_MS = 2_000L
 
-    // One binding at a time: unbinding with remove=true stops the service for every caller.
+    // One call at a time.
     private val gate = Mutex()
 
     data class ShellResult(val exitCode: Int, val output: String) {
@@ -75,33 +80,54 @@ object ShizukuBridge {
         }
     }
 
+    /** Like [hasPermission], but gives Shizuku a moment: it hands itself over shortly after the app starts. */
+    suspend fun ready(): Boolean {
+        withTimeoutOrNull(HANDOVER_MS) { while (!isAvailable()) delay(100) }
+        return hasPermission()
+    }
+
+    // Kept between calls. Closing it after each one made the next install wait on a service that was just
+    // shutting down, and that install then fell back to Android's own question.
+    @Volatile
+    private var service: IPrivilegedShell? = null
+
     private suspend fun <T> withService(context: Context, block: (IPrivilegedShell) -> T): T =
         withContext(Dispatchers.IO) {
-            check(hasPermission()) { "Shizuku permission not granted" }
+            check(ready()) { "Shizuku permission not granted" }
             gate.withLock {
-                val connected = CompletableDeferred<IPrivilegedShell>()
-                val connection = object : ServiceConnection {
-                    override fun onServiceConnected(name: ComponentName, binder: IBinder) {
-                        connected.complete(IPrivilegedShell.Stub.asInterface(binder))
-                    }
-
-                    override fun onServiceDisconnected(name: ComponentName) {
-                        connected.completeExceptionally(IllegalStateException("Shizuku service stopped"))
-                    }
-                }
-                val args = Shizuku.UserServiceArgs(
-                    ComponentName(context.packageName, PrivilegedShellService::class.java.name),
-                )
-                    .daemon(false)
-                    .processNameSuffix("shell")
-                    .debuggable(BuildConfig.DEBUG)
-                    .version(BuildConfig.VERSION_CODE)
-                Shizuku.bindUserService(args, connection)
-                try {
-                    block(withTimeout(BIND_TIMEOUT_MS) { connected.await() })
-                } finally {
-                    runCatching { Shizuku.unbindUserService(args, connection, true) }
-                }
+                val open = service?.takeIf { it.asBinder().pingBinder() }
+                    // Once more, for when Shizuku itself was restarted and the first try reached the old one.
+                    ?: runCatching { connect(context) }.getOrElse { if (it is CancellationException && it !is TimeoutCancellationException) throw it else connect(context) }
+                service = open
+                block(open)
             }
         }
+
+    /** Shizuku stops the service when this app's process ends. */
+    private suspend fun connect(context: Context): IPrivilegedShell {
+        val connected = CompletableDeferred<IPrivilegedShell>()
+        val connection = object : ServiceConnection {
+            override fun onServiceConnected(name: ComponentName, binder: IBinder) {
+                connected.complete(IPrivilegedShell.Stub.asInterface(binder))
+            }
+
+            override fun onServiceDisconnected(name: ComponentName) {
+                service = null
+                connected.completeExceptionally(IllegalStateException("Shizuku service stopped"))
+            }
+        }
+        val args = Shizuku.UserServiceArgs(ComponentName(context.packageName, PrivilegedShellService::class.java.name))
+            .daemon(false)
+            .processNameSuffix("shell")
+            .debuggable(BuildConfig.DEBUG)
+            .version(BuildConfig.VERSION_CODE)
+        return try {
+            Shizuku.bindUserService(args, connection)
+            withTimeout(BIND_TIMEOUT_MS) { connected.await() }
+        } catch (failed: Exception) {
+            // Forgets this connection, so the next try starts with a new one.
+            runCatching { Shizuku.unbindUserService(args, connection, false) }
+            throw failed
+        }
+    }
 }

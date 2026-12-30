@@ -1,5 +1,6 @@
 package app.handset.store.ui.screens
 
+import app.handset.store.data.remote.friendlyError
 import androidx.compose.material3.TextButton
 import app.handset.store.data.model.HandsetAppItem
 import android.content.ClipboardManager
@@ -201,7 +202,7 @@ fun PostEditor(postId: Long?, apps: List<HandsetAppItem>, ui: AccountUiState, ac
                 opened = Triple(title, parts.body(), tags)
                 loading = false
             }
-            .onFailure { error = it.message ?: "Couldn't open the post" }
+            .onFailure { error = friendlyError(it, "Couldn't open the post") }
     }
 
     fun keepDraft() {
@@ -254,7 +255,7 @@ fun PostEditor(postId: Long?, apps: List<HandsetAppItem>, ui: AccountUiState, ac
                     val index = parts.indexOfFirst { it is Piece.Photo && it.url == local }
                     if (index >= 0) parts[index] = (parts[index] as Piece.Photo).copy(url = url)
                 }.onFailure {
-                    error = it.message ?: "Couldn't add the picture"
+                    error = friendlyError(it, "Couldn't add the picture")
                     removePhoto(parts, local)
                 }
             }
@@ -282,7 +283,7 @@ fun PostEditor(postId: Long?, apps: List<HandsetAppItem>, ui: AccountUiState, ac
                                     if (postId == null) drafts.edit().clear().apply()
                                     onClose()
                                 }
-                                .onFailure { error = it.message ?: "Couldn't publish" }
+                                .onFailure { error = friendlyError(it, "Couldn't publish") }
                             sending = false
                         }
                     },
@@ -313,7 +314,7 @@ fun PostEditor(postId: Long?, apps: List<HandsetAppItem>, ui: AccountUiState, ac
         }
 
         val faint = SpanStyle(color = HandsetColors.InkSecondary.copy(alpha = 0.45f))
-        val link = SpanStyle(color = HandsetColors.AccentBlue)
+        val link = SpanStyle(color = HandsetColors.Accent)
         val heading = HandsetType.ScreenTitle
         val styled = remember(faint, link, heading) { Styled(heading, faint, link) }
         Column(
@@ -331,7 +332,7 @@ fun PostEditor(postId: Long?, apps: List<HandsetAppItem>, ui: AccountUiState, ac
                             focused = index
                         },
                         textStyle = HandsetType.Body.copy(color = HandsetColors.InkPrimary),
-                        cursorBrush = SolidColor(HandsetColors.AccentBlue),
+                        cursorBrush = SolidColor(HandsetColors.Accent),
                         keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
                         visualTransformation = styled,
                         // The last box is tall so a tap anywhere below the text starts typing.
@@ -420,7 +421,7 @@ private fun PlainField(value: String, onChange: (String) -> Unit, hint: String, 
         value = value,
         onValueChange = onChange,
         textStyle = style.copy(color = HandsetColors.InkPrimary),
-        cursorBrush = SolidColor(HandsetColors.AccentBlue),
+        cursorBrush = SolidColor(HandsetColors.Accent),
         keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
         modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
         decorationBox = { field ->

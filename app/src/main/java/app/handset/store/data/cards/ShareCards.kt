@@ -37,7 +37,8 @@ object ShareCards {
 
     /** Reads an exported card and drops entries whose link is not a web link. */
     fun parse(text: String): ShareCard {
-        val card = json.decodeFromString<ShareCard>(text)
+        val card = runCatching { json.decodeFromString<ShareCard>(text) }
+            .getOrElse { throw IllegalArgumentException("That is not a Handset share card") }
         require(card.title.isNotBlank()) { "The card has no title" }
         return card.copy(
             link = card.link.takeIf { webHost(it) != null }.orEmpty(),

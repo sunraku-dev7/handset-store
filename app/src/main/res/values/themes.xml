@@ -4,4 +4,14 @@
         <item name="android:statusBarColor">#0B0C0E</item>
         <item name="android:navigationBarColor">#14161A</item>
     </style>
+    <!-- A card over the app its link was tapped in. -->
+    <style name="Theme.HandsetStore.Card">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:backgroundDimEnabled">true</item>
+        <item name="android:backgroundDimAmount">0.5</item>
+        <item name="android:windowAnimationStyle">@null</item>
+    </style>
 </resources>

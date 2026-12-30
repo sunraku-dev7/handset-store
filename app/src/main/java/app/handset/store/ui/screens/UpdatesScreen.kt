@@ -1,18 +1,25 @@
 package app.handset.store.ui.screens
 
+import app.handset.store.ui.theme.HandsetDimens
+import app.handset.store.ui.components.TileAction
+import app.handset.store.ui.components.OverflowMenu
+import androidx.compose.ui.semantics.Role
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.material3.IconButton
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.key
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import app.handset.store.ui.components.pressSink
 import app.handset.store.ui.components.reveal
-import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Bookmark
 import android.content.Intent
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import android.net.Uri
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -30,30 +37,13 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.SettingsBackupRestore
-import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CleaningServices
-import androidx.compose.material.icons.rounded.CloudDownload
-import androidx.compose.material.icons.rounded.Extension
-import androidx.compose.material.icons.rounded.GraphicEq
-import androidx.compose.material.icons.rounded.Language
-import androidx.compose.material.icons.rounded.Memory
-import androidx.compose.material.icons.rounded.Palette
-import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Security
-import androidx.compose.material.icons.rounded.Speed
-import androidx.compose.material.icons.rounded.Tune
-import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
@@ -61,31 +51,22 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import app.handset.store.data.local.CartridgeEntity
-import app.handset.store.data.model.AbiChoice
-import app.handset.store.data.model.AppThemeStyle
 import app.handset.store.data.model.HandsetAppItem
-import app.handset.store.data.model.LanguageCatalog
 import app.handset.store.engine.AppInstallProgress
 import app.handset.store.engine.InstalledAppMatch
-import app.handset.store.engine.ShizukuBridge
 import app.handset.store.ui.HandsetUiState
 import app.handset.store.ui.UpdatesLayoutHelper
 import app.handset.store.ui.components.ActionPillVariant
@@ -93,11 +74,8 @@ import app.handset.store.ui.components.AppIconWell
 import app.handset.store.ui.components.HandsetMotion
 import app.handset.store.ui.components.IosAppActionPill
 import app.handset.store.ui.components.IosGroupedCard
-import app.handset.store.ui.components.IosGroupedNavigationRow
 import app.handset.store.ui.components.IosLiquidGlassCircleButton
-import app.handset.store.ui.components.IosLiquidSwitch
 import app.handset.store.ui.components.IosProgressiveStatusBarBlur
-import app.handset.store.ui.components.IosSectionTitle
 import app.handset.store.ui.components.IosSegmentedControl
 import app.handset.store.ui.components.LargeScreenHeader
 import app.handset.store.ui.components.StorePtrIndicator
@@ -116,13 +94,16 @@ fun UpdatesScreen(
     onCheckUpdates: () -> Unit,
     onSyncCatalog: () -> Unit,
     onInstall: (HandsetAppItem) -> Unit,
+    loadNotes: suspend (HandsetAppItem) -> String,
+    onSkipUpdate: (InstalledAppMatch, Boolean) -> Unit,
+    onShowAgain: (InstalledAppMatch) -> Unit,
+    onChangeSource: (HandsetAppItem) -> Unit,
     onUpdateAll: (List<InstalledAppMatch>) -> Unit,
     onCancelUpdateAll: () -> Unit,
     onCancelDownload: (String) -> Unit,
     onOpenDetail: (HandsetAppItem) -> Unit,
     onToggleBookmark: (String) -> Unit,
     onCleanApks: () -> Unit,
-    onOpenSettings: () -> Unit = {},
     onClose: () -> Unit = {},
     initialTab: Int = 0,
 ) {
@@ -132,6 +113,9 @@ fun UpdatesScreen(
     val listState = rememberLazyListState()
     ScrollTickEffect(listState)
     var subTab by rememberSaveable { mutableIntStateOf(initialTab) }
+    var showCurrent by rememberSaveable { mutableStateOf(false) }
+    var showElsewhere by rememberSaveable { mutableStateOf(false) }
+    var showSkipped by rememberSaveable { mutableStateOf(false) }
 
     val (selfUpdateMatch, otherReadyUpdates) = remember(state.installedMatches) {
         UpdatesLayoutHelper.partitionReadyUpdates(state.installedMatches)
@@ -144,8 +128,9 @@ fun UpdatesScreen(
         state.installedMatches.filter { it.isPendingBuild }
     }
     val upToDateInstalled = remember(state.installedMatches) {
-        state.installedMatches.filter { !it.hasUpdate && !it.isPendingBuild }
+        state.installedMatches.filter { !it.hasUpdate && !it.isPendingBuild && !it.heldBack }
     }
+    val skipped = remember(state.installedMatches) { state.installedMatches.filter { it.heldBack } }
     val bookmarkedApps = remember(state.bookmarks, state.appsById) {
         state.bookmarks.mapNotNull { state.appsById[it] }
     }
@@ -183,9 +168,6 @@ fun UpdatesScreen(
                     LargeScreenHeader(
                         title = str.tabUpdates,
                         actions = {
-                            IosLiquidGlassCircleButton(onClick = onClose, size = 38.dp, contentDescription = "Back") {
-                                Icon(Icons.Rounded.Close, contentDescription = null, tint = HandsetColors.InkPrimary, modifier = Modifier.size(19.dp))
-                            }
                             if (state.leftoverApkCount > 0) {
                                 IosLiquidGlassCircleButton(
                                     onClick = onCleanApks,
@@ -203,12 +185,8 @@ fun UpdatesScreen(
                             ) {
                                 Icon(Icons.Rounded.Refresh, contentDescription = null, tint = HandsetColors.InkPrimary, modifier = Modifier.size(19.dp))
                             }
-                            IosLiquidGlassCircleButton(
-                                onClick = onOpenSettings,
-                                size = 38.dp,
-                                contentDescription = "Settings",
-                            ) {
-                                Icon(Icons.Rounded.Settings, contentDescription = null, tint = HandsetColors.AccentBlue, modifier = Modifier.size(19.dp))
+                            IosLiquidGlassCircleButton(onClick = onClose, size = 38.dp, contentDescription = "Back") {
+                                Icon(Icons.Rounded.Close, contentDescription = null, tint = HandsetColors.InkPrimary, modifier = Modifier.size(19.dp))
                             }
                         },
                     )
@@ -227,97 +205,46 @@ fun UpdatesScreen(
 
                 when (subTab) {
                     0 -> {
-                        if (selfUpdateMatch != null) {
-                            item("pinned_self_update") {
-                                val progress = state.downloadStates[selfUpdateMatch.app.id] ?: AppInstallProgress.Idle
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 20.dp, vertical = 6.dp)
-                                        .clip(RoundedCornerShape(22.dp))
-                                        .background(
-                                            Brush.verticalGradient(
-                                                listOf(Color(0xFF0E294D), Color(0xFF171D29)),
-                                            ),
-                                        )
-                                        .border(0.75.dp, HandsetColors.AccentBlue.copy(alpha = 0.55f), RoundedCornerShape(22.dp))
-                                        .clickable { onOpenDetail(selfUpdateMatch.app) }
-                                        .padding(16.dp),
-                                ) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        AppIconWell(app = selfUpdateMatch.app, sizeDp = 52, progress = progress)
-                                        Spacer(Modifier.width(12.dp))
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = str.storeUpdateBadge,
-                                                color = HandsetColors.AccentBlue,
-                                                fontSize = 11.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                letterSpacing = 0.5.sp,
-                                            )
-                                            Text(
-                                                text = selfUpdateMatch.app.name.removeSuffix("*"),
-                                                color = Color.White,
-                                                fontSize = 17.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                maxLines = 1,
-                                            )
-                                            Text(
-                                                text = "${selfUpdateMatch.installedVersion} → ${selfUpdateMatch.latestVersion}",
-                                                color = Color.White.copy(alpha = 0.80f),
-                                                fontSize = 13.sp,
-                                            )
+                        if (readyUpdates.isNotEmpty()) {
+                            // One tap must not raise a question for every copy from another store.
+                            val (easy, asks) = readyUpdates.partition { it.fitsCopy }
+                            fun rows(matches: List<InstalledAppMatch>): @Composable () -> Unit = {
+                                IosGroupedCard(Modifier.padding(horizontal = HandsetDimens.ScreenPad).animateContentSize(HandsetMotion.defaultSpatial(state.reducedMotion))) {
+                                    matches.forEachIndexed { idx, match ->
+                                        key(match.app.id) {
+                                            UpdateRow(
+                                                match = match,
+                                                progress = state.downloadStates[match.app.id] ?: AppInstallProgress.Idle,
+                                                onOpen = { onOpenDetail(match.app) },
+                                                onInstall = { onInstall(match.app) },
+                                                onCancel = { onCancelDownload(match.app.id) },
+                                            ) { UpdateMenu(match, loadNotes, onSkipUpdate, onChangeSource) }
+                                            if (idx < matches.lastIndex) {
+                                                Box(Modifier.fillMaxWidth().padding(start = 74.dp).height(0.5.dp).background(HandsetColors.InkPrimary.copy(alpha = 0.10f)))
+                                            }
                                         }
-                                        Spacer(Modifier.width(10.dp))
-                                        IosAppActionPill(
-                                            label = str.btnUpdate,
-                                            variant = ActionPillVariant.PRIMARY_BLUE,
-                                            progress = progress,
-                                            onClick = { onInstall(selfUpdateMatch.app) },
-                                            onCancel = { onCancelDownload(selfUpdateMatch.app.id) },
-                                        )
                                     }
                                 }
-                                Spacer(Modifier.height(10.dp))
                             }
-                        }
-
-                        if (readyUpdates.isNotEmpty()) {
-                            item("ready_hdr") {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 20.dp, vertical = 6.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text(
-                                        text = str.availableUpdatesTitle,
-                                        color = HandsetColors.InkPrimary,
-                                        fontSize = 22.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        letterSpacing = (-0.4).sp,
-                                    )
-                                    Text(
-                                        text = if (state.isUpdatingAll) str.stopUpdates else "${str.updateAll} ($totalReadyCount)",
-                                        color = if (state.isUpdatingAll) HandsetColors.DangerLocked else HandsetColors.AccentBlue,
-                                        fontSize = 15.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        modifier = Modifier.clickable {
-                                            if (state.isUpdatingAll) onCancelUpdateAll()
-                                            else onUpdateAll(readyUpdates)
-                                        },
-                                    )
+                            if (easy.isNotEmpty()) {
+                                item("ready_hdr") {
+                                    UpdatesHeading(str.availableUpdatesTitle, easy.size) {
+                                        if (state.isUpdatingAll) {
+                                            IosAppActionPill(label = str.stopUpdates, variant = ActionPillVariant.SECONDARY_GRAY, onClick = onCancelUpdateAll)
+                                        } else if (easy.size > 1) {
+                                            IosAppActionPill(label = str.updateAll, variant = ActionPillVariant.PRIMARY, onClick = { onUpdateAll(easy) })
+                                        }
+                                    }
                                 }
+                                item("ready") { rows(easy)() }
                             }
-                            updateLedgerRows(
-                                matches = otherReadyUpdates,
-                                state = state,
-                                onOpenDetail = onOpenDetail,
-                                onInstall = onInstall,
-                                onCancelDownload = onCancelDownload,
-                            )
-                        } else if (state.installedMatches.isEmpty()) {
+                            if (asks.isNotEmpty()) {
+                                item("asks_hdr") {
+                                    UpdatesHeading("Need your OK", asks.size, "Your copy of these apps was made by someone else than this update. Android may have to remove your copy first, with its data. We always ask you before that.")
+                                }
+                                item("asks") { rows(asks)() }
+                            }
+                        } else {
                             item("empty_updates") {
                                 IosGroupedCard(modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp)) {
                                     Column(
@@ -326,19 +253,20 @@ fun UpdatesScreen(
                                             .padding(24.dp),
                                         horizontalAlignment = Alignment.CenterHorizontally,
                                     ) {
-                                        Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = Color(0xFF30D158), modifier = Modifier.size(40.dp))
+                                        Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = HandsetColors.TrustVerified, modifier = Modifier.size(40.dp))
                                         Spacer(Modifier.height(10.dp))
-                                        Text(str.allUpToDateTitle, color = HandsetColors.InkPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                                        Text(str.allUpToDateTitle, style = HandsetType.CardTitle, color = HandsetColors.InkPrimary)
                                         Spacer(Modifier.height(4.dp))
                                         Text(
                                             text = str.allUpToDateSubtitle,
+                                            style = HandsetType.BodySmall,
                                             color = HandsetColors.InkSecondary,
-                                            fontSize = 14.sp,
+                                            textAlign = TextAlign.Center,
                                         )
                                         Spacer(Modifier.height(16.dp))
                                         IosAppActionPill(
                                             label = if (state.isSyncing) str.syncingLabel else str.checkNow,
-                                            variant = ActionPillVariant.PRIMARY_BLUE,
+                                            variant = ActionPillVariant.PRIMARY,
                                             onClick = onCheckUpdates,
                                         )
                                     }
@@ -347,23 +275,7 @@ fun UpdatesScreen(
                         }
 
                         if (pendingBuilds.isNotEmpty()) {
-                            item("pending_hdr") {
-                                Spacer(Modifier.height(16.dp))
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 20.dp, vertical = 6.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                ) {
-                                    Text(
-                                        text = str.pendingBuildsTitle,
-                                        color = HandsetColors.InkPrimary,
-                                        fontSize = 20.sp,
-                                        fontWeight = FontWeight.Bold,
-                                    )
-                                    Text("${pendingBuilds.size}", color = HandsetColors.InkSecondary, fontSize = 14.sp)
-                                }
-                            }
+                            item("pending_hdr") { UpdatesHeading(str.pendingBuildsTitle, pendingBuilds.size) }
                             updateLedgerRows(
                                 matches = pendingBuilds,
                                 state = state,
@@ -373,31 +285,50 @@ fun UpdatesScreen(
                             )
                         }
 
-                        if (upToDateInstalled.isNotEmpty()) {
-                            item("uptodate_hdr") {
-                                Spacer(Modifier.height(16.dp))
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 20.dp, vertical = 6.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                ) {
-                                    Text(
-                                        text = str.upToDateTitle,
-                                        color = HandsetColors.InkPrimary,
-                                        fontSize = 20.sp,
-                                        fontWeight = FontWeight.Bold,
-                                    )
-                                    Text("${upToDateInstalled.size}", color = HandsetColors.InkSecondary, fontSize = 14.sp)
-                                }
-                            }
+                        val (elsewhere, current) = upToDateInstalled.partition { it.otherKey || it.updatedBy.isNotEmpty() }
+                        if (current.isNotEmpty()) item("uptodate_hdr") { FoldHeading(str.upToDateTitle, current.size, showCurrent) { showCurrent = !showCurrent } }
+                        if (showCurrent) {
                             updateLedgerRows(
-                                matches = upToDateInstalled,
+                                matches = current,
                                 state = state,
                                 onOpenDetail = onOpenDetail,
                                 onInstall = onInstall,
                                 onCancelDownload = onCancelDownload,
                             )
+                        }
+
+                        if (elsewhere.isNotEmpty()) {
+                            item("elsewhere_hdr") {
+                                FoldHeading("From somewhere else", elsewhere.size, showElsewhere, "Tap Change to get their updates here.") { showElsewhere = !showElsewhere }
+                            }
+                        }
+                        if (showElsewhere) {
+                            updateLedgerRows(
+                                matches = elsewhere,
+                                state = state,
+                                onOpenDetail = onOpenDetail,
+                                onInstall = onInstall,
+                                onCancelDownload = onCancelDownload,
+                                onChangeSource = onChangeSource,
+                            )
+                        }
+
+                        if (skipped.isNotEmpty()) item("skipped_hdr") { FoldHeading(str.skippedTitle, skipped.size, showSkipped) { showSkipped = !showSkipped } }
+                        if (showSkipped) {
+                            itemsIndexed(skipped, key = { _, it -> "skip:${it.app.id}" }) { _, match ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    AppIconWell(app = match.app, sizeDp = 44)
+                                    Spacer(Modifier.width(12.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(match.app.name.removeSuffix("*"), style = HandsetType.Body, color = HandsetColors.InkPrimary, maxLines = 1)
+                                        Text("You have ${match.installedVersion}", style = HandsetType.BodySmall, color = HandsetColors.InkSecondary, maxLines = 1)
+                                    }
+                                    IosAppActionPill(label = str.showAgain, variant = ActionPillVariant.MUTED, onClick = { onShowAgain(match) })
+                                }
+                            }
                         }
                     }
 
@@ -418,7 +349,7 @@ fun UpdatesScreen(
                             }
                         } else {
                             itemsIndexed(bookmarkedApps, key = { _, it -> "saved:${it.id}" }) { idx, app ->
-                                val isInstalled = app.packageName in state.installedPackageNames
+                                val isInstalled = app in state.onPhone
                                 val dl = state.downloadStates[app.id] ?: AppInstallProgress.Idle
                                 Row(
                                     modifier = Modifier
@@ -447,12 +378,9 @@ fun UpdatesScreen(
                                         Text(humanPayoffSubtitle(app), color = HandsetColors.InkSecondary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     }
                                     Spacer(Modifier.width(8.dp))
-                                    IosAppActionPill(
-                                        label = str.removeLabel,
-                                        variant = ActionPillVariant.MUTED,
-                                        onClick = { onToggleBookmark(app.id) },
-                                    )
-                                    Spacer(Modifier.width(6.dp))
+                                    IconButton(onClick = { onToggleBookmark(app.id) }) {
+                                        Icon(Icons.Rounded.Bookmark, contentDescription = "${str.removeLabel} ${app.name}", tint = HandsetColors.InkSecondary)
+                                    }
                                     StoreActionPill(
                                         isInstalled = isInstalled,
                                         progress = dl,
@@ -479,12 +407,57 @@ fun UpdatesScreen(
     }
 }
 
+@Composable
+private fun UpdatesHeading(title: String, count: Int, about: String = "", action: @Composable () -> Unit = {}) {
+    Column(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 22.dp, bottom = 8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(title, style = HandsetType.PostTitle, color = HandsetColors.InkPrimary, modifier = Modifier.alignByBaseline())
+                Text("$count", style = HandsetType.Body, color = HandsetColors.InkSecondary, modifier = Modifier.alignByBaseline())
+            }
+            action()
+        }
+        if (about.isNotEmpty()) {
+            Text(about, style = HandsetType.BodySmall, color = HandsetColors.InkSecondary, modifier = Modifier.padding(top = 2.dp))
+        }
+    }
+}
+
+/** A group that stays shut until someone wants it, so the page is about what needs doing. */
+@Composable
+private fun FoldHeading(title: String, count: Int, open: Boolean, about: String = "", onToggle: () -> Unit) {
+    val sounds = LocalHandsetSounds.current
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(top = 12.dp)
+            .clickable(role = Role.Button, onClickLabel = if (open) "Hide" else "Show") {
+                sounds?.tap()
+                onToggle()
+            }
+            .heightIn(min = 52.dp)
+            .padding(horizontal = 20.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(title, style = HandsetType.PostTitle, color = HandsetColors.InkPrimary, modifier = Modifier.alignByBaseline())
+                Text("$count", style = HandsetType.Body, color = HandsetColors.InkSecondary, modifier = Modifier.alignByBaseline())
+            }
+            Icon(if (open) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, contentDescription = null, tint = HandsetColors.InkSecondary)
+        }
+        if (open && about.isNotEmpty()) Text(about, style = HandsetType.BodySmall, color = HandsetColors.InkSecondary)
+    }
+}
+
 private fun LazyListScope.updateLedgerRows(
     matches: List<InstalledAppMatch>,
     state: HandsetUiState,
     onOpenDetail: (HandsetAppItem) -> Unit,
     onInstall: (HandsetAppItem) -> Unit,
     onCancelDownload: (String) -> Unit,
+    /** For apps whose copy the store cannot simply install over. */
+    onChangeSource: ((HandsetAppItem) -> Unit)? = null,
 ) {
     itemsIndexed(matches, key = { _, it -> "upd:${it.app.id}" }) { idx, match ->
         val context = LocalContext.current
@@ -511,7 +484,7 @@ private fun LazyListScope.updateLedgerRows(
                     if (idx < matches.lastIndex) {
                         drawLine(
                             color = HandsetColors.InkPrimary.copy(alpha = 0.10f),
-                            start = Offset(72.dp.toPx(), size.height + 10.dp.toPx()),
+                            start = Offset(56.dp.toPx(), size.height + 10.dp.toPx()),
                             end = Offset(size.width, size.height + 10.dp.toPx()),
                             strokeWidth = 0.5.dp.toPx(),
                         )
@@ -519,70 +492,35 @@ private fun LazyListScope.updateLedgerRows(
                 },
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            AppIconWell(app = match.app, sizeDp = 52, sharedKey = "upd_icon:${match.app.id}", progress = progress)
+            AppIconWell(app = match.app, sizeDp = 44, sharedKey = "upd_icon:${match.app.id}", progress = progress)
             Spacer(Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = match.app.name.removeSuffix("*"),
+                    style = HandsetType.Body,
                     color = HandsetColors.InkPrimary,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
                     text = when {
                         match.isPendingBuild -> "${match.installedVersion} → Pending build"
-                        // An arrow only where there is something newer to move to.
-                        !match.hasUpdate -> match.installedVersion
-                        else -> "${match.installedVersion} → ${match.latestVersion}"
+                        match.updatedBy.isNotEmpty() -> "${match.installedVersion} · from ${match.updatedBy}"
+                        else -> match.installedVersion
                     },
-                    color = if (match.hasUpdate && !match.isPendingBuild) HandsetColors.AccentBlue else HandsetColors.InkSecondary,
-                    fontSize = 13.sp,
+                    style = HandsetType.BodySmall,
+                    color = HandsetColors.InkSecondary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
             Spacer(Modifier.width(10.dp))
             when {
-                progress.isActiveDownload -> {
-                    StoreActionPill(
-                        isInstalled = true,
-                        progress = progress,
-                        onInstall = { onInstall(match.app) },
-                        onCancel = { onCancelDownload(match.app.id) },
-                    )
-                }
-                progress is AppInstallProgress.Installing -> {
-                    IosAppActionPill(
-                        label = "...",
-                        variant = ActionPillVariant.MUTED,
-                        progress = progress,
-                        enabled = false,
-                        onClick = {},
-                    )
-                }
-                progress is AppInstallProgress.ReadyToInstall -> {
-                    IosAppActionPill(
-                        label = str.btnInstallCached,
-                        variant = ActionPillVariant.PRIMARY_BLUE,
-                        onClick = { onInstall(match.app) },
-                    )
-                }
-                progress is AppInstallProgress.Failed -> {
-                    IosAppActionPill(
-                        label = str.btnRetry,
-                        variant = ActionPillVariant.PRIMARY_BLUE,
-                        onClick = { onInstall(match.app) },
-                    )
-                }
+                progress !is AppInstallProgress.Idle && progress !is AppInstallProgress.Installed ->
+                    UpdateButton(match, progress, onInstall = { onInstall(match.app) }, onCancel = { onCancelDownload(match.app.id) })
                 match.isPendingBuild -> {
                     val repoTarget = when {
-                        match.app.downloadUrl.contains("codeberg.org", true) && match.app.repoSlug.isNotBlank() ->
-                            "https://codeberg.org/${match.app.repoSlug}"
-                        match.app.downloadUrl.contains("gitlab.com", true) && match.app.repoSlug.isNotBlank() ->
-                            "https://gitlab.com/${match.app.repoSlug}"
-                        match.app.repoSlug.isNotBlank() -> "https://github.com/${match.app.repoSlug}"
+                        match.app.projectUrl.isNotEmpty() -> match.app.projectUrl
                         match.app.downloadUrl.startsWith("http") -> match.app.downloadUrl
                         else -> "https://f-droid.org/packages/${match.app.packageName}"
                     }
@@ -596,12 +534,11 @@ private fun LazyListScope.updateLedgerRows(
                         },
                     )
                 }
+                onChangeSource != null -> {
+                    IosAppActionPill(label = "CHANGE", variant = ActionPillVariant.SECONDARY_GRAY, onClick = { onChangeSource(match.app) })
+                }
                 else -> {
-                    IosAppActionPill(
-                        label = if (match.hasUpdate) str.btnUpdate else "REINSTALL",
-                        variant = if (match.hasUpdate) ActionPillVariant.PRIMARY_BLUE else ActionPillVariant.SECONDARY_GRAY,
-                        onClick = { onInstall(match.app) },
-                    )
+                    OverflowMenu(listOf(TileAction("Reinstall", Icons.Rounded.Refresh) { onInstall(match.app) }))
                 }
             }
         }

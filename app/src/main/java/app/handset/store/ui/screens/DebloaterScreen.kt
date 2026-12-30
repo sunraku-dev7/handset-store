@@ -123,14 +123,14 @@ class DebloaterViewModel(application: Application) : AndroidViewModel(applicatio
 
     private suspend fun definitions(): Map<String, DebloatDefinition> {
         val weekMs = 7L * 24 * 60 * 60 * 1000
-        if (!cache.exists() || System.currentTimeMillis() - cache.lastModified() > weekMs) {
-            runCatching {
-                val text = HttpClientProvider.fetchAbsoluteText(Debloat.LIST_URL)
-                Debloat.parse(text) // only a readable list replaces the cached copy
-                cache.writeText(text)
-            }
-        }
-        return Debloat.parse(cache.readText())
+        // Null too for a copy cut short by the app closing, so it is downloaded again.
+        val saved = runCatching { Debloat.parse(cache.readText()) }.getOrNull()
+        if (saved != null && System.currentTimeMillis() - cache.lastModified() < weekMs) return saved
+        return runCatching {
+            val text = HttpClientProvider.fetchAbsoluteText(Debloat.LIST_URL)
+            // Only a readable list replaces the cached copy.
+            Debloat.parse(text).also { cache.writeText(text) }
+        }.getOrElse { saved ?: throw it }
     }
 
     private fun scan(definitions: Map<String, DebloatDefinition>): List<BloatPackage> {
@@ -313,7 +313,7 @@ fun DebloaterScreen(model: DebloaterViewModel = viewModel()) {
             Button(
                 onClick = { preview = true },
                 enabled = !state.loading,
-                colors = ButtonDefaults.buttonColors(containerColor = HandsetColors.AccentBlue, contentColor = HandsetColors.OnAccent),
+                colors = ButtonDefaults.buttonColors(containerColor = HandsetColors.Accent, contentColor = HandsetColors.OnAccent),
                 modifier = Modifier.fillMaxWidth().height(50.dp),
             ) {
                 Text(if (restoring) "Preview restore (${chosen.size})" else "Preview removal (${chosen.size})", style = HandsetType.CardTitle)

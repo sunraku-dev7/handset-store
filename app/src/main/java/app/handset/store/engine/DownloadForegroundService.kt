@@ -1,5 +1,7 @@
 package app.handset.store.engine
 
+import app.handset.store.ui.theme.HandsetColors
+import androidx.compose.ui.graphics.toArgb
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -12,7 +14,8 @@ import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
-import app.handset.store.MainActivity
+import app.handset.store.StoreActivity
+import app.handset.store.SwapActivity
 import app.handset.store.R
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -66,23 +69,39 @@ class DownloadForegroundService : Service() {
         val progressPct = intent?.getIntExtra(EXTRA_PROGRESS_PCT, -1) ?: -1
         val notification = buildProgressNotification(this, title, subtitle, progressPct)
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(
-                NOTIFY_ID_PROGRESS,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
-            )
-        } else {
-            startForeground(NOTIFY_ID_PROGRESS, notification)
+        // Android refuses this in the background, or once the day's allowance is used. The download goes on without it.
+        val started = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(
+                    NOTIFY_ID_PROGRESS,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
+                )
+            } else {
+                startForeground(NOTIFY_ID_PROGRESS, notification)
+            }
+        }.isSuccess
+        starting = false
+        if (!started) {
+            refused = true
+            stopWhenStarted = false
+            stopSelf()
+            return START_NOT_STICKY
         }
         isServiceForeground = true
-        starting = false
         if (stopWhenStarted) {
             stopWhenStarted = false
             stopForegroundCompat()
             stopSelf()
         }
         return START_NOT_STICKY
+    }
+
+    /** Android 15 allows six hours a day, and closes the app if the service stays after that. */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        refused = true
+        stopForegroundCompat()
+        stopSelf()
     }
 
     override fun onDestroy() {
@@ -108,6 +127,8 @@ class DownloadForegroundService : Service() {
         const val EXTRA_TITLE = "extra_title"
         const val EXTRA_SUBTITLE = "extra_subtitle"
         const val EXTRA_PROGRESS_PCT = "extra_progress_pct"
+        private const val NOTIFY_ID_WAITING = 4099
+
         /** The manifest alias of MainActivity that only this app can open. */
         const val INSTALL_ENTRY = "app.handset.store.InstallEntry"
         const val EXTRA_INSTALL_APP_ID = "handset_install_app_id"
@@ -127,6 +148,10 @@ class DownloadForegroundService : Service() {
 
         @Volatile
         private var stopWhenStarted = false
+
+        /** Android turned the service down, so it is not asked again for these downloads. */
+        @Volatile
+        private var refused = false
 
         fun ensureChannels(context: Context) {
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
@@ -193,6 +218,7 @@ class DownloadForegroundService : Service() {
                 putExtra(EXTRA_SUBTITLE, subtitle)
                 putExtra(EXTRA_PROGRESS_PCT, pct)
             }
+            if (refused) return
             stopWhenStarted = false
             starting = true
             runCatching {
@@ -201,6 +227,7 @@ class DownloadForegroundService : Service() {
         }
 
         fun stop(context: Context) {
+            refused = false
             isServiceForeground = false
             if (starting) {
                 stopWhenStarted = true
@@ -240,13 +267,14 @@ class DownloadForegroundService : Service() {
 
             val verLabel = versionTag.takeIf { it.isNotBlank() && !it.equals("latest", true) }
             val text = if (verLabel != null) {
-                "$verLabel downloaded · Tap to start Android installer"
+                "$verLabel is downloaded. Tap to install."
             } else {
-                "APK cached · Tap to start Android installer"
+                "Downloaded. Tap to install."
             }
 
             val notification = NotificationCompat.Builder(context, CHANNEL_INSTALLS)
-                .setSmallIcon(R.drawable.ic_launcher_handset)
+                .setSmallIcon(R.drawable.ic_notification_handset)
+                .setColor(HandsetColors.BrandBlue.toArgb())
                 .setContentTitle("Ready to install · $appName")
                 .setContentText(text)
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
@@ -256,6 +284,27 @@ class DownloadForegroundService : Service() {
                 .build()
 
             runCatching { nm.notify(notifId, notification) }
+        }
+
+        /** One note for everything that waited for Wi-Fi. */
+        fun showWaitingReady(context: Context, names: List<String>) {
+            ensureChannels(context)
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+            val open = PendingIntent.getActivity(
+                context,
+                NOTIFY_ID_WAITING,
+                SwapActivity.waiting(context).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            val notification = NotificationCompat.Builder(context, CHANNEL_INSTALLS)
+                .setSmallIcon(R.drawable.ic_notification_handset)
+                .setColor(HandsetColors.BrandBlue.toArgb())
+                .setContentTitle(if (names.size == 1) "${names.first()} is ready" else "${names.size} apps from earlier are ready")
+                .setContentText(if (names.size == 1) "Tap to install" else "Tap to install ${names.joinToString()}")
+                .setAutoCancel(true)
+                .setContentIntent(open)
+                .build()
+            runCatching { nm.notify(NOTIFY_ID_WAITING, notification) }
         }
 
         fun clearReadyNotification(context: Context, appId: String) {
@@ -275,7 +324,7 @@ class DownloadForegroundService : Service() {
             val openAppIntent = PendingIntent.getActivity(
                 context,
                 NOTIFY_ID_PROGRESS,
-                Intent(context, MainActivity::class.java).apply {
+                Intent(context, StoreActivity::class.java).apply {
                     flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
                 },
                 immFlags,
@@ -289,7 +338,8 @@ class DownloadForegroundService : Service() {
                 immFlags,
             )
             return NotificationCompat.Builder(context, CHANNEL_DOWNLOADS)
-                .setSmallIcon(R.drawable.ic_launcher_handset)
+                .setSmallIcon(R.drawable.ic_notification_handset)
+                .setColor(HandsetColors.BrandBlue.toArgb())
                 .setContentTitle(title)
                 .setContentText(subtitle)
                 .setOngoing(true)

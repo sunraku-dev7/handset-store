@@ -131,8 +131,9 @@ fun PlanScreen(
         if (!state.includeUnofficialInTotal && app.trustTier == TrustTier.UNOFFICIAL) null
         else ReceiptEngine.computeSavingsDetail(app.savingsKey?.let { prices[it] }, state.currency)
     }
-    val totalReclaimed = savingsPairs.sumOf { it?.amount ?: 0.0 }
-    val hasOneTime = savingsPairs.any { it?.isOneTime == true && it.amount > 0.0 }
+    val counted = ReceiptEngine.countedOnce(rows.map { it.first }.zip(savingsPairs), { it.first.savingsKey }) { it.second?.amount ?: 0.0 }
+    val totalReclaimed = counted.sumOf { it.second?.amount ?: 0.0 }
+    val hasOneTime = counted.any { it.second?.isOneTime == true }
     val activeDownloadCount = remember(rows, state.downloadStates) {
         rows.count { (app, _) ->
             val prog = state.downloadStates[app.id]
@@ -199,7 +200,7 @@ fun PlanScreen(
                             Spacer(Modifier.height(14.dp))
                             IosAppActionPill(
                                 label = str.scanTitle,
-                                variant = ActionPillVariant.PRIMARY_BLUE,
+                                variant = ActionPillVariant.PRIMARY,
                                 onClick = onOpenScan,
                             )
                         }
@@ -217,7 +218,7 @@ fun PlanScreen(
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = if (allDone) "ALL UPGRADES COMPLETE" else "PROGRESS",
-                                        color = if (allDone) HandsetColors.TrustVerified else HandsetColors.AccentBlue,
+                                        color = if (allDone) HandsetColors.TrustVerified else HandsetColors.Accent,
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         letterSpacing = 0.4.sp,
@@ -247,7 +248,7 @@ fun PlanScreen(
                                 } else {
                                     IosAppActionPill(
                                         label = if (allDone) str.btnDone else str.executePlan,
-                                        variant = if (allDone) ActionPillVariant.DONE_GREEN else ActionPillVariant.PRIMARY_BLUE,
+                                        variant = if (allDone) ActionPillVariant.DONE_GREEN else ActionPillVariant.PRIMARY,
                                         enabled = !allDone,
                                         onClick = {
                                             sounds?.lock()
@@ -376,7 +377,7 @@ fun PlanScreen(
                     Spacer(Modifier.width(10.dp))
                     IosAppActionPill(
                         label = "Undo",
-                        variant = ActionPillVariant.PRIMARY_BLUE,
+                        variant = ActionPillVariant.PRIMARY,
                         onClick = onUndoRemove,
                     )
                 }
@@ -395,12 +396,12 @@ fun PlanScreen(
             text = {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(
-                        "Friend opens Handset with this link or scans the thermal QR card.",
+                        if (qrBitmap != null) "Friend opens Handset with this link or scans the thermal QR card." else "This plan is too long for a QR code. Copy the link instead.",
                         color = HandsetColors.InkSecondary,
                         fontSize = 13.5.sp,
                     )
                     Spacer(Modifier.height(12.dp))
-                    Column(
+                    if (qrBitmap != null) Column(
                         modifier = Modifier
                             .clip(RoundedCornerShape(16.dp))
                             .background(HandsetColors.PaperStock)
@@ -427,7 +428,7 @@ fun PlanScreen(
                     onToast("Copied handset://plan link")
                     showQrModal = false
                 }) {
-                    Text("Copy Link", color = HandsetColors.AccentBlue, fontWeight = FontWeight.SemiBold)
+                    Text("Copy Link", color = HandsetColors.Accent, fontWeight = FontWeight.SemiBold)
                 }
             },
             dismissButton = {
@@ -455,7 +456,7 @@ private fun LazyListScope.planLedgerItems(
         val sounds = LocalHandsetSounds.current
         val savings = ReceiptEngine.computeSavingsDetail(app.savingsKey?.let { prices[it] }, state.currency)
         val dl = state.downloadStates[app.id]
-        val isInstalled = app.packageName in state.installedPackageNames
+        val isInstalled = app in state.onPhone
 
         val currentOnRemove by rememberUpdatedState(onRemoveFromPlan)
         val dismissState = rememberSwipeToDismissBoxState()

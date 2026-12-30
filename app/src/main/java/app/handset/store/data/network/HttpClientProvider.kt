@@ -1,5 +1,7 @@
 package app.handset.store.data.network
 
+import okhttp3.Protocol
+import app.handset.store.data.remote.HandsetApi
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.okhttp.OkHttp
 import io.ktor.client.plugins.HttpTimeout
@@ -11,10 +13,11 @@ import io.ktor.client.statement.readRawBytes
 import io.ktor.http.ContentType
 import io.ktor.http.contentType
 import io.ktor.http.isSuccess
+import java.io.IOException
+import java.net.URI
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
 import okhttp3.Dns
@@ -26,68 +29,49 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 /**
- * Resolves system DNS first; if an ISP or DNS blocker returns a sinkhole (0.0.0.0 / 127.0.0.1)
- * or fails (e.g., raw.githubusercontent.com throttling), resolves via Cloudflare/Google DoH JSON.
+ * Asks the network's own DNS first. Some providers and ad blockers answer with an address on the phone
+ * itself, or with nothing, for hosts the store needs. Public DNS over HTTPS answers then.
  */
-object FallbackDns : Dns {
-    private val cache = ConcurrentHashMap<String, Pair<Long, List<InetAddress>>>()
+object BackupDns : Dns {
+    private class Answer(val addresses: List<InetAddress>, val expires: Long)
 
-    fun clearCache() {
-        cache.clear()
-    }
-    private val dohClient by lazy {
-        OkHttpClient.Builder()
-            .connectTimeout(5, TimeUnit.SECONDS)
-            .readTimeout(6, TimeUnit.SECONDS)
-            .build()
-    }
+    private val answers = ConcurrentHashMap<String, Answer>()
+    private val web by lazy { OkHttpClient.Builder().callTimeout(7, TimeUnit.SECONDS).build() }
+
+    /** For a retry after a failed connection, when the last answer may be the reason. */
+    fun forget() = answers.clear()
 
     override fun lookup(hostname: String): List<InetAddress> {
-        val cached = cache[hostname]
-        if (cached != null && System.currentTimeMillis() - cached.first < 60_000L) {
-            return cached.second
-        }
-
-        val sys = runCatching { Dns.SYSTEM.lookup(hostname) }
-            .getOrNull()
-            ?.filterNot { it.isAnyLocalAddress || it.isLoopbackAddress }
-        if (!sys.isNullOrEmpty()) {
-            cache[hostname] = System.currentTimeMillis() to sys
-            return sys
-        }
-
-        val endpoints = listOf(
-            "https://1.1.1.1/dns-query?name=$hostname&type=A",
-            "https://dns.google/resolve?name=$hostname&type=A",
+        val now = System.nanoTime()
+        answers[hostname]?.takeIf { it.expires - now > 0 }?.let { return it.addresses }
+        val ways = sequenceOf(
+            { Dns.SYSTEM.lookup(hostname) },
+            { askOverHttps("https://1.1.1.1/dns-query", hostname) },
+            { askOverHttps("https://dns.google/resolve", hostname) },
         )
-        for (url in endpoints) {
-            val resolved = runCatching { queryDoh(url) }.getOrNull()
-            if (!resolved.isNullOrEmpty()) {
-                cache[hostname] = System.currentTimeMillis() to resolved
-                return resolved
-            }
-        }
-        throw UnknownHostException(hostname)
+        val found = ways.map { ask -> runCatching(ask).getOrDefault(emptyList()).filterNot(::pointsAtThisPhone) }
+            .firstOrNull { it.isNotEmpty() } ?: throw UnknownHostException(hostname)
+        answers[hostname] = Answer(found, now + TimeUnit.MINUTES.toNanos(1))
+        return found
     }
 
-    private fun queryDoh(url: String): List<InetAddress> {
-        val req = Request.Builder()
-            .url(url)
-            .header("Accept", "application/dns-json")
-            .build()
-        dohClient.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) return emptyList()
-            val body = resp.body?.string().orEmpty()
-            val obj = HttpClientProvider.json.decodeFromString<kotlinx.serialization.json.JsonObject>(body)
-            val answers = obj["Answer"]?.jsonArray ?: return emptyList()
-            return answers.mapNotNull { el ->
-                val o = el.jsonObject
-                if (o["type"]?.jsonPrimitive?.content?.toIntOrNull() != 1) return@mapNotNull null
-                val ip = o["data"]?.jsonPrimitive?.content ?: return@mapNotNull null
-                runCatching { InetAddress.getByName(ip) }.getOrNull()
-            }.filterNot { it.isAnyLocalAddress || it.isLoopbackAddress }
-        }
+    private fun pointsAtThisPhone(address: InetAddress) = address.isLoopbackAddress || address.isAnyLocalAddress
+
+    private fun askOverHttps(resolver: String, hostname: String): List<InetAddress> {
+        val request = Request.Builder().url("$resolver?name=$hostname&type=A").header("Accept", "application/dns-json").build()
+        val reply = web.newCall(request).execute().use { it.body?.string().orEmpty() }
+        return HttpClientProvider.json.decodeFromString<DnsReply>(reply).answers
+            .filter { it.type == ADDRESS_RECORD }
+            .map { InetAddress.getByName(it.data) }
     }
+
+    @Serializable
+    private class DnsReply(@SerialName("Answer") val answers: List<DnsRecord> = emptyList())
+
+    @Serializable
+    private class DnsRecord(val type: Int = 0, val data: String = "")
+
+    private const val ADDRESS_RECORD = 1
 }
 
 object HttpClientProvider {
@@ -99,7 +83,7 @@ object HttpClientProvider {
 
     val imageOkHttpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
-            .dns(FallbackDns)
+            .dns(BackupDns)
             .dispatcher(Dispatcher().apply {
                 maxRequests = 64
                 maxRequestsPerHost = 16
@@ -115,7 +99,7 @@ object HttpClientProvider {
         HttpClient(OkHttp) {
             engine {
                 config {
-                    dns(FallbackDns)
+                    dns(BackupDns)
                     dispatcher(Dispatcher().apply {
                         maxRequests = 48
                         maxRequestsPerHost = 12
@@ -141,7 +125,7 @@ object HttpClientProvider {
      */
     val downloadOkHttpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
-            .dns(FallbackDns)
+            .dns(BackupDns)
             .dispatcher(Dispatcher().apply {
                 maxRequests = 24
                 maxRequestsPerHost = 8
@@ -154,6 +138,16 @@ object HttpClientProvider {
             .retryOnConnectionFailure(true)
             .followRedirects(true)
             .followSslRedirects(true)
+            .build()
+    }
+
+    /** For app files. HTTP/1.1 gives each piece of a file its own connection, where HTTP/2 would share one. */
+    val apkOkHttpClient: OkHttpClient by lazy {
+        downloadOkHttpClient.newBuilder()
+            .protocols(listOf(Protocol.HTTP_1_1))
+            .connectionPool(ConnectionPool(24, 1, TimeUnit.MINUTES))
+            // A stalled connection is dropped and its piece carries on over a new one.
+            .readTimeout(20, TimeUnit.SECONDS)
             .build()
     }
 
@@ -174,16 +168,25 @@ object HttpClientProvider {
     }
 
     /** Owned catalog first, upstream fallback second (see [CatalogSource]). */
-    val DATA_MIRRORS: List<String> = CatalogSource.dataMirrors
+    val SHELF_MIRRORS: List<String> = CatalogSource.shelfMirrors
 
     val MAIN_MIRRORS: List<String> = CatalogSource.mainMirrors
 
     val FRESH_MIRRORS: List<String> = CatalogSource.freshMirrors
 
-    suspend fun fetchWithFailover(mirrors: List<String>, relativePath: String): ByteArray {
+    internal fun hostOf(url: String): String =
+        runCatching { URI(url).host?.lowercase().orEmpty() }.getOrDefault("")
+
+    suspend fun fetchWithFailover(
+        mirrors: List<String>,
+        relativePath: String,
+        deadHosts: MutableSet<String>? = null,
+    ): ByteArray {
         var lastError: Throwable? = null
         val clean = relativePath.trimStart('/')
-        for (base in mirrors) {
+        // A host that failed once is tried last, not dropped: one slow file must not block the rest.
+        for (base in mirrors.sortedBy { deadHosts?.contains(hostOf(it)) == true }) {
+            val host = hostOf(base)
             try {
                 val resp = client.get(base + clean)
                 if (resp.status.isSuccess()) {
@@ -191,13 +194,27 @@ object HttpClientProvider {
                 }
             } catch (t: Throwable) {
                 lastError = t
+                if (deadHosts != null && host.isNotEmpty() && t is IOException) {
+                    deadHosts += host
+                }
             }
         }
         throw lastError ?: IllegalStateException("All mirrors failed for $relativePath")
     }
 
+    suspend fun fetchPublicText(url: String): String {
+        val response = client.get(url)
+        if (!response.status.isSuccess()) error("HTTP ${response.status.value} for $url")
+        return response.readRawBytes().decodeToString()
+    }
+
     suspend fun fetchAbsoluteText(url: String): String {
-        val resp = client.get(url)
+        var resp = client.get(url)
+        // GitHub allows few requests an hour without a login; the store server keeps a copy of release info.
+        if (resp.status.value == 403 || resp.status.value == 429) {
+            val cached = HandsetApi.releaseCache(url)?.let { client.get(it) }
+            if (cached?.status?.isSuccess() == true) resp = cached
+        }
         if (!resp.status.isSuccess()) {
             error("HTTP ${resp.status.value} for $url")
         }

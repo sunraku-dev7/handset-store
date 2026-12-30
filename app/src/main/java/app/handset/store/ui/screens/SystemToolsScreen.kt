@@ -160,7 +160,7 @@ fun SystemToolsScreen(
                         val (icon, tint) = when (label) {
                             "Camera" -> Icons.Rounded.PhotoCamera to HandsetColors.TrustVerified
                             "Microphone" -> Icons.Rounded.Mic to HandsetColors.TrustUnofficial
-                            "Precise location" -> Icons.Rounded.LocationOn to HandsetColors.AccentBlue
+                            "Precise location" -> Icons.Rounded.LocationOn to HandsetColors.Accent
                             "Contacts" -> Icons.Rounded.Contacts to HandsetColors.CatCustom
                             else -> Icons.Rounded.Sms to HandsetColors.CatDeGoogle
                         }
@@ -177,7 +177,6 @@ fun SystemToolsScreen(
                     title = "Install APK, XAPK, APKM, or ZIP",
                     valueText = "Choose file",
                     icon = Icons.Rounded.FileOpen,
-                    iconBg = HandsetColors.SignalOrange,
                     showDivider = false,
                     onClick = { pickFile.launch(arrayOf("*/*")) },
                 )

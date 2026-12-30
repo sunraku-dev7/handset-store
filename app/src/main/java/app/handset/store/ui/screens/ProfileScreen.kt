@@ -1,5 +1,21 @@
 package app.handset.store.ui.screens
 
+import androidx.compose.material.icons.rounded.EmojiEvents
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.heading
+import app.handset.store.ui.components.WideButton
+import androidx.compose.material.icons.rounded.Campaign
+import app.handset.store.engine.ShizukuBridge
+import app.handset.store.engine.LinkSetup
+import androidx.compose.material.icons.rounded.Wifi
+import app.handset.store.HandsetApp
+import app.handset.store.SwapActivity
+import android.content.Context
+import androidx.compose.material.icons.rounded.Link
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
+import app.handset.store.ui.components.IosLiquidSwitch
+import app.handset.store.ui.theme.LocalStrings
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.material.icons.rounded.ChevronRight
@@ -86,26 +102,45 @@ private fun shareText(context: android.content.Context, text: String) {
     context.startActivity(Intent.createChooser(send, "Share"))
 }
 
-private enum class ProfilePage { HOME, BLOGS, APPS, VOTES, CARDS, ACCOUNT, EDIT }
+internal enum class ProfilePage { HOME, BLOGS, APPS, VOTES, CARDS, LINKS, ACCOUNT, EDIT, CREDITS }
 
 /** Who you are, then a short list. Blogs, apps and votes each open on their own page. */
 @Composable
-fun ProfileScreen(
+internal fun ProfileScreen(
     state: HandsetUiState,
     onOpenUpdates: () -> Unit,
     onOpenSettings: () -> Unit,
+    unreadMessages: Int,
+    onOpenMessages: () -> Unit,
     onOpenDetail: (HandsetAppItem, String) -> Unit,
     onInstall: (HandsetAppItem) -> Unit,
     onInstallAll: (List<HandsetAppItem>) -> Unit,
+    onCancelDownload: (String) -> Unit,
+    onToggleShizuku: () -> Unit,
+    onToggleRoot: () -> Unit,
+    onTogglePatches: () -> Unit,
+    onJoinCredits: () -> Unit,
+    /** The page the guide is talking about, open for as long as it does. */
+    guidePage: ProfilePage? = null,
     onCardLinkHandled: () -> Unit = {},
     account: AccountViewModel = viewModel(),
 ) {
+    val str = LocalStrings.current
     val context = LocalContext.current
+    // Read again after a visit to the phone's own settings.
+    val visit by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+    val linksOpenHere = remember(visit) { LinkSetup.sites(context)?.first()?.on }
+    val waiting by remember { (context.applicationContext as HandsetApp).wifi.waiting }.collectAsStateWithLifecycle(emptyList())
     val ui by account.state.collectAsStateWithLifecycle()
     var page by rememberSaveable { mutableStateOf(ProfilePage.HOME) }
     var editing by rememberSaveable { mutableStateOf(false) }
 
-    LaunchedEffect(Unit) { account.loadCommunity() }
+    LaunchedEffect(Unit) { account.visitCommunity() }
+    var openedByGuide by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(guidePage) {
+        if (guidePage != null) page = guidePage else if (openedByGuide) page = ProfilePage.HOME
+        openedByGuide = guidePage != null
+    }
 
     LaunchedEffect(state.pendingCardId) {
         if (state.pendingCardId.isNotBlank()) {
@@ -173,6 +208,30 @@ fun ProfileScreen(
             }
             Spacer(Modifier.height(16.dp))
         }
+        item("credits") {
+            IosGroupedCard(modifier = Modifier.padding(horizontal = HandsetDimens.ScreenPad)) {
+                IosGroupedNavigationRow(
+                    title = HALL_OF_CREDITS,
+                    icon = Icons.Rounded.EmojiEvents,
+                    showDivider = false,
+                    onClick = { open(ProfilePage.CREDITS) },
+                )
+            }
+            Spacer(Modifier.height(16.dp))
+        }
+        item("messages") {
+            IosGroupedCard(modifier = Modifier.padding(horizontal = HandsetDimens.ScreenPad)) {
+                IosGroupedNavigationRow(
+                    title = DEVS_MESSAGES,
+                    valueText = count(unreadMessages)?.let { "$it new" },
+                    valueColor = HandsetColors.Accent,
+                    icon = Icons.Rounded.Campaign,
+                    showDivider = false,
+                    onClick = onOpenMessages,
+                )
+            }
+            Spacer(Modifier.height(16.dp))
+        }
         item("yours") {
             IosGroupedCard(modifier = Modifier.padding(horizontal = HandsetDimens.ScreenPad)) {
                 if (ui.signedIn) {
@@ -187,21 +246,18 @@ fun ProfileScreen(
                     title = "My apps",
                     valueText = count(saved.size + suggested.size),
                     icon = Icons.Rounded.Apps,
-                    iconBg = HandsetColors.CatCustom,
                     onClick = { open(ProfilePage.APPS) },
                 )
                 IosGroupedNavigationRow(
                     title = "My votes",
                     valueText = count(voted.size + votedRequests.size),
                     icon = Icons.Rounded.ThumbUp,
-                    iconBg = HandsetColors.TrustUnofficial,
                     onClick = { open(ProfilePage.VOTES) },
                 )
                 IosGroupedNavigationRow(
                     title = "Share cards",
                     valueText = count(ui.localCards.size),
                     icon = Icons.Rounded.Style,
-                    iconBg = HandsetColors.TrustVerified,
                     showDivider = false,
                     onClick = { open(ProfilePage.CARDS) },
                 )
@@ -215,6 +271,21 @@ fun ProfileScreen(
                     valueText = count(updates),
                     icon = Icons.Rounded.SystemUpdate,
                     onClick = onOpenUpdates,
+                )
+                if (waiting.isNotEmpty()) {
+                    IosGroupedNavigationRow(
+                        title = str.wifiTitle,
+                        valueText = "${waiting.size}",
+                        icon = Icons.Rounded.Wifi,
+                        onClick = { context.startActivity(SwapActivity.waiting(context)) },
+                    )
+                }
+                IosGroupedNavigationRow(
+                    title = str.linksAndInstalls,
+                    valueText = str.setUpLabel.takeIf { linksOpenHere == false },
+                    valueColor = HandsetColors.Accent,
+                    icon = Icons.Rounded.Link,
+                    onClick = { open(ProfilePage.LINKS) },
                 )
                 IosGroupedNavigationRow(
                     title = "Settings and backup",
@@ -233,11 +304,19 @@ fun ProfileScreen(
 
     when (page) {
         ProfilePage.CARDS -> CardsPage(state, ui, account, onNew = { editing = true }, onClose = back)
+        ProfilePage.LINKS -> LinksPage(state, onToggleShizuku, onToggleRoot, onTogglePatches, back)
         ProfilePage.ACCOUNT -> AccountPage(ui, account, onEdit = { page = ProfilePage.EDIT }, onClose = back)
         ProfilePage.EDIT -> EditProfilePage(ui, account, onClose = { page = ProfilePage.ACCOUNT })
         ProfilePage.BLOGS -> MyBlogsPage(state.allApps, ui, account, onClose = back)
         ProfilePage.APPS -> MyAppsPage(saved, suggested, state.allApps, openApp, account::withdraw, back)
         ProfilePage.VOTES -> MyVotesPage(voted, votedRequests, ui.requests, state.allApps, openApp, back)
+        ProfilePage.CREDITS -> HallOfCreditsPage(
+            onJoin = {
+                back()
+                onJoinCredits()
+            },
+            onClose = back,
+        )
         ProfilePage.HOME -> Unit
     }
     if (editing) {
@@ -258,10 +337,126 @@ fun ProfileScreen(
             onInstall = onInstall,
             onOpenDetail = onOpenDetail,
             onInstallAll = onInstallAll,
+            onCancelDownload = onCancelDownload,
             onClose = { account.showCard(null) },
         )
     }
 }
+
+/** The choices that change how Handset works outside its own pages. */
+@Composable
+private fun LinksPage(
+    state: HandsetUiState,
+    onToggleShizuku: () -> Unit,
+    onToggleRoot: () -> Unit,
+    onTogglePatches: () -> Unit,
+    onClose: () -> Unit,
+) {
+    val str = LocalStrings.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val visit by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+    var changes by remember { mutableIntStateOf(0) }
+    val sites = remember(visit, changes) { LinkSetup.sites(context) }
+    val canDoAll = sites != null && sites.any { !it.on } && (state.useRoot || remember(visit) { ShizukuBridge.isAvailable() })
+    FullScreenDialog(onClose) {
+        DialogHeader(str.linksAndInstalls, onClose)
+        LazyColumn(
+            Modifier.weight(1f),
+            contentPadding = PaddingValues(start = HandsetDimens.ScreenPad, end = HandsetDimens.ScreenPad, top = 8.dp, bottom = 24.dp),
+        ) {
+            if (sites != null) {
+                item("links") {
+                    PageSection("Open app links here", "Tap a link to an app anywhere and install it from a small card.")
+                    IosGroupedCard {
+                        sites.forEachIndexed { at, site ->
+                            IosGroupedNavigationRow(
+                                title = listOf("GitHub, GitLab, Codeberg", "F-Droid", str.leavePlay)[at],
+                                valueText = if (site.on) str.onLabel else if (site.owner != null) str.linksOwned.format(site.ownerName) else str.setUpLabel,
+                                valueColor = if (site.on) HandsetColors.TrustVerified else if (site.owner != null) HandsetColors.InkSecondary else HandsetColors.Accent,
+                                showDivider = at < sites.lastIndex,
+                                onClick = { LinkSetup.openSettings(context, site) },
+                            )
+                        }
+                    }
+                    if (canDoAll) {
+                        WideButton(
+                            str.linksAll,
+                            onClick = {
+                                scope.launch {
+                                    // Without a yes there, the rows above still lead to the switches.
+                                    LinkSetup.turnOnAll(context, state.useRoot)
+                                    changes++
+                                }
+                            },
+                            modifier = Modifier.padding(top = 10.dp),
+                        )
+                    }
+                    Caption(
+                        when {
+                            canDoAll -> str.linksAllHint
+                            sites.all { it.on } -> "All set. Sharing a page to Handset works too."
+                            sites.first().on && sites.any { it.owner != null } -> str.linksTaken
+                            else -> "Tap a row, then Add link, and pick them all."
+                        },
+                    )
+                }
+            }
+            item("installs") {
+                PageSection("Install without a question", "Needs one of these on your phone. Leave both off if you do not know them.")
+                IosGroupedCard {
+                    SwitchRow("With Shizuku", state.useShizuku, onToggleShizuku)
+                    SwitchRow("With root", state.useRoot, onToggleRoot, last = true)
+                }
+                // This page covers the usual pop-up, so why a switch went back is said here.
+                val asleep = state.useShizuku && remember(visit, state.useShizuku) { !ShizukuBridge.hasPermission() }
+                val problem = state.toastMessage ?: if (asleep) "Shizuku is not running, so Android still asks. Open Shizuku and tap Start. A phone restart stops it." else null
+                Caption(problem ?: if (state.useShizuku || state.useRoot) "On. Apps install and update by themselves after the download." else "Off. Android asks before each install.")
+            }
+            item("patches") {
+                PageSection("Patched apps", "Several people make their own version of the same app.")
+                IosGroupedCard { SwitchRow("Let me pick the version", state.choosePatches, onTogglePatches, last = true) }
+                val example = remember(state.allApps) {
+                    val several = state.allApps.filter { it.patchChoices.size > 1 }
+                    several.firstOrNull { it.packageName == "com.google.android.youtube" } ?: several.firstOrNull()
+                }
+                val name = example?.name?.removeSuffix("*")?.removeSuffix(" Morphe")
+                Caption(
+                    when {
+                        example == null -> if (state.choosePatches) "You choose before each install." else "Handset picks the usual one for you."
+                        state.choosePatches -> "Get on $name first shows you ${example.patchChoices.size} versions and what each one changes."
+                        else -> "Get on $name installs the one by ${example.patchChoices.first().by} right away."
+                    },
+                )
+            }
+        }
+    }
+}
+
+/** What a group of switches is for, over its card. */
+@Composable
+private fun PageSection(title: String, note: String) {
+    Column(Modifier.padding(start = 4.dp, end = 4.dp, bottom = 10.dp)) {
+        Text(title, style = HandsetType.PostTitle, color = HandsetColors.InkPrimary, modifier = Modifier.semantics { heading() })
+        Text(note, style = HandsetType.BodySmall, color = HandsetColors.InkSecondary)
+    }
+}
+
+@Composable
+private fun SwitchRow(title: String, checked: Boolean, onToggle: () -> Unit, last: Boolean = false) = IosGroupedNavigationRow(
+    title = title,
+    showChevron = false,
+    showDivider = !last,
+    trailing = { IosLiquidSwitch(checked = checked, onCheckedChange = { onToggle() }) },
+)
+
+@Composable
+private fun Caption(text: String) = Text(
+    text,
+    style = HandsetType.BodySmall,
+    color = HandsetColors.InkSecondary,
+    modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
+)
 
 @Composable
 private fun CardsPage(
@@ -344,7 +539,7 @@ private fun CardsPage(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             OutlinedButton(
-                onClick = { importCard.launch(arrayOf("application/json", "text/*")) },
+                onClick = { importCard.launch(arrayOf("application/*", "text/*")) },
                 modifier = Modifier.height(52.dp),
             ) { Text("Import") }
             Button(onClick = onNew, modifier = Modifier.weight(1f).height(52.dp)) { Text("New card") }
@@ -355,10 +550,10 @@ private fun CardsPage(
 @Composable
 private fun Avatar(url: String, size: Dp) {
     Box(
-        Modifier.size(size).clip(CircleShape).background(HandsetColors.AccentBlue.copy(alpha = 0.14f)),
+        Modifier.size(size).clip(CircleShape).background(HandsetColors.Accent.copy(alpha = 0.14f)),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(Icons.Rounded.Person, contentDescription = null, tint = HandsetColors.AccentBlue, modifier = Modifier.size(size / 2))
+        Icon(Icons.Rounded.Person, contentDescription = null, tint = HandsetColors.Accent, modifier = Modifier.size(size / 2))
         if (url.isNotBlank()) {
             AsyncImage(model = url, contentDescription = "Your picture", contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
         }

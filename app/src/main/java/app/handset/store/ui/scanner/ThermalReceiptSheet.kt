@@ -65,7 +65,10 @@ import app.handset.store.ui.theme.LocalHandsetSounds
 import app.handset.store.ui.theme.ScrollTickEffect
 import app.handset.store.ui.theme.noiseTexture
 import app.handset.store.ui.theme.rememberNoiseShader
+import app.handset.store.data.remote.friendlyError
+import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -112,6 +115,21 @@ fun ThermalReceiptOverlay(
         animationSpec = spring(stiffness = 520f, dampingRatio = 0.55f),
         label = "stampSpring",
     )
+    val scope = rememberCoroutineScope()
+    var exporting by remember { mutableStateOf(false) }
+    fun export(then: (ReceiptCanvasExporter.ExportOutcome) -> Unit) {
+        if (exporting) return
+        exporting = true
+        scope.launch {
+            try {
+                then(ReceiptCanvasExporter.exportAndSave(context, receipt))
+            } catch (error: java.io.IOException) {
+                onToast(friendlyError(error, "Could not make the picture"))
+            } finally {
+                exporting = false
+            }
+        }
+    }
     val receiptScroll = rememberScrollState()
     ScrollTickEffect(receiptScroll)
 
@@ -460,8 +478,7 @@ fun ThermalReceiptOverlay(
                     modifier = Modifier.weight(1.2f),
                     minHeight = 46.dp,
                     onClick = {
-                        val out = ReceiptCanvasExporter.exportAndSave(context, receipt)
-                        onToast(if (out.savedToGallery) "Saved to Pictures/Handset" else "Saved receipt image")
+                        export { out -> onToast(if (out.savedToGallery) "Saved to Pictures/Handset" else "Could not save the picture. Use Share instead.") }
                     },
                 )
 
@@ -471,8 +488,7 @@ fun ThermalReceiptOverlay(
                     modifier = Modifier.weight(1.2f),
                     minHeight = 46.dp,
                     onClick = {
-                        val out = ReceiptCanvasExporter.exportAndSave(context, receipt)
-                        ReceiptCanvasExporter.launchShareSheet(context, out.shareUri)
+                        export { out -> ReceiptCanvasExporter.launchShareSheet(context, out.shareUri) }
                     },
                 )
 

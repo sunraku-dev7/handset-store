@@ -1,11 +1,7 @@
 package app.handset.store.ui.screens
 
 import androidx.compose.material.icons.rounded.Notifications
-import androidx.compose.material3.TextButton
 import androidx.compose.material.icons.rounded.Recommend
-import androidx.compose.animation.expandHorizontally
-import androidx.compose.animation.shrinkHorizontally
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.material.icons.rounded.Handyman
 import androidx.compose.material.icons.rounded.PlayCircle
@@ -34,7 +30,6 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -49,7 +44,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -62,28 +56,18 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Apps
 import app.handset.store.ui.components.IosGroupedNavigationRow
 import app.handset.store.ui.components.SortMenu
-import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.Bolt
-import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Palette
-import androidx.compose.material.icons.rounded.PlayCircleOutline
-import androidx.compose.material.icons.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.TaskAlt
-import androidx.compose.material.icons.rounded.Tune
-import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -112,7 +96,6 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -120,6 +103,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.handset.store.data.model.HandsetAppItem
+import app.handset.store.data.model.OnPhone
 import app.handset.store.data.model.MorpheCatalog
 import app.handset.store.data.model.SearchMatcher
 import app.handset.store.data.model.StoreCategory
@@ -141,11 +125,13 @@ import app.handset.store.ui.components.IosSegmentedControl
 import app.handset.store.ui.components.LiquidGlassSearchPill
 import app.handset.store.ui.components.LocalDockVisible
 import app.handset.store.ui.components.LocalLaunchApp
-import app.handset.store.ui.components.LocalScreenBackdrop
 import app.handset.store.ui.components.MorpheTabIcon
 import app.handset.store.ui.components.StorePtrIndicator
-import app.handset.store.ui.components.StoreSkeleton
-import app.handset.store.ui.components.optimizedImageUrl
+import app.handset.store.ui.components.TrustBadges
+import app.handset.store.ui.components.iconGlow
+import app.handset.store.data.repo.ReceiptResult
+import app.handset.store.ui.components.ListPlaceholder
+import app.handset.store.ui.components.pictureAt
 import app.handset.store.ui.theme.HandsetColors
 import app.handset.store.ui.theme.HandsetType
 import app.handset.store.ui.theme.LocalAppThemeStyle
@@ -169,12 +155,18 @@ fun HomeScreen(
     onCancelDownload: (String) -> Unit,
     onCleanApks: () -> Unit,
     onOpenScan: () -> Unit,
-    onOpenPlan: () -> Unit,
     onRefreshCatalog: () -> Unit,
     onOpenSettings: () -> Unit = {},
     onOpenUpdates: () -> Unit = {},
     onSubmitApp: () -> Unit = {},
     onOpenAnnouncements: () -> Unit = {},
+    onFollowLink: (String) -> Unit = {},
+    /** What a scan of this phone comes to. Null until it has run. */
+    phoneReceipt: ReceiptResult? = null,
+    /** Null while the savings card is swiped away. A new number each time it comes back. */
+    savingsRound: Int? = 0,
+    onHideSavings: () -> Unit = {},
+    takeSwipeHint: suspend () -> Boolean = { false },
 ) {
     val str = LocalStrings.current
     val sounds = LocalHandsetSounds.current
@@ -182,11 +174,14 @@ fun HomeScreen(
     var activeFilterId by rememberSaveable { mutableStateOf<String?>(null) }
     var sortMode by rememberSaveable { mutableIntStateOf(0) }
     var isSearchFocused by remember { mutableStateOf(false) }
+    var webQuery by rememberSaveable { mutableStateOf<String?>(null) }
+    webQuery?.let { asked ->
+        WebSearchSheet(asked, onFollow = { webQuery = null; onFollowLink(it) }, onDismiss = { webQuery = null })
+    }
     val focusManager = LocalFocusManager.current
     val searchFocusRequester = remember { FocusRequester() }
     val scope = rememberCoroutineScope()
     val mainListState = rememberLazyListState()
-    val density = LocalDensity.current
     ScrollTickEffect(mainListState)
 
     var homeTab by rememberSaveable { mutableIntStateOf(0) }
@@ -210,26 +205,26 @@ fun HomeScreen(
         }
     }
 
-    val featuredApps = remember(state.allApps) {
-        val rec = state.allApps.filter { it.isRecommended && it.trustTier != TrustTier.UNOFFICIAL }
+    val featuredApps = remember(state.storeApps) {
+        val rec = state.storeApps.filter { it.isRecommended && it.trustTier != TrustTier.UNOFFICIAL }
         val diverse = rec.distinctBy { it.category }.take(8)
         (diverse + rec).distinctBy { it.id }.take(8)
-            .ifEmpty { state.allApps.filter { it.isCurated }.take(8) }
+            .ifEmpty { state.storeApps.filter { it.isCurated }.take(8) }
     }
 
-    val popularUpgrades = remember(state.allApps, featuredApps) {
+    val popularUpgrades = remember(state.storeApps, featuredApps) {
         val featIds = featuredApps.mapTo(HashSet()) { it.id }
-        state.allApps.filter { it.isCurated && it.id !in featIds }.take(6)
-            .ifEmpty { state.allApps.take(6) }
+        state.storeApps.filter { it.isCurated && it.id !in featIds }.take(6)
+            .ifEmpty { state.storeApps.take(6) }
     }
 
-    val devicePicks = remember(state.allApps, state.installedPackageNames, featuredApps, popularUpgrades) {
+    val devicePicks = remember(state.storeApps, state.onPhone, featuredApps, popularUpgrades) {
         val usedIds = (featuredApps + popularUpgrades).mapTo(HashSet()) { it.id }
-        val installedCats = state.allApps
-            .filter { it.packageName in state.installedPackageNames }
+        val installedCats = state.storeApps
+            .filter { it in state.onPhone }
             .mapTo(HashSet()) { it.category }
-        val notInstalledRecs = state.allApps.filter {
-            it.isRecommended && it.packageName !in state.installedPackageNames && it.id !in usedIds
+        val notInstalledRecs = state.storeApps.filter {
+            it.isRecommended && it !in state.onPhone && it.id !in usedIds
         }
         val catMatched = if (installedCats.isNotEmpty()) {
             notInstalledRecs.filter { it.category in installedCats }
@@ -239,19 +234,19 @@ fun HomeScreen(
         (catMatched + notInstalledRecs).distinctBy { it.id }.take(9)
     }
 
-    val fossShelfApps = remember(state.allApps) {
-        state.allApps.filter {
+    val fossShelfApps = remember(state.storeApps) {
+        state.storeApps.filter {
             it.trustTier != TrustTier.UNOFFICIAL && !MorpheCatalog.isRunnableReleaseBuild(it)
         }.take(12)
     }
 
-    val morpheShelfApps = remember(state.allApps) {
-        state.allApps.filter { MorpheCatalog.isRunnableReleaseBuild(it) }.take(12)
+    val morpheShelfApps = remember(state.storeApps) {
+        state.storeApps.filter { MorpheCatalog.isRunnableReleaseBuild(it) }.take(12)
     }
 
-    val filtered = remember(state.allApps, state.installedPackageNames, activeFilter, searchQuery, sortMode, homeTab) {
+    val filtered = remember(state.storeApps, state.onPhone, activeFilter, searchQuery, sortMode, homeTab) {
         val q = searchQuery.trim()
-        val matching = state.allApps.filter { app ->
+        val matching = state.storeApps.filter { app ->
             val filterOk = q.isNotEmpty() || when (activeFilter) {
                 null -> true
                 "FOSS" -> app.trustTier != TrustTier.UNOFFICIAL && !MorpheCatalog.isRunnableReleaseBuild(app)
@@ -264,7 +259,7 @@ fun HomeScreen(
             val queryOk = SearchMatcher.matches(app, q) && !isReseam
             filterOk && queryOk
         }
-        val sorted = SearchMatcher.sortApps(matching, sortMode, q, state.installedPackageNames)
+        val sorted = SearchMatcher.sortApps(matching, sortMode, q, state.onPhone)
         // A search keeps its own relevance order on every tab. So does an order the user picked.
         // Otherwise submitted and other apps lead the directory and Morphe builds follow them.
         when {
@@ -284,16 +279,15 @@ fun HomeScreen(
     val ptrState = rememberPullToRefreshState()
     var isManualRefreshing by remember { mutableStateOf(false) }
 
-    val pinThresholdPx = with(density) { 108.dp.toPx() }
     val showStatusBlur by remember(mainListState) {
         derivedStateOf {
             mainListState.firstVisibleItemIndex > 0 || mainListState.firstVisibleItemScrollOffset > 12
         }
     }
-    val showPinnedSearch by remember(mainListState, pinThresholdPx, searchQuery, isSearchFocused) {
+    val showPinnedSearch by remember(mainListState, searchQuery, isSearchFocused) {
         derivedStateOf {
             searchQuery.isEmpty() && !isSearchFocused &&
-                (mainListState.firstVisibleItemIndex > 0 || mainListState.firstVisibleItemScrollOffset > pinThresholdPx)
+                mainListState.firstVisibleItemIndex > 0 && mainListState.layoutInfo.visibleItemsInfo.none { it.key == "inline_search" }
         }
     }
     val showScrollTop by remember {
@@ -347,7 +341,7 @@ fun HomeScreen(
                         actions = {
                             IosAppActionPill(
                                 label = "Submit app",
-                                variant = ActionPillVariant.PRIMARY_BLUE,
+                                variant = ActionPillVariant.PRIMARY,
                                 onClick = onSubmitApp,
                             )
                             IosLiquidGlassCircleButton(
@@ -359,7 +353,7 @@ fun HomeScreen(
                                     Icon(
                                         imageVector = Icons.Rounded.Notifications,
                                         contentDescription = null,
-                                        tint = HandsetColors.AccentBlue,
+                                        tint = HandsetColors.Accent,
                                         modifier = Modifier.size(19.dp),
                                     )
                                     if (state.unreadAnnouncements > 0) {
@@ -379,12 +373,20 @@ fun HomeScreen(
                                 Icon(
                                     imageVector = Icons.Rounded.Settings,
                                     contentDescription = null,
-                                    tint = HandsetColors.AccentBlue,
+                                    tint = HandsetColors.Accent,
                                     modifier = Modifier.size(19.dp),
                                 )
                             }
                         },
                     )
+                }
+
+                // A search wants its results near the top, so these make room for them.
+                if (searchQuery.isEmpty() && savingsRound != null) {
+                    // A new key, or the list would bring the card back as it was left: swiped away.
+                    item("savings:$savingsRound") {
+                        SwipeableSavingsCard(phoneReceipt, onOpenScan, onHideSavings, takeSwipeHint)
+                    }
                 }
 
                 // 3. Inline Search Pill
@@ -394,7 +396,7 @@ fun HomeScreen(
                         Row(
                             modifier = Modifier
                                 .weight(1f)
-                                .height(42.dp)
+                                .height(48.dp)
                                 .clip(CircleShape)
                                 .background(HandsetColors.BgElevated)
                                 .border(0.5.dp, HandsetColors.BorderHairline, CircleShape)
@@ -404,7 +406,7 @@ fun HomeScreen(
                             Icon(
                                 imageVector = Icons.Rounded.Search,
                                 contentDescription = null,
-                                tint = if (isSearchFocused || searchQuery.isNotEmpty()) HandsetColors.AccentBlue else HandsetColors.InkSecondary,
+                                tint = if (isSearchFocused || searchQuery.isNotEmpty()) HandsetColors.Accent else HandsetColors.InkSecondary,
                                 modifier = Modifier.size(19.dp),
                             )
                             Spacer(Modifier.width(9.dp))
@@ -413,7 +415,7 @@ fun HomeScreen(
                                 onValueChange = { searchQuery = it },
                                 singleLine = true,
                                 textStyle = HandsetType.Body.copy(fontSize = 15.sp, color = HandsetColors.InkPrimary),
-                                cursorBrush = SolidColor(HandsetColors.AccentBlue),
+                                cursorBrush = SolidColor(HandsetColors.Accent),
                                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                                 keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
                                 modifier = Modifier
@@ -424,7 +426,7 @@ fun HomeScreen(
                                     Box(contentAlignment = Alignment.CenterStart) {
                                         if (searchQuery.isEmpty()) {
                                             Text(
-                                                text = "${str.searchPlaceholder} (${state.allApps.size})",
+                                                text = "${str.searchPlaceholder} (${state.storeApps.size})",
                                                 fontSize = 15.sp,
                                                 color = HandsetColors.InkSecondary,
                                                 maxLines = 1,
@@ -454,14 +456,14 @@ fun HomeScreen(
                             IosLiquidGlassCircleButton(
                                 onClick = onOpenUpdates,
                                 modifier = Modifier.padding(start = 10.dp),
-                                size = 42.dp,
+                                size = 48.dp,
                                 badgeCount = updateCount,
                                 contentDescription = if (updateCount > 0) "${str.tabUpdates}, $updateCount available" else str.tabUpdates,
                             ) {
                                 Icon(
                                     Icons.Rounded.SystemUpdate,
                                     contentDescription = null,
-                                    tint = HandsetColors.AccentBlue,
+                                    tint = HandsetColors.Accent,
                                     modifier = Modifier.size(19.dp),
                                 )
                             }
@@ -515,9 +517,9 @@ fun HomeScreen(
 
                 // 4. Spotlight Hero Pager + Grouped Popular + 3-Row Shelves (when not actively filtering)
                 if (homeTab == 1 && searchQuery.isEmpty() && activeFilter == null) {
-                    if (state.allApps.isEmpty()) {
+                    if (state.storeApps.isEmpty()) {
                         item("loading_skel") {
-                            StoreSkeleton()
+                            ListPlaceholder()
                         }
                     } else {
                         if (featuredApps.isNotEmpty()) {
@@ -525,7 +527,7 @@ fun HomeScreen(
                                 StoreSpotlightCarousel(
                                     modifier = Modifier.reveal(2),
                                     apps = featuredApps,
-                                    installedPackages = state.installedPackageNames,
+                                    onPhone = state.onPhone,
                                     downloadStates = state.downloadStates,
                                     onOpenDetail = { onOpenDetail(it, "hero") },
                                     onInstall = onInstall,
@@ -541,7 +543,7 @@ fun HomeScreen(
                                     eyebrow = str.curatedBundlesTitle.uppercase(),
                                     title = str.popularUpgradesTitle,
                                     apps = popularUpgrades,
-                                    installedPackages = state.installedPackageNames,
+                                    onPhone = state.onPhone,
                                     downloadStates = state.downloadStates,
                                     onOpenDetail = { onOpenDetail(it, "pop") },
                                     onInstall = onInstall,
@@ -557,7 +559,7 @@ fun HomeScreen(
                                     title = str.pickedForYouTitle,
                                     origin = "picks",
                                     apps = devicePicks,
-                                    installedPackages = state.installedPackageNames,
+                                    onPhone = state.onPhone,
                                     downloadStates = state.downloadStates,
                                     onOpenDetail = { onOpenDetail(it, "picks") },
                                     onInstall = onInstall,
@@ -567,59 +569,13 @@ fun HomeScreen(
                             }
                         }
 
-                        item("plan_banner") {
-                            val hasPlan = state.planTotalCount > 0
-                            IosGroupedCard(
-                                modifier = Modifier
-                                    .padding(horizontal = 20.dp)
-                                    .clickable { if (hasPlan) onOpenPlan() else onOpenScan() },
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 18.dp, vertical = 15.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = if (hasPlan) str.yourPlanTitle.uppercase() else "APP SCANNER",
-                                            color = HandsetColors.AccentBlue,
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            letterSpacing = 0.5.sp,
-                                        )
-                                        Spacer(Modifier.height(2.dp))
-                                        Text(
-                                            text = if (hasPlan) {
-                                                "${state.planCompletedCount} of ${state.planTotalCount} Swapped"
-                                            } else {
-                                                "Check which installed apps have open alternatives"
-                                            },
-                                            color = HandsetColors.InkPrimary,
-                                            fontSize = 16.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                    Spacer(Modifier.width(12.dp))
-                                    IosAppActionPill(
-                                        label = if (hasPlan) str.tabPlan else str.scanTitle,
-                                        variant = ActionPillVariant.PRIMARY_BLUE,
-                                        onClick = { if (hasPlan) onOpenPlan() else onOpenScan() },
-                                    )
-                                }
-                            }
-                            Spacer(Modifier.height(24.dp))
-                        }
-
                         if (fossShelfApps.size >= 3) {
                             item("foss_shelf") {
                                 StoreThreeRowShelfSection(
                                     title = str.openSourceEssentialsTitle,
                                     origin = "foss",
                                     apps = fossShelfApps,
-                                    installedPackages = state.installedPackageNames,
+                                    onPhone = state.onPhone,
                                     downloadStates = state.downloadStates,
                                     onOpenDetail = { onOpenDetail(it, "foss") },
                                     onInstall = onInstall,
@@ -635,7 +591,7 @@ fun HomeScreen(
                                     title = str.patchedBuildsTitle,
                                     origin = "patched",
                                     apps = morpheShelfApps,
-                                    installedPackages = state.installedPackageNames,
+                                    onPhone = state.onPhone,
                                     downloadStates = state.downloadStates,
                                     onOpenDetail = { onOpenDetail(it, "patched") },
                                     onInstall = onInstall,
@@ -685,7 +641,7 @@ fun HomeScreen(
                     Spacer(Modifier.height(4.dp))
                 }
 
-                if (filtered.isEmpty() && state.allApps.isNotEmpty()) {
+                if (filtered.isEmpty() && state.storeApps.isNotEmpty()) {
                     item("empty_search") {
                         IosGroupedCard(modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) {
                             Column(
@@ -721,7 +677,7 @@ fun HomeScreen(
                     }
                 } else {
                     itemsIndexed(filtered, key = { _, it -> "dir:${it.id}" }, contentType = { _, _ -> "dir_row" }) { idx, app ->
-                        val isInstalled = app.packageName.isNotBlank() && app.packageName in state.installedPackageNames
+                        val isInstalled = app in state.onPhone
                         val dl = state.downloadStates[app.id] ?: AppInstallProgress.Idle
                         CleanAppStoreRow(
                             modifier = Modifier.reveal(idx),
@@ -733,6 +689,20 @@ fun HomeScreen(
                             onInstall = { onInstall(app) },
                             onCancel = { onCancelDownload(app.id) },
                         )
+                    }
+                }
+                if (searchQuery.trim().length >= 2) {
+                    item("search_web") {
+                        Box(Modifier.fillMaxWidth().padding(vertical = 18.dp), contentAlignment = Alignment.Center) {
+                            IosAppActionPill(
+                                label = str.searchWeb,
+                                variant = ActionPillVariant.SECONDARY_GRAY,
+                                onClick = {
+                                    focusManager.clearFocus()
+                                    webQuery = searchQuery.trim()
+                                },
+                            )
+                        }
                     }
                 }
             }
@@ -757,11 +727,12 @@ fun HomeScreen(
                     .padding(top = 8.dp, start = 16.dp, end = 16.dp),
             ) {
                 LiquidGlassSearchPill(
-                    placeholder = "${str.searchPlaceholder} (${state.allApps.size})",
+                    placeholder = "${str.searchPlaceholder} (${state.storeApps.size})",
                     backdrop = homeListBackdrop,
                     onClick = {
                         scope.launch {
-                            mainListState.animateScrollToItem(0)
+                            // The search field comes after the title and the savings.
+                            mainListState.animateScrollToItem(if (searchQuery.isEmpty() && savingsRound != null) 2 else 1)
                             runCatching { searchFocusRequester.requestFocus() }
                         }
                     },
@@ -804,7 +775,7 @@ fun HomeScreen(
 @Composable
 private fun StoreSpotlightCarousel(
     apps: List<HandsetAppItem>,
-    installedPackages: Set<String>,
+    onPhone: OnPhone,
     downloadStates: Map<String, AppInstallProgress>,
     onOpenDetail: (HandsetAppItem) -> Unit,
     onInstall: (HandsetAppItem) -> Unit,
@@ -823,11 +794,8 @@ private fun StoreSpotlightCarousel(
             modifier = Modifier.fillMaxWidth(),
         ) { idx ->
             val app = apps[idx]
-            val isInstalled = app.packageName.isNotBlank() && app.packageName in installedPackages
+            val isInstalled = app in onPhone
             val dl = downloadStates[app.id] ?: AppInstallProgress.Idle
-            val cardAccent = remember(app.category, app.trustTier) { categoryWashColor(app) }
-            val topTone = remember(cardAccent) { androidx.compose.ui.graphics.lerp(cardAccent, Color(0xFF141824), 0.35f) }
-            val bottomTone = remember(cardAccent) { androidx.compose.ui.graphics.lerp(cardAccent, Color(0xFF0A0C12), 0.72f) }
             val shotUrl = app.screenshots.firstOrNull()
 
             val calm = LocalReducedMotion.current
@@ -843,20 +811,19 @@ private fun StoreSpotlightCarousel(
                         alpha = 1f - 0.35f * distance
                     }
                     .clip(RoundedCornerShape(20.dp))
-                    .background(bottomTone)
-                    .border(0.5.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(20.dp))
+                    .background(HandsetColors.SpotlightBase)
+                    .iconGlow(app.iconUrl, strength = 2f)
                     .clickable { onOpenDetail(app) },
             ) {
                 // Visual backdrop: screenshot blend if available, else radial tinted studio gradient + crisp app icon
                 Box(
                     modifier = Modifier
-                        .fillMaxSize()
-                        .background(Brush.verticalGradient(listOf(topTone, bottomTone))),
+                        .fillMaxSize(),
                 ) {
                     if (!shotUrl.isNullOrBlank()) {
                         AsyncImage(
                             model = ImageRequest.Builder(LocalContext.current)
-                                .data(optimizedImageUrl(shotUrl, 600, 420))
+                                .data(pictureAt(shotUrl, 600, 420))
                                 .build(),
                             contentDescription = null,
                             contentScale = ContentScale.Crop,
@@ -883,8 +850,8 @@ private fun StoreSpotlightCarousel(
                                 Brush.verticalGradient(
                                     0.00f to Color.Transparent,
                                     0.38f to Color.Transparent,
-                                    0.72f to bottomTone.copy(alpha = 0.78f),
-                                    1.00f to bottomTone,
+                                    0.72f to HandsetColors.SpotlightBase.copy(alpha = 0.78f),
+                                    1.00f to HandsetColors.SpotlightBase,
                                 ),
                             ),
                     )
@@ -993,7 +960,7 @@ private fun StoreGroupedSpotlightList(
     eyebrow: String,
     title: String,
     apps: List<HandsetAppItem>,
-    installedPackages: Set<String>,
+    onPhone: OnPhone,
     downloadStates: Map<String, AppInstallProgress>,
     onOpenDetail: (HandsetAppItem) -> Unit,
     onInstall: (HandsetAppItem) -> Unit,
@@ -1020,7 +987,7 @@ private fun StoreGroupedSpotlightList(
             )
             Spacer(Modifier.height(12.dp))
             apps.forEachIndexed { idx, app ->
-                val isInstalled = app.packageName.isNotBlank() && app.packageName in installedPackages
+                val isInstalled = app in onPhone
                 val dl = downloadStates[app.id] ?: AppInstallProgress.Idle
                 Row(
                     modifier = Modifier
@@ -1058,6 +1025,7 @@ private fun StoreGroupedSpotlightList(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
+                        TrustBadges(app, Modifier.padding(top = 3.dp))
                     }
                     Spacer(Modifier.width(10.dp))
                     StoreActionPill(
@@ -1080,7 +1048,7 @@ private fun StoreThreeRowShelfSection(
     title: String,
     origin: String,
     apps: List<HandsetAppItem>,
-    installedPackages: Set<String>,
+    onPhone: OnPhone,
     downloadStates: Map<String, AppInstallProgress>,
     onOpenDetail: (HandsetAppItem) -> Unit,
     onInstall: (HandsetAppItem) -> Unit,
@@ -1113,7 +1081,7 @@ private fun StoreThreeRowShelfSection(
                 val colApps = columns[pageIndex]
                 Column(modifier = Modifier.fillMaxWidth()) {
                     colApps.forEachIndexed { rowIdx, app ->
-                        val isInstalled = app.packageName.isNotBlank() && app.packageName in installedPackages
+                        val isInstalled = app in onPhone
                         val dl = downloadStates[app.id] ?: AppInstallProgress.Idle
                         CleanAppStoreRow(
                             app = app,
@@ -1174,34 +1142,38 @@ internal fun CleanAppStoreRow(
         AppIconWell(app = app, sizeDp = 58, sharedKey = "$origin:${app.id}", progress = progress)
         Spacer(Modifier.width(14.dp))
         Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = app.name.removeSuffix("*"),
-                color = HandsetColors.InkPrimary,
-                fontSize = 16.sp,
-                lineHeight = 20.sp,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(Modifier.height(2.dp))
-            Text(
-                text = humanPayoffSubtitle(app),
-                color = HandsetColors.InkSecondary,
-                fontSize = 13.sp,
-                lineHeight = 17.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = app.name.removeSuffix("*"),
+                        color = HandsetColors.InkPrimary,
+                        fontSize = 16.sp,
+                        lineHeight = 20.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = humanPayoffSubtitle(app),
+                        color = HandsetColors.InkSecondary,
+                        fontSize = 13.sp,
+                        lineHeight = 17.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Spacer(Modifier.width(12.dp))
+                StoreActionPill(
+                    isInstalled = isInstalled,
+                    progress = progress,
+                    packageName = app.packageName,
+                    subtleGetPill = true,
+                    onInstall = onInstall,
+                    onCancel = onCancel,
+                )
+            }
+            TrustBadges(app, Modifier.padding(top = 4.dp))
         }
-        Spacer(Modifier.width(12.dp))
-        StoreActionPill(
-            isInstalled = isInstalled,
-            progress = progress,
-            packageName = app.packageName,
-            subtleGetPill = true,
-            onInstall = onInstall,
-            onCancel = onCancel,
-        )
     }
 }
 
@@ -1222,14 +1194,6 @@ internal fun categoryIconFor(cat: StoreCategory): ImageVector = when (cat) {
     StoreCategory.MANGA -> Icons.Rounded.AutoStories
 }
 
-private fun categoryWashColor(app: HandsetAppItem): Color = when {
-    app.trustTier == TrustTier.UNOFFICIAL -> Color(0xFFFF9F0A)
-    app.category == StoreCategory.PRIVACY || app.category == StoreCategory.BROWSERS -> Color(0xFF0A84FF)
-    app.category == StoreCategory.MUSIC || app.category == StoreCategory.MEDIA -> Color(0xFFFF375F)
-    app.category == StoreCategory.CUSTOMIZATION -> Color(0xFFBF5AF2)
-    else -> Color(0xFF30D158)
-}
-
 @Composable
 private fun pillLabelFor(isInstalled: Boolean, progress: AppInstallProgress): String {
     val str = LocalStrings.current
@@ -1239,26 +1203,6 @@ private fun pillLabelFor(isInstalled: Boolean, progress: AppInstallProgress): St
         progress is AppInstallProgress.Failed -> "RETRY"
         else -> str.btnGet
     }
-}
-
-/**
- * Displays APK file size, falling back to version tag or "ARM64".
- */
-fun displayAssetTelemetry(app: HandsetAppItem): String {
-    val sz = app.sizeLabel.trim()
-    if (sz.isNotEmpty() && !sz.equals("Varies", ignoreCase = true) && !sz.equals("Unknown", ignoreCase = true)) {
-        return sz
-    }
-    val ver = app.version.trim()
-    if (ver.isNotEmpty() &&
-        !ver.equals("Latest", ignoreCase = true) &&
-        !ver.equals("Unknown", ignoreCase = true) &&
-        !ver.equals("Queued", ignoreCase = true) &&
-        !ver.contains("View on", ignoreCase = true)
-    ) {
-        return if (ver.startsWith("v", ignoreCase = true)) ver else "v$ver"
-    }
-    return "ARM64"
 }
 
 /**
@@ -1293,15 +1237,15 @@ fun StoreActionPill(
     val canOpen = onOpen != null || packageName.isNotBlank()
     val (label, variant, enabled) = when {
         progress is AppInstallProgress.Installing -> Triple("...", ActionPillVariant.MUTED, false)
-        progress is AppInstallProgress.ReadyToInstall -> Triple(str.btnInstallCached, ActionPillVariant.PRIMARY_BLUE, true)
+        progress is AppInstallProgress.ReadyToInstall -> Triple(str.btnInstallCached, ActionPillVariant.GET, true)
         effectivelyInstalled -> Triple(
             if (doneStyleWhenInstalled) str.btnDone else str.btnOpen,
             if (doneStyleWhenInstalled) ActionPillVariant.DONE_GREEN else ActionPillVariant.SECONDARY_GRAY,
             canOpen,
         )
-        progress is AppInstallProgress.Failed -> Triple(str.btnRetry, ActionPillVariant.PRIMARY_BLUE, true)
-        subtleGetPill -> Triple(str.btnGet, ActionPillVariant.SECONDARY_GRAY, true)
-        else -> Triple(str.btnGet, ActionPillVariant.PRIMARY_BLUE, true)
+        progress is AppInstallProgress.Failed -> Triple(str.btnRetry, ActionPillVariant.GET, true)
+        subtleGetPill -> Triple(str.btnGet, ActionPillVariant.GET_SOFT, true)
+        else -> Triple(str.btnGet, ActionPillVariant.GET, true)
     }
 
     IosAppActionPill(

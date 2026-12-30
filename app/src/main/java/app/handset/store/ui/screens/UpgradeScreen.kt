@@ -219,8 +219,8 @@ private fun UpgradeMainDashboard(
     onOpenSettings: () -> Unit,
 ) {
     val str = LocalStrings.current
-    val appsByUpgradeCat = remember(state.allApps) {
-        state.allApps.filter { it.replacesLabel != "Legacy Android App" }.groupBy { it.upgradeCategory }
+    val appsByUpgradeCat = remember(state.storeApps) {
+        state.storeApps.filter { it.replacesLabel != "Legacy Android App" }.groupBy { it.upgradeCategory }
     }
     val categorySummaries = remember(appsByUpgradeCat) {
         UpgradeCategory.entries.associateWith { cat ->
@@ -270,26 +270,21 @@ private fun UpgradeMainDashboard(
                         .fillMaxWidth()
                         .padding(horizontal = 20.dp, vertical = 4.dp)
                         .clip(RoundedCornerShape(22.dp))
-                        .background(
-                            Brush.verticalGradient(
-                                listOf(Color(0xFF0E294D), Color(0xFF151922)),
-                            ),
-                        )
-                        .border(0.5.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(22.dp))
+                        .background(HandsetColors.BgSurface)
                         .padding(20.dp),
                 ) {
                     Column(modifier = Modifier.fillMaxWidth()) {
                         Text(
-                            text = if (hasPlan) str.yourPlanTitle.uppercase() else "DEVICE AUDIT",
-                            color = HandsetColors.AccentBlue,
+                            text = if (hasPlan) str.yourPlanTitle.uppercase() else "THIS PHONE",
+                            color = HandsetColors.InkSecondary,
                             fontSize = 11.5.sp,
                             fontWeight = FontWeight.SemiBold,
                             letterSpacing = 0.5.sp,
                         )
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            text = if (hasPlan) "$done of $total Swapped" else "Replace paid & tracking apps",
-                            color = Color.White,
+                            text = if (hasPlan) "$done of $total Swapped" else "Replace paid and tracking apps",
+                            color = HandsetColors.InkPrimary,
                             fontSize = 23.sp,
                             lineHeight = 27.sp,
                             fontWeight = FontWeight.Bold,
@@ -297,8 +292,8 @@ private fun UpgradeMainDashboard(
                         )
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            text = "Scans your installed packages locally on-device with zero uploads.",
-                            color = Color.White.copy(alpha = 0.76f),
+                            text = "The scan stays on this phone. Nothing is sent.",
+                            color = HandsetColors.InkSecondary,
                             fontSize = 14.sp,
                             lineHeight = 19.sp,
                         )
@@ -313,7 +308,7 @@ private fun UpgradeMainDashboard(
                         ) {
                             IosAppActionPill(
                                 label = if (hasPlan) "Rescan Phone" else str.scanTitle,
-                                variant = ActionPillVariant.PRIMARY_BLUE,
+                                variant = ActionPillVariant.PRIMARY,
                                 onClick = {
                                     haptics.tick(state.reducedMotion)
                                     onOpenScan()
@@ -322,7 +317,7 @@ private fun UpgradeMainDashboard(
                             if (hasPlan) {
                                 IosAppActionPill(
                                     label = "Open ${str.tabPlan}",
-                                    variant = ActionPillVariant.HERO_TRANSLUCENT,
+                                    variant = ActionPillVariant.SECONDARY_GRAY,
                                     onClick = onOpenPlan,
                                 )
                             }
@@ -330,7 +325,7 @@ private fun UpgradeMainDashboard(
                     }
                     if (hasPlan) {
                         IconButton(onClick = onReopenReceipt, modifier = Modifier.align(Alignment.TopEnd)) {
-                            Icon(Icons.Rounded.ReceiptLong, contentDescription = str.printReceipt, tint = HandsetColors.OnAccent)
+                            Icon(Icons.Rounded.ReceiptLong, contentDescription = str.printReceipt, tint = HandsetColors.InkPrimary)
                         }
                     }
                 }
@@ -368,7 +363,7 @@ private fun UpgradeMainDashboard(
                             Column(modifier = Modifier.padding(18.dp)) {
                                 Text(
                                     text = "${col.appIds.size} SWAPS · ${col.duration.uppercase()}",
-                                    color = HandsetColors.AccentBlue,
+                                    color = HandsetColors.Accent,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     letterSpacing = 0.4.sp,
@@ -412,7 +407,7 @@ private fun UpgradeMainDashboard(
                                     )
                                     IosAppActionPill(
                                         label = if (allInPlan) "In Plan" else "Load Pack",
-                                        variant = if (allInPlan) ActionPillVariant.DONE_GREEN else ActionPillVariant.PRIMARY_BLUE,
+                                        variant = if (allInPlan) ActionPillVariant.DONE_GREEN else ActionPillVariant.PRIMARY,
                                         modifier = Modifier.weight(1f),
                                         onClick = { if (allInPlan) onOpenPlan() else onLoadCollection(col) },
                                     )
@@ -519,8 +514,8 @@ private fun CategorySwapView(
     onCancelDownload: (String) -> Unit,
     onTogglePlan: (String) -> Unit,
 ) {
-    val allInCat = remember(state.allApps, category) {
-        state.allApps.filter { it.upgradeCategory == category }
+    val allInCat = remember(state.storeApps, category) {
+        state.storeApps.filter { it.upgradeCategory == category }
     }
     val groupedSwaps = remember(allInCat) {
         val sortedEntries = allInCat
@@ -610,7 +605,7 @@ private fun CategorySwapView(
                     Spacer(Modifier.height(10.dp))
                     alts.forEachIndexed { idx, alt ->
                         val inPlan = state.planItems.any { it.appId == alt.id }
-                        val isInstalled = alt.packageName in state.installedPackageNames
+                        val isInstalled = alt in state.onPhone
                         val dl = state.downloadStates[alt.id] ?: AppInstallProgress.Idle
                         Row(
                             modifier = Modifier
@@ -653,7 +648,7 @@ private fun CategorySwapView(
                                 modifier = Modifier
                                     .size(30.dp)
                                     .clip(CircleShape)
-                                    .background(if (inPlan) HandsetColors.AccentBlue else HandsetColors.BgElevated)
+                                    .background(if (inPlan) HandsetColors.Accent else HandsetColors.BgElevated)
                                     .clickable { onTogglePlan(alt.id) },
                                 contentAlignment = Alignment.Center,
                             ) {
@@ -730,7 +725,7 @@ private fun StarterKitDetailView(
                 Column(modifier = Modifier.padding(18.dp)) {
                     Text(
                         text = "${kitApps.size} SWAPS · ${collection.duration.uppercase()}",
-                        color = HandsetColors.AccentBlue,
+                        color = HandsetColors.Accent,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold,
                     )
@@ -739,7 +734,7 @@ private fun StarterKitDetailView(
                     Spacer(Modifier.height(14.dp))
                     IosAppActionPill(
                         label = if (allInPlan) "Open Plan" else "Load Pack (${kitApps.size})",
-                        variant = if (allInPlan) ActionPillVariant.DONE_GREEN else ActionPillVariant.PRIMARY_BLUE,
+                        variant = if (allInPlan) ActionPillVariant.DONE_GREEN else ActionPillVariant.PRIMARY,
                         onClick = { if (allInPlan) onOpenPlan() else onLoadAll() },
                     )
                 }
@@ -749,7 +744,7 @@ private fun StarterKitDetailView(
 
         items(kitApps, key = { it.id }) { app ->
             val inPlan = state.planItems.any { it.appId == app.id }
-            val isInstalled = app.packageName in state.installedPackageNames
+            val isInstalled = app in state.onPhone
             val dl = state.downloadStates[app.id] ?: AppInstallProgress.Idle
             Row(
                 modifier = Modifier
@@ -782,7 +777,7 @@ private fun StarterKitDetailView(
                     modifier = Modifier
                         .size(30.dp)
                         .clip(CircleShape)
-                        .background(if (inPlan) HandsetColors.AccentBlue else HandsetColors.BgElevated)
+                        .background(if (inPlan) HandsetColors.Accent else HandsetColors.BgElevated)
                         .clickable { onTogglePlan(app.id) },
                     contentAlignment = Alignment.Center,
                 ) {
@@ -803,12 +798,12 @@ private fun StarterKitDetailView(
 }
 
 private fun upgradeCategoryIcon(cat: UpgradeCategory): Pair<ImageVector, Color> = when (cat) {
-    UpgradeCategory.DEGOOGLE -> Icons.Rounded.Shield to Color(0xFF0A84FF)
-    UpgradeCategory.SUBSCRIPTIONS_MEDIA -> Icons.Rounded.CreditCardOff to Color(0xFFFF375F)
-    UpgradeCategory.PRIVACY -> Icons.Rounded.Security to Color(0xFF30D158)
-    UpgradeCategory.OPEN_SOURCE -> Icons.Rounded.Code to Color(0xFF64D2FF)
-    UpgradeCategory.CUSTOMIZATION -> Icons.Rounded.Palette to Color(0xFFBF5AF2)
-    UpgradeCategory.UTILITIES -> Icons.Rounded.Build to Color(0xFFFF9F0A)
+    UpgradeCategory.DEGOOGLE -> Icons.Rounded.Shield to HandsetColors.CatDeGoogle
+    UpgradeCategory.SUBSCRIPTIONS_MEDIA -> Icons.Rounded.CreditCardOff to HandsetColors.DangerLocked
+    UpgradeCategory.PRIVACY -> Icons.Rounded.Security to HandsetColors.TrustVerified
+    UpgradeCategory.OPEN_SOURCE -> Icons.Rounded.Code to HandsetColors.CatDeGoogle
+    UpgradeCategory.CUSTOMIZATION -> Icons.Rounded.Palette to HandsetColors.CatCustom
+    UpgradeCategory.UTILITIES -> Icons.Rounded.Build to HandsetColors.TrustUnofficial
 }
 
 @Composable
@@ -820,7 +815,7 @@ private fun LegacyAppBadgeWithClose(legacyName: String) {
                 .size(36.dp)
                 .align(Alignment.BottomStart)
                 .clip(RoundedCornerShape(9.dp))
-                .background(if (iconUrl != null) Color.Transparent else Color(0xFF2C161A)),
+                .background(if (iconUrl != null) Color.Transparent else HandsetColors.DangerLockedDim),
             contentAlignment = Alignment.Center,
         ) {
             if (iconUrl != null) {
@@ -828,10 +823,10 @@ private fun LegacyAppBadgeWithClose(legacyName: String) {
                     url = iconUrl,
                     name = legacyName,
                     iconSize = 36.dp,
-                    fallbackTextColor = Color(0xFFFF453A),
+                    fallbackTextColor = HandsetColors.DangerLocked,
                 )
             } else {
-                Text(legacyName.take(1).uppercase(), color = Color(0xFFFF453A), fontWeight = FontWeight.Bold)
+                Text(legacyName.take(1).uppercase(), color = HandsetColors.DangerLocked, fontWeight = FontWeight.Bold)
             }
         }
         Box(
@@ -839,7 +834,7 @@ private fun LegacyAppBadgeWithClose(legacyName: String) {
                 .size(16.dp)
                 .align(Alignment.TopEnd)
                 .clip(CircleShape)
-                .background(Color(0xFFFF453A)),
+                .background(HandsetColors.DangerLocked),
             contentAlignment = Alignment.Center,
         ) {
             Icon(Icons.Rounded.Close, contentDescription = null, tint = Color.White, modifier = Modifier.size(10.dp))

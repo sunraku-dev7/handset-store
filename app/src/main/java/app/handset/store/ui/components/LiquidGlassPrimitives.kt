@@ -1,5 +1,6 @@
 package app.handset.store.ui.components
 
+import androidx.compose.foundation.layout.heightIn
 import app.handset.store.ui.components.glass.LiquidTabBar
 import com.kyant.backdrop.backdrops.rememberCanvasBackdrop
 import androidx.compose.material3.ButtonGroupDefaults
@@ -89,6 +90,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -281,7 +283,6 @@ fun IosProgressiveStatusBarBlur(
 fun IosLiquidGlassCircleButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    backdrop: Backdrop? = null,
     size: Dp = 40.dp,
     badgeCount: Int = 0,
     contentDescription: String = "",
@@ -309,7 +310,6 @@ fun IosLiquidGlassCircleButton(
     val scope = rememberCoroutineScope()
     val currentOnClick by rememberUpdatedState(onClick)
     val calm = LocalReducedMotion.current
-    val themeStyle = LocalAppThemeStyle.current
 
     val pressScaleAnim = remember { Animatable(1f) }
     val glowAnim = remember { Animatable(0f) }
@@ -322,62 +322,9 @@ fun IosLiquidGlassCircleButton(
     val maxClickDragPx = with(density) { 44.dp.toPx() }
     val sizePx = with(density) { size.toPx() }
 
-    val surfaceTint = HandsetColors.BgSurface.copy(alpha = 0.42f)
-    val rimBrush = remember {
-        Brush.verticalGradient(
-            listOf(
-                Color.White.copy(alpha = 0.44f),
-                Color.White.copy(alpha = 0.12f),
-            ),
-        )
-    }
-
     Box(modifier = modifier.size(size)) {
-        val glassModifier = if (backdrop != null && !calm && themeStyle.usesGlassBlur) {
-            Modifier
-                .fillMaxSize()
-                .drawBackdrop(
-                    backdrop = backdrop,
-                    shape = { CircleShape },
-                    effects = {
-                        vibrancy()
-                        blur(14.dp.toPx())
-                        val safeH = 11.dp.toPx().coerceAtMost(this.size.minDimension * 0.34f)
-                        val safeA = 20.dp.toPx()
-                        if (themeStyle.usesLens && safeH >= 0.75f && safeA >= 0.75f) {
-                            lens(
-                                refractionHeight = safeH,
-                                refractionAmount = safeA,
-                                depthEffect = true,
-                                chromaticAberration = true,
-                            )
-                        }
-                    },
-                    highlight = {
-                        Highlight(
-                            width = 0.75.dp,
-                            alpha = 0.65f,
-                            style = HighlightStyle.Default,
-                        )
-                    },
-                    shadow = {
-                        Shadow(
-                            radius = 10.dp,
-                            offset = DpOffset(0.dp, 3.dp),
-                            color = Color.Black.copy(alpha = 0.32f),
-                        )
-                    },
-                    onDrawSurface = {
-                        drawRect(surfaceTint)
-                    },
-                )
-        } else {
-            Modifier
-                .fillMaxSize()
-                .clip(CircleShape)
-                .background(if (themeStyle == AppThemeStyle.OPAQUE) HandsetColors.BgElevated else HandsetColors.GlassFill)
-                .border(0.75.dp, rimBrush, CircleShape)
-        }
+        // Solid. Glass is kept for the tab bar, the search field and sheets.
+        val glassModifier = Modifier.fillMaxSize().clip(CircleShape).background(HandsetColors.BgElevated)
 
         Box(
             modifier = Modifier
@@ -564,7 +511,7 @@ fun LiquidGlassSearchPill(
     val themeStyle = LocalAppThemeStyle.current
     val useGlass = themeStyle.usesGlassBlur
     val bgTint = when (themeStyle) {
-        AppThemeStyle.LIQUID_GLASS, AppThemeStyle.FROSTED -> HandsetColors.BgSurface.copy(alpha = 0.62f)
+        AppThemeStyle.LIQUID_GLASS, AppThemeStyle.FROSTED -> HandsetColors.BgSurface.copy(alpha = 0.88f)
         AppThemeStyle.OPAQUE, AppThemeStyle.MATERIAL -> HandsetColors.BgElevated
     }
     val rim = Brush.verticalGradient(
@@ -693,7 +640,7 @@ fun <T> IosCategoryPillRow(
                 )
                 return@items
             }
-            val bg = if (isSelected) HandsetColors.AccentBlue else HandsetColors.InkPrimary.copy(alpha = 0.10f)
+            val bg = if (isSelected) HandsetColors.Accent else HandsetColors.InkPrimary.copy(alpha = 0.10f)
             val fg = if (isSelected) HandsetColors.OnAccent else HandsetColors.InkPrimary
             Row(
                 modifier = Modifier
@@ -749,7 +696,7 @@ fun IosSegmentedControl(
         // The same glass bar as the main tabs, over a soft glow so the droplet has something to bend.
         AppThemeStyle.LIQUID_GLASS, AppThemeStyle.FROSTED, AppThemeStyle.OPAQUE -> {
             val base = HandsetColors.BgSurface
-            val glow = HandsetColors.AccentBlue.copy(alpha = 0.16f)
+            val glow = HandsetColors.Accent.copy(alpha = 0.16f)
             LiquidTabBar(
                 tabs = options.mapIndexed { i, label -> GlassNavTabSpec(i, label, icons[i]) },
                 selected = selected,
@@ -807,7 +754,7 @@ fun IosGroupedCard(
             .reveal(1)
             .clip(shape)
             .background(HandsetColors.BgSurface)
-            .then(if (material) Modifier else Modifier.glassRim(shape)),
+            .then(if (!material && HandsetColors.isLight) Modifier.border(0.5.dp, HandsetColors.BorderHairline, shape) else Modifier),
         content = content,
     )
 }
@@ -865,7 +812,8 @@ fun IosGroupedNavigationRow(
     valueColor: Color = HandsetColors.InkSecondary,
     titleColor: Color = HandsetColors.InkPrimary,
     icon: ImageVector? = null,
-    iconBg: Color = HandsetColors.AccentBlue,
+    /** A colour that means something, such as a warning. Without one the tile is grey and the icon stands out on it. */
+    iconBg: Color? = null,
     showChevron: Boolean = true,
     showDivider: Boolean = true,
     onClick: (() -> Unit)? = null,
@@ -913,7 +861,8 @@ fun IosGroupedNavigationRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 13.dp),
+                .heightIn(min = 52.dp)
+                .padding(horizontal = 16.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (leading != null) {
@@ -922,16 +871,16 @@ fun IosGroupedNavigationRow(
             } else if (icon != null) {
                 Box(
                     modifier = Modifier
-                        .size(29.dp)
-                        .clip(RoundedCornerShape(7.dp))
-                        .background(iconBg),
+                        .size(36.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(iconBg ?: HandsetColors.BgElevated),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
                         imageVector = icon,
                         contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(18.dp),
+                        tint = if (iconBg == null) HandsetColors.InkPrimary else Color.White,
+                        modifier = Modifier.size(20.dp),
                     )
                 }
                 Spacer(Modifier.width(12.dp))
@@ -956,6 +905,8 @@ fun IosGroupedNavigationRow(
                         fontSize = 15.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                        // A long value must not push the name of the row out.
+                        modifier = Modifier.widthIn(max = 200.dp),
                     )
                 }
                 if (showChevron) {
@@ -973,7 +924,7 @@ fun IosGroupedNavigationRow(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = if (icon != null) 57.dp else 16.dp)
+                    .padding(start = if (icon != null) 64.dp else 16.dp)
                     .height(0.5.dp)
                     .background(HandsetColors.InkPrimary.copy(alpha = 0.09f)),
             )
@@ -986,7 +937,11 @@ fun IosGroupedNavigationRow(
  * ========================================================================== */
 
 enum class ActionPillVariant {
-    PRIMARY_BLUE,
+    /** Gets or updates an app. The only lime button. */
+    GET,
+    /** The same in a long list, where many stand under each other. */
+    GET_SOFT,
+    PRIMARY,
     SECONDARY_GRAY,
     HERO_TRANSLUCENT,
     DONE_GREEN,
@@ -1027,7 +982,7 @@ fun IosAppActionPill(
             }
             return
         }
-        val ringBlue = if (variant == ActionPillVariant.HERO_TRANSLUCENT) Color.White else HandsetColors.AccentBlue
+        val ringBlue = if (variant == ActionPillVariant.HERO_TRANSLUCENT) Color.White else HandsetColors.Lime
         val track = ringBlue.copy(alpha = 0.25f)
         val frac = when (progress) {
             is AppInstallProgress.Downloading -> progress.fraction.coerceIn(0.02f, 1f)
@@ -1049,7 +1004,7 @@ fun IosAppActionPill(
         )
         Box(
             modifier = modifier
-                .size(30.dp)
+                .size(36.dp)
                 .clip(CircleShape)
                 .clickable(enabled = isDownloading) {
                     sounds?.tap()
@@ -1080,10 +1035,12 @@ fun IosAppActionPill(
     }
 
     val (bg, textColor) = when (variant) {
-        ActionPillVariant.PRIMARY_BLUE -> HandsetColors.AccentBlue to HandsetColors.OnAccent
-        ActionPillVariant.SECONDARY_GRAY -> HandsetColors.BgElevated to HandsetColors.AccentBlue
+        ActionPillVariant.GET -> HandsetColors.Lime to HandsetColors.OnLime
+        ActionPillVariant.GET_SOFT -> HandsetColors.LimeDim to HandsetColors.Lime
+        ActionPillVariant.PRIMARY -> HandsetColors.Accent to HandsetColors.OnAccent
+        ActionPillVariant.SECONDARY_GRAY -> HandsetColors.BgElevated to HandsetColors.Accent
         ActionPillVariant.HERO_TRANSLUCENT -> Color.White.copy(alpha = 0.24f) to Color.White
-        ActionPillVariant.DONE_GREEN -> Color(0xFF30D158).copy(alpha = 0.16f) to Color(0xFF30D158)
+        ActionPillVariant.DONE_GREEN -> HandsetColors.TrustVerifiedDim to HandsetColors.TrustVerified
         ActionPillVariant.MUTED -> HandsetColors.BgElevated to HandsetColors.InkSecondary
     }
 
@@ -1096,7 +1053,7 @@ fun IosAppActionPill(
         val inside = PaddingValues(horizontal = 16.dp)
         val text: @Composable RowScope.() -> Unit = { Text(label, maxLines = 1, softWrap = false) }
         when (variant) {
-            ActionPillVariant.PRIMARY_BLUE ->
+            ActionPillVariant.PRIMARY, ActionPillVariant.GET ->
                 Button(onClick = press, shapes = ButtonDefaults.shapes(), enabled = enabled, modifier = size, contentPadding = inside, content = text)
             ActionPillVariant.HERO_TRANSLUCENT -> FilledTonalButton(
                 onClick = press,
@@ -1114,11 +1071,10 @@ fun IosAppActionPill(
 
     Box(
         modifier = modifier
-            .defaultMinSize(minWidth = 68.dp, minHeight = 30.dp)
+            .defaultMinSize(minWidth = 72.dp, minHeight = 36.dp)
             .liquidPress(enabled)
             .clip(CircleShape)
             .background(bg)
-            .glassRim(CircleShape)
             .then(
                 if (enabled) {
                     Modifier.clickable(interactionSource = null, indication = null) {
@@ -1367,7 +1323,6 @@ fun IosExpandableSheetOverlay(
                     )
                     IosLiquidGlassCircleButton(
                         onClick = onDismiss,
-                        backdrop = sheetBackdrop,
                         size = 38.dp,
                         contentDescription = "Close",
                     ) {

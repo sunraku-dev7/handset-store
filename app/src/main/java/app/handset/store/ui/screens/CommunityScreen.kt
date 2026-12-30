@@ -1,5 +1,22 @@
 package app.handset.store.ui.screens
 
+import androidx.compose.animation.animateContentSize
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.runtime.remember
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
+import app.handset.store.ui.components.IosCategoryPillRow
+import app.handset.store.ui.components.IosCategoryPillSpec
+import kotlin.random.Random
 import app.handset.store.ui.components.StorePtrIndicator
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -38,8 +55,6 @@ import androidx.compose.material.icons.rounded.Article
 import androidx.compose.material.icons.rounded.HowToVote
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.ThumbUp
-import androidx.compose.material3.Button
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -90,10 +105,15 @@ fun CommunityScreen(
     var talking by rememberSaveable { mutableStateOf(-1L) }
     var reporting by rememberSaveable { mutableStateOf(-1L) }
     var withdrawing by rememberSaveable { mutableStateOf(-1L) }
+    var opened by rememberSaveable { mutableStateOf(-1L) }
+    var order by rememberSaveable { mutableStateOf(RequestOrder.FAIR) }
+    val seed = rememberSaveable { Random.nextLong() }
+    // Worked out again only after a reload, so a row does not jump away when it is voted for.
+    val places = remember(order, seed, ui.loading, ui.requests.map { it.id }.toSet()) { arranged(ui.requests, order, seed).map { it.id } }
 
     LaunchedEffect(Unit) {
         account.say("")
-        account.loadCommunity()
+        account.visitCommunity()
     }
     LaunchedEffect(page) {
         if (page != null) tab = page
@@ -129,7 +149,7 @@ fun CommunityScreen(
                         }
                         IosAppActionPill(
                             label = if (tab == 0) "Write" else "Suggest",
-                            variant = ActionPillVariant.PRIMARY_BLUE,
+                            variant = ActionPillVariant.PRIMARY,
                             onClick = { if (tab != 0) onSuggestApp() else if (HandsetApi.configured) writing = true },
                         )
                     },
@@ -203,13 +223,26 @@ fun CommunityScreen(
                     )
                 }
             } else {
-                item("how") { Note("Vote for the apps you want in the store. The most wanted get looked at first.") }
+                item("how") { Note("Vote for the apps you want in the store. Tap one to see more.") }
+                if (ui.requests.size > 1) {
+                    item("order") {
+                        IosCategoryPillRow(
+                            items = RequestOrder.entries.map { IosCategoryPillSpec(it, it.label, it.icon) },
+                            selected = order,
+                            onSelect = { order = it },
+                            modifier = Modifier.padding(vertical = 6.dp),
+                        )
+                    }
+                }
                 if (HandsetApi.configured && ui.requests.isEmpty() && !ui.loading && ui.communityError.isBlank()) {
                     item("no_requests") { Note("Nothing waiting right now. Suggest one.") }
                 }
-                items(ui.requests, key = { "request:${it.id}" }) { request ->
-                    RequestCard(
+                items(places.mapNotNull { id -> ui.requests.firstOrNull { it.id == id } }, key = { "request:${it.id}" }) { request ->
+                    RequestRow(
                         request,
+                        open = opened == request.id,
+                        onOpen = { opened = if (opened == request.id) -1L else request.id },
+                        modifier = Modifier.animateItem(),
                         onVote = { account.voteRequest(request) },
                         onComments = { talking = request.id },
                         onReport = { reporting = request.id },
@@ -264,72 +297,111 @@ private fun Note(text: String) {
     )
 }
 
+/** How the requests are sorted. */
+internal enum class RequestOrder(val label: String, val icon: ImageVector) {
+    FAIR("For you", Icons.Rounded.Shuffle),
+    NEW("Newest", Icons.Rounded.Schedule),
+    WANTED("Most votes", Icons.Rounded.ThumbUp),
+}
+
+/** Sorted by votes alone, the apps at the bottom are never seen and never get any, so [RequestOrder.FAIR] gives each a turn at the top. */
+internal fun arranged(requests: List<CommunityRequest>, order: RequestOrder, seed: Long): List<CommunityRequest> = when (order) {
+    RequestOrder.FAIR -> requests.sortedBy { it.id }.shuffled(Random(seed)).sortedBy { it.voted || it.mine }
+    RequestOrder.NEW -> requests.sortedByDescending { it.id }
+    RequestOrder.WANTED -> requests.sortedWith(compareByDescending<CommunityRequest> { it.votes }.thenByDescending { it.id })
+}
+
+/** One line per app, so many fit on a screen. The rest opens under it. */
 @Composable
-private fun RequestCard(
+private fun RequestRow(
     request: CommunityRequest,
+    open: Boolean,
+    onOpen: () -> Unit,
     onVote: () -> Unit,
     onComments: () -> Unit,
     onReport: () -> Unit,
     onTakeDown: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val uriHandler = LocalUriHandler.current
-    PaddedCard {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(modifier.fillMaxWidth().animateContentSize()) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clickable(onClickLabel = if (open) "Show less" else "Show more", onClick = onOpen)
+                .padding(horizontal = HandsetDimens.ScreenPad, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
             FastRemoteIcon(request.icon, request.name, 48.dp)
             Column(Modifier.weight(1f)) {
-                Text(request.name, style = HandsetType.CardTitle, color = HandsetColors.InkPrimary, maxLines = 1)
+                Text(request.name, style = HandsetType.CardTitle, color = HandsetColors.InkPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(
-                    "${request.category} · ${request.url.removePrefix("https://").substringBefore('/')}",
+                    request.description.ifBlank { request.url.removePrefix("https://") },
                     style = HandsetType.BodySmall,
                     color = HandsetColors.InkSecondary,
-                    maxLines = 1,
+                    maxLines = if (open) Int.MAX_VALUE else 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
+            VotePill(request, onVote)
         }
-        if (request.description.isNotBlank()) {
-            Text(
-                request.description,
-                style = HandsetType.BodySmall,
-                color = HandsetColors.InkPrimary,
-                maxLines = 3,
-                modifier = Modifier.padding(top = 10.dp),
-            )
-        }
-        if (request.screenshots.isNotEmpty()) {
-            LazyRow(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(request.screenshots) { url ->
-                    AsyncImage(
-                        model = url,
-                        contentDescription = "Screenshot",
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.width(84.dp).height(168.dp).clip(RoundedCornerShape(HandsetDimens.WellRadius)),
-                    )
+        if (open) {
+            if (request.screenshots.isNotEmpty()) {
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = HandsetDimens.ScreenPad),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(request.screenshots) { url ->
+                        AsyncImage(
+                            model = url,
+                            contentDescription = "Screenshot",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.width(108.dp).height(216.dp).clip(RoundedCornerShape(HandsetDimens.WellRadius)).background(HandsetColors.BgElevated),
+                        )
+                    }
+                }
+            }
+            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = onComments) {
+                    Icon(Icons.Rounded.ChatBubbleOutline, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Text(if (request.comments == 0) "  Comment" else "  Comments (${request.comments})")
+                }
+                TextButton(onClick = { runCatching { uriHandler.openUri(request.url) } }) {
+                    Icon(Icons.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Text("  Source")
+                }
+                Spacer(Modifier.weight(1f))
+                if (request.mine) {
+                    IconButton(onClick = onTakeDown) {
+                        Icon(Icons.Rounded.Delete, contentDescription = "Take down your request", tint = HandsetColors.InkSecondary)
+                    }
+                } else {
+                    IconButton(onClick = onReport) {
+                        Icon(Icons.Rounded.Flag, contentDescription = "Report", tint = HandsetColors.InkSecondary)
+                    }
                 }
             }
         }
-        Row(Modifier.fillMaxWidth().padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-            val label: @Composable () -> Unit = {
-                Icon(Icons.Rounded.ThumbUp, contentDescription = null, modifier = Modifier.size(18.dp))
-                Text("  ${request.votes}" + if (request.voted) " · Voted" else " · Vote")
-            }
-            if (request.voted) Button(onClick = onVote) { label() } else FilledTonalButton(onClick = onVote) { label() }
-            TextButton(onClick = onComments) {
-                Icon(Icons.Rounded.ChatBubbleOutline, contentDescription = "Comments", modifier = Modifier.size(18.dp))
-                Text("  ${request.comments}")
-            }
-            Spacer(Modifier.weight(1f))
-            IconButton(onClick = { runCatching { uriHandler.openUri(request.url) } }) {
-                Icon(Icons.Rounded.OpenInNew, contentDescription = "Open source page", tint = HandsetColors.InkSecondary)
-            }
-            if (request.mine) {
-                IconButton(onClick = onTakeDown) {
-                    Icon(Icons.Rounded.Delete, contentDescription = "Take down your request", tint = HandsetColors.InkSecondary)
-                }
-            } else {
-                IconButton(onClick = onReport) {
-                    Icon(Icons.Rounded.Flag, contentDescription = "Report", tint = HandsetColors.InkSecondary)
-                }
-            }
-        }
+    }
+}
+
+@Composable
+private fun VotePill(request: CommunityRequest, onVote: () -> Unit) {
+    val ink = if (request.voted) HandsetColors.OnAccent else HandsetColors.InkPrimary
+    Row(
+        Modifier
+            .heightIn(min = 48.dp)
+            .widthIn(min = 68.dp)
+            .clip(CircleShape)
+            .background(if (request.voted) HandsetColors.Accent else HandsetColors.BgElevated)
+            .toggleable(value = request.voted, role = Role.Checkbox, onValueChange = { onVote() })
+            .semantics { contentDescription = "Vote for ${request.name}" }
+            .padding(horizontal = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+    ) {
+        Icon(Icons.Rounded.ThumbUp, contentDescription = null, tint = ink, modifier = Modifier.size(18.dp))
+        Text("${request.votes}", style = HandsetType.TileLabel, color = ink)
     }
 }

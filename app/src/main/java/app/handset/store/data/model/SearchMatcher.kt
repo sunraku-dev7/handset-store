@@ -150,7 +150,7 @@ object SearchMatcher {
         apps: List<HandsetAppItem>,
         sortMode: Int,
         searchQuery: String,
-        installedPackageNames: Set<String>,
+        installed: OnPhone,
     ): List<HandsetAppItem> {
         val q = searchQuery.trim()
         return when {
@@ -168,7 +168,7 @@ object SearchMatcher {
                     .thenBy { it.name.removeSuffix("*").lowercase(Locale.ROOT) },
             )
             sortMode == 4 -> apps.sortedWith(
-                compareByDescending<HandsetAppItem> { it.packageName in installedPackageNames }
+                compareByDescending<HandsetAppItem> { it in installed }
                     .thenByDescending { it.isRecommended }
                     .thenBy { it.name.removeSuffix("*").lowercase(Locale.ROOT) },
             )

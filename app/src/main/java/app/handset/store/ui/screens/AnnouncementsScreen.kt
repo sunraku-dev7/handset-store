@@ -1,5 +1,6 @@
 package app.handset.store.ui.screens
 
+import app.handset.store.ui.theme.LocalStrings
 import app.handset.store.ui.components.PromptBadge
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Button
@@ -45,7 +46,7 @@ fun AnnouncementsScreen(prompts: List<Prompt>, fresh: Set<String>, voted: Set<St
             IconButton(onClick = onClose) {
                 Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = HandsetColors.InkPrimary)
             }
-            Text("Announcements", style = HandsetType.ScreenTitle, color = HandsetColors.InkPrimary, maxLines = 1)
+            Text(LocalStrings.current.announcementsTitle, style = HandsetType.ScreenTitle, color = HandsetColors.InkPrimary, maxLines = 1)
         }
         LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 24.dp)) {
             if (prompts.isEmpty()) {
@@ -58,7 +59,7 @@ fun AnnouncementsScreen(prompts: List<Prompt>, fresh: Set<String>, voted: Set<St
                         PromptBadge(Icons.Rounded.Notifications, 72.dp)
                         Text("You're all caught up", style = HandsetType.CardTitle, color = HandsetColors.InkPrimary)
                         Text(
-                            "News and polls show up here.",
+                            "News from the people who make Handset shows up here.",
                             style = HandsetType.Body,
                             color = HandsetColors.InkSecondary,
                             textAlign = TextAlign.Center,
@@ -96,7 +97,7 @@ private fun AnnouncementCard(prompt: Prompt, answered: Boolean, onVote: (Prompt)
             PromptBadge(if (poll) Icons.Rounded.Poll else Icons.Rounded.Campaign, 40.dp)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
-                    listOfNotNull(if (poll) "Poll" else "Announcement", day(prompt.createdAt)).joinToString(" · "),
+                    listOfNotNull(if (poll) "Poll" else "Message", day(prompt.createdAt)).joinToString(" · "),
                     style = HandsetType.BodySmall,
                     color = HandsetColors.InkSecondary,
                 )

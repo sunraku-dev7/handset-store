@@ -240,7 +240,7 @@ fun StoreShimmerBox(
 }
 
 @Composable
-fun StoreSkeleton(
+fun ListPlaceholder(
     rowCount: Int = 6,
     modifier: Modifier = Modifier,
 ) {

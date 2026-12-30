@@ -2,15 +2,12 @@
 """Build an owned Handset catalog feed from upstream release sources.
 
 Reads `catalog-pipeline/sources.json`, resolves the latest APK release from each upstream
-host, and writes Handset HS1 catalog partitions:
+host, and writes:
 
-    apps.json                 flat JSON catalog
-    index.json                shard metadata
-    catalog/<pp>.hs1          gzip-compressed HS1 catalog partitions
-    versions/<pp>.json        id -> latest version partitions
-    releases/<aa>/<bb>.json   per-repo release buckets
-    detail/<aa>/<bb>.json     descriptions / screenshots / sites
+    shelf/                    the catalog, for versions from 2.0.4 (FORMAT.md)
     catalog-manifest.json     generation metadata
+
+Installs up to 2.0.3 read other files. handset-data builds those from its own frozen copy in old/.
 
 Usage:
     GITHUB_TOKEN=... python3 catalog-pipeline/build_catalog.py --out dist
@@ -21,13 +18,13 @@ from __future__ import annotations
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
-import gzip
 import hashlib
 import json
 import os
 import re
 import shutil
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -40,82 +37,25 @@ import nullforge
 ROOT = Path(__file__).resolve().parent.parent
 PIPELINE = Path(__file__).resolve().parent
 
-MAGIC = b"HS1\n"
 SCHEMA = 1
-FORMAT = "HS1"
-COLUMNS = [
-    "id", "name", "icon", "category", "author",
-    "packageName", "repo", "version", "size", "platform",
-    "downloadUrl", "releaseKeyword",
-]
-PLATFORMS = ["Android", "Windows", "Linux", "iOS", "Web"]
 REPO = os.environ.get("HANDSET_REPO", "sunraku-dev7/handset-store")
 USER_AGENT = f"handset-catalog/1.0 (+https://github.com/{REPO})"
 ABI_SCORE = [
     ("universal", 50),
-    ("arm64-v8a", 40),
-    ("armeabi-v7a", 30),
+    ("arm64", 40),
+    ("aarch64", 40),
+    ("v8a", 40),
+    ("armeabi", 30),
+    ("armv7", 30),
+    ("arm32", 30),
     ("x86_64", 20),
     ("x86", 10),
 ]
-REJECT_TOKENS = (".idsig", ".sha256", ".sig", ".asc", ".zip", "debug")
-
-
-# ---------------------------------------------------------------------------
-# Hashing / HS1 encoding
-# ---------------------------------------------------------------------------
-
-def sha256_hex(text: str) -> str:
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
-
-
-def part_of(key: str, part_bytes: int = 1) -> str:
-    width = max(2, min(64, part_bytes * 2))
-    return sha256_hex(key)[:width]
-
-
-def shard_of(key: str) -> tuple[str, str]:
-    digest = sha256_hex(key)
-    return digest[:2], digest[2:4]
-
-
-def encode_catalog(apps: list[dict]) -> bytes:
-    records = [
-        {
-            "id": app["id"],
-            "name": app["name"],
-            "icon": app["icon"],
-            "category": app["category"],
-            "author": app["author"],
-            "packageName": app["package"],
-            "repo": app["repo"],
-            "version": app["version"],
-            "size": app["size"],
-            "platform": app["platform"],
-            "downloadUrl": app["downloadUrl"],
-            "releaseKeyword": app["releaseKeyword"],
-        }
-        for app in apps
-    ]
-    payload = json.dumps(records, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-    return MAGIC + gzip.compress(payload, compresslevel=9)
-
-
-def encode_versions(pairs: list[tuple[str, str]]) -> bytes:
-    mapping = {app_id: version for app_id, version in pairs}
-    return json.dumps(mapping, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-
-
-# ---------------------------------------------------------------------------
-# Decoder used by --self-test (matches CatalogDataPlane.kt)
-# ---------------------------------------------------------------------------
-
-def decode_catalog(blob: bytes) -> list[dict]:
-    if blob.startswith(MAGIC):
-        raw = gzip.decompress(blob[len(MAGIC):]).decode("utf-8")
-    else:
-        raw = blob.decode("utf-8")
-    return json.loads(raw)
+REJECT_TOKENS = (".idsig", ".sha256", ".sig", ".asc", ".zip", "debug", "testapp")
+# Alpine and OpenWrt packages end in .apk too. Mirrors ReleaseAssetNames.isLinuxPackage in the app.
+LINUX_PACKAGE = re.compile(r"[-_](linux|openwrt)[-_]|musl\.")
+# Builds for watches, TVs and cars, with a test key, or signed by Google Play. Mirrors ReleaseAssetNames.isSpecial.
+SPECIAL = re.compile(r"(?<![a-z])wear|automotive|(?<![a-z])(android)?tv(?![a-z])|test-?key|google[-_]?play|play-?store")
 
 
 # ---------------------------------------------------------------------------
@@ -162,8 +102,15 @@ class Fetcher:
                 headers["Authorization"] = f"Bearer {self.token}"
             request = urllib.request.Request(url, headers=headers)
             try:
-                with urllib.request.urlopen(request, timeout=30) as response:
-                    payload = json.loads(response.read())
+                try:
+                    with urllib.request.urlopen(request, timeout=30) as response:
+                        payload = json.loads(response.read())
+                except (TimeoutError, urllib.error.URLError) as slow:
+                    # One slow answer would drop the app from the store, so ask once more. A 404 stays a 404.
+                    if isinstance(slow, urllib.error.HTTPError) and slow.code < 500:
+                        raise
+                    with urllib.request.urlopen(request, timeout=30) as response:
+                        payload = json.loads(response.read())
                 if path:
                     path.parent.mkdir(parents=True, exist_ok=True)
                     path.write_text(json.dumps(payload))
@@ -175,6 +122,33 @@ class Fetcher:
                         self.warnings.append(f"{url}: using stale cache")
                         return cached
                 raise
+
+    def graphql(self, query: str) -> dict:
+        request = urllib.request.Request("https://api.github.com/graphql", json.dumps({"query": query}).encode(),
+                                         {"Authorization": f"Bearer {self.token}", "User-Agent": USER_AGENT})
+        with urllib.request.urlopen(request, timeout=40) as response:
+            data = json.loads(response.read()).get("data")
+        if not data:
+            raise ValueError("GitHub sent no data")
+        return data
+
+    def length(self, url: str) -> int:
+        """How big a file is, as its server says, or 0. The address names the version, so an answer stays true."""
+        path = self._cache_path(f"size-{url}")
+        if path and path.exists():
+            return int(path.read_text())
+        request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT}, method="HEAD")
+        try:
+            with urllib.request.urlopen(request, timeout=20) as response:
+                size = int(response.headers.get("Content-Length") or 0)
+        except Exception as exc:  # noqa: BLE001 - the app is listed without its size then
+            with self._lock:
+                self.warnings.append(f"{url}: no size, {exc}")
+            return 0
+        if path and size:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(str(size))
+        return size
 
 
 def _keyword_matches(asset_name: str, keyword: str) -> bool:
@@ -218,7 +192,7 @@ def pick_asset(assets: list[dict], keyword: str) -> dict | None:
         name = (asset.get("name") or "").lower()
         if not name.endswith(".apk"):
             continue
-        if any(token in name for token in REJECT_TOKENS):
+        if any(token in name for token in REJECT_TOKENS) or LINUX_PACKAGE.search(name):
             continue
         candidates.append(asset)
     if not candidates:
@@ -238,6 +212,7 @@ def pick_asset(assets: list[dict], keyword: str) -> dict | None:
     ]
     if non_fdroid:
         candidates = non_fdroid
+    candidates = [a for a in candidates if not SPECIAL.search(a["name"].lower())] or candidates
 
     def score(asset: dict) -> int:
         name = (asset.get("name") or "").lower()
@@ -257,7 +232,7 @@ def pick_asset(assets: list[dict], keyword: str) -> dict | None:
 
     def rank(asset: dict) -> tuple:
         name = (asset.get("name") or "").lower()
-        runs_on_phones = "x86" not in name or "universal" in name
+        runs_on_phones = not re.search(r"x86|(?<![a-z0-9])x64|amd64", name) or "universal" in name
         regular = not any(tag in name for tag in ("-legacy", "_legacy", "-lite", "_lite"))
         # One release can hold several versions of the same app, so the newest beats list order.
         return runs_on_phones, regular, asset_version(name), score(asset)
@@ -290,7 +265,14 @@ def normalize_version(tag: str, asset_name: str, updated_at: str = "") -> str:
         m_prefixed = re.match(r"^[a-zA-Z_-]+[vV](\d[\d.]*(?:[-+._][a-zA-Z0-9]+)*)$", tag)
         if m_prefixed:
             return m_prefixed.group(1)
-        return tag[1:] if tag[0] in "vV" else tag
+        plain = tag[1:] if tag[0] in "vV" else tag
+        if not plain[:1].isdigit():
+            # THUNDERBIRD_26_1, r20261217 or v.1.8.3: the phone reports the plain number, so publish that.
+            named = re.search(r"(?<!\d)\d{1,6}(?:\.\d{1,6})+(?!\d)", stem)
+            tagged = re.search(r"\d+(?:[._]\d+)+", tag)
+            if named or tagged:
+                return (named or tagged).group(0).replace("_", ".")
+        return plain
     match = re.search(r"(?:^|[-_.])[vV](\d+(?:\.\d+)+)", stem)
     if match:
         return match.group(1).rstrip(".-")
@@ -326,6 +308,42 @@ class Resolver:
         self.fetcher = fetcher
         self._memo: dict[tuple[str, str], tuple[str, list[dict]]] = {}
         self._lock = threading.Lock()
+        self.stars: dict[str, int] = {}
+
+    def ask_together(self, repos: list[str], ask=None) -> None:
+        """Newest release and stars of many GitHub projects, a hundred to a request.
+
+        A job on GitHub may send 1,000 requests an hour, and there are more projects than that. What this leaves out
+        (moved, no release, over a hundred files) is asked on its own by releases().
+        """
+        ask = ask or self.fetcher.graphql
+        fields = "stargazerCount latestRelease{tagName releaseAssets(first:100){totalCount nodes{name size downloadUrl updatedAt}}}"
+
+        def batch(part: list[str]) -> None:
+            query = " ".join("r%d:repository(owner:%s,name:%s){%s}" % (i, *map(json.dumps, repo.split("/", 1)), fields)
+                             for i, repo in enumerate(part))
+            try:
+                data = ask("{" + query + "}")
+            except Exception as exc:  # noqa: BLE001 - GitHub gives up on a query that takes too long
+                if len(part) > 20:
+                    batch(part[:len(part) // 2])
+                    batch(part[len(part) // 2:])
+                else:
+                    self.fetcher.warnings.append(f"asking {len(part)} projects together: {exc}")
+                return
+            for i, repo in enumerate(part):
+                node = data.get(f"r{i}") or {}
+                self.stars[repo.lower()] = node.get("stargazerCount") or 0
+                release = node.get("latestRelease")
+                if release and release["releaseAssets"]["totalCount"] <= 100:
+                    self._memo[("github", repo.lower())] = (release["tagName"], [
+                        {"name": a["name"], "size": int(a["size"] or 0), "url": a["downloadUrl"], "date": (a["updatedAt"] or "")[:10]}
+                        # By name, as GitHub lists them elsewhere. Of two files that fit equally well, pick_asset takes the first.
+                        for a in sorted(release["releaseAssets"]["nodes"], key=lambda a: a["name"].lower())])
+
+        names = sorted({repo.lower(): repo for repo in repos}.values(), key=str.lower)
+        with ThreadPoolExecutor(3) as pool:
+            list(pool.map(batch, [names[i:i + 100] for i in range(0, len(names), 100)]))
 
     def releases(self, kind: str, repo: str) -> tuple[str, list[dict]]:
         key = (kind, repo.lower())
@@ -419,6 +437,11 @@ class Resolver:
                 return rtag or "latest", rassets
         return self.releases(kind, repo)
 
+    def release(self, repo: str, tag: str) -> tuple[str, list[dict]]:
+        found = self.fetcher.json(f"https://api.github.com/repos/{repo}/releases/tags/{tag}", f"github-{repo}-{tag}")
+        return found["tag_name"], [{"name": a["name"], "size": int(a.get("size") or 0), "url": a["browser_download_url"]}
+                                   for a in found.get("assets") or []]
+
     def nullforge(self) -> dict:
         return self.fetcher.json(nullforge.INDEX_URL, "nullforge-index")
 
@@ -441,7 +464,8 @@ class Resolver:
 # Build
 # ---------------------------------------------------------------------------
 
-def _resolve_one(source: dict, resolver: Resolver) -> tuple[dict | None, dict | None, tuple[str, str, list[dict]] | None, str | None]:
+def _resolve_one(source: dict, resolver: Resolver) -> tuple[dict | None, list[dict] | None, str | None]:
+    """The app as listed, the files of its release, and what went wrong."""
     spec = source.get("source") or {}
     kind = (spec.get("kind") or "github").lower()
     keyword = spec.get("asset_keyword") or ""
@@ -451,20 +475,33 @@ def _resolve_one(source: dict, resolver: Resolver) -> tuple[dict | None, dict | 
     download_url = ""
     version = "Latest"
     size = "Varies"
-    updated_at = ""
-    rel_info: tuple[str, str, list[dict]] | None = None
+    updated_at = notes = helper = ""
+    choices: list[dict] = []
+    files: list[dict] | None = None
 
     try:
         if kind == "nullforge":
             build = nullforge.build_for(resolver.nullforge(), spec.get("app", ""), spec.get("brand", ""))
+            choices = nullforge.choices(resolver.nullforge(), spec.get("app", ""), spec.get("brand", ""))
             if build:
                 kind, repo, keyword = "github", nullforge.REPO, build["keyword"]
                 download_url, version, updated_at = build["url"], build["version"], build["date"]
                 size = human_size(build["size"])
                 package = build["package"] or package
+                notes = build["notes"]
+                helper = build["needs"]
         elif spec.get("direct_url"):
             download_url = spec["direct_url"]
             version = normalize_version("", download_url)
+        elif spec.get("tag"):
+            # One fixed release, kept for apps that cannot use the newer ones.
+            resolved_tag, resolved_assets = resolver.release(repo, spec["tag"])
+            best = pick_asset(resolved_assets, keyword)
+            if best is None:
+                return None, None, f"{source['id']}: no .apk asset in {repo} {spec['tag']}"
+            files = resolved_assets
+            download_url, size = best["url"], human_size(best["size"])
+            version = normalize_version(resolved_tag, best["name"])
         elif kind == "fdroid":
             version, download_url = resolver.fdroid(package or spec.get("package", ""))
         else:
@@ -473,12 +510,12 @@ def _resolve_one(source: dict, resolver: Resolver) -> tuple[dict | None, dict | 
             resolved_tag, resolved_assets = resolver.releases_matching(kind, repo, keyword, tag_prefix)
             best = pick_asset(resolved_assets, keyword)
             if repo:
-                rel_info = (repo.lower(), resolved_tag, resolved_assets)
+                files = resolved_assets
             if best is None:
                 if allow_pending:
                     version = "Queued"
                 elif not package:
-                    return None, None, rel_info, f"{source['id']}: no .apk asset in {repo}"
+                    return None, files, f"{source['id']}: no .apk asset in {repo}"
                 else:
                     version, download_url = resolver.fdroid(package)
                     kind = "fdroid"
@@ -491,13 +528,15 @@ def _resolve_one(source: dict, resolver: Resolver) -> tuple[dict | None, dict | 
         if allow_pending:
             version = "Queued"
         else:
-            return None, None, rel_info, f"{source['id']}: {exc}"
+            return None, files, f"{source['id']}: {exc}"
 
     # Never publish an entry that has nothing to download. allow_pending entries come back on their own once an upstream build appears.
     if not download_url:
-        return None, None, rel_info, None
+        return None, files, None
     if not download_url.lower().split("?")[0].endswith(".apk"):
-        return None, None, rel_info, f"{source['id']}: resolved non-apk url {download_url}"
+        return None, files, f"{source['id']}: resolved non-apk url {download_url}"
+    if size == "Varies":
+        size = human_size(resolver.fetcher.length(download_url))
 
     entry_repo = repo if kind in ("github", "gitlab", "codeberg") else ""
     summary = (source.get("summary") or "").strip()
@@ -514,148 +553,196 @@ def _resolve_one(source: dict, resolver: Resolver) -> tuple[dict | None, dict | 
         "size": size,
         "platform": "Android",
         "downloadUrl": download_url,
-        "releaseKeyword": keyword,
+        "fileMatch": keyword,
         "_kind": kind,
+        # The repository also releases other apps under the same file names, so only the exact link is safe.
+        "_link_only": bool(spec.get("tag_prefix") or spec.get("tag")),
         "_added": source.get("added_at") or "",
+        "_was": source.get("was") or "",
+        "_choices": choices,
+        "_notes": notes,
+        "_needs": helper,
         "_updated": updated_at,
         "_summary": summary,
         "_screenshots": screenshots,
     }
-    detail_entry = {
-        "description": summary,
-        "screenshots": screenshots,
-        "officialSite": repo_url(kind, repo, package),
-    }
-    return app_entry, detail_entry, rel_info, None
+    return app_entry, files, None
 
 
 def build(sources: dict, fetcher: Fetcher, resolver: Resolver) -> tuple[list[dict], dict, list[str]]:
     apps: list[dict] = []
-    details: dict[str, dict] = {}
     failures: list[str] = []
-    repo_releases: dict[str, tuple[str, list[dict]]] = {}
+    files: dict[str, list[dict]] = {}
 
     source_list = sources.get("apps", [])
+    if fetcher.token:
+        places = [a.get("source") or {} for a in source_list]
+        resolver.ask_together([p["repo"] for p in places if (p.get("kind") or "github") == "github" and "/" in (p.get("repo") or "")])
     with ThreadPoolExecutor(max_workers=10) as pool:
         results = list(pool.map(lambda s: _resolve_one(s, resolver), source_list))
 
-    for source, (app_entry, detail_entry, rel_info, err) in zip(source_list, results):
-        if rel_info:
-            rkey, tag, assets = rel_info
-            repo_releases[rkey] = (tag, assets)
+    for source, (app_entry, assets, err) in zip(source_list, results):
+        if assets is not None:
+            files[source["id"]] = assets
         if err:
             failures.append(err)
-            continue
-        if app_entry and detail_entry:
+        elif app_entry:
             apps.append(app_entry)
-            details[source["id"]] = detail_entry
 
-    return apps, {"details": details, "releases": repo_releases}, failures
+    return apps, {"files": files}, failures
 
 
-def to_legacy(app: dict) -> dict:
+def release_files(app: dict, assets: list[dict]) -> list[dict]:
+    """The APKs of this app in its release, when the phone has more than one to choose from."""
+    folder = app["downloadUrl"].rpartition("/")[0] + "/"
+    files = []
+    for asset in assets:
+        name = asset.get("name") or ""
+        if (not name.lower().endswith(".apk") or any(token in name.lower() for token in REJECT_TOKENS)
+                or not _keyword_matches(name, app["fileMatch"])):
+            continue
+        row = {"name": name, "bytes": int(asset.get("size") or 0)}
+        if asset["url"] != folder + name:
+            row["url"] = asset["url"]
+        files.append(row)
+    return files if len(files) > 1 else []
+
+
+def to_record(app: dict, assets: list[dict] = ()) -> dict:
+    """One app as the store reads it: everything about it, in one place. Empty fields are left out."""
     kind = app["_kind"]
-    repo = app["repo"]
-    return {
+    hosted = app["repo"] if kind in ("github", "gitlab", "codeberg") and not app.get("_link_only") else ""
+    record = {
         "id": app["id"],
         "name": app["name"],
-        "description": app.get("_summary") or "",
+        "about": app.get("_summary") or "",
         "icon": app["icon"],
         "version": app["version"],
-        "latestVersion": app["version"],
-        "downloadUrl": app["downloadUrl"],
-        "repoUrl": repo_url(kind, repo, app["package"]),
-        "githubRepo": repo if kind == "github" and repo else None,
-        "gitlabRepo": repo if kind == "gitlab" and repo else None,
-        "gitlabDomain": None,
-        "codebergRepo": repo if kind == "codeberg" and repo else None,
-        "releaseKeyword": app["releaseKeyword"] or None,
-        "packageName": app["package"],
+        "apk": app["downloadUrl"],
+        "files": release_files(app, assets),
+        "choices": app.get("_choices") or [],
+        "notes": app.get("_notes") or "",
+        "needs": app.get("_needs") or "",
+        "stars": app.get("_stars") or 0,
+        "page": repo_url(kind, app["repo"], app["package"]),
+        "host": kind if hosted else "",
+        "repo": hosted,
+        "match": app["fileMatch"],
+        "package": app["package"],
         "category": app["category"],
-        "platform": "Android",
         "size": app["size"],
         "author": app["author"],
-        "screenshots": app.get("_screenshots") or [],
-        "officialSite": repo_url(kind, repo, app["package"]),
-        "addedAt": app.get("_added") or "",
-        "updatedAt": app.get("_updated") or "",
+        "shots": app.get("_screenshots") or [],
+        "added": app.get("_added") or "",
+        "updated": app.get("_updated") or "",
     }
+    return {key: value for key, value in record.items() if value}
 
 
-def write_plane(out: Path, apps: list[dict], extras: dict, sources: dict, failures: list[str]) -> dict:
+# ---------------------------------------------------------------------------
+# The shelf: what versions from 2.0.4 read. FORMAT.md describes it.
+# ---------------------------------------------------------------------------
+
+SHELF_FORMAT = 1
+# A phone that was last opened longer ago than this many publishes takes the whole catalog again.
+SHELF_STEPS = 30
+LIVE_DATA = "https://raw.githubusercontent.com/sunraku-dev7/handset-data/data/"
+
+
+def shelf_text(records: list[dict]) -> bytes:
+    """The one way to write a catalog, so the same apps always give the same hash. Shelf.kt writes it the same way."""
+    rows = sorted(records, key=lambda r: r["id"])
+    return json.dumps(rows, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+
+
+def shelf_step(old: list[dict], new: list[dict]) -> dict:
+    """What changed between two catalogs: removed ids, and the changed fields of each app. null removes a field."""
+    before, after = {r["id"]: r for r in old}, {r["id"]: r for r in new}
+    changed = {}
+    for app_id, record in after.items():
+        was = before.get(app_id, {})
+        fields = {k: v for k, v in record.items() if was.get(k) != v}
+        fields.update({k: None for k in was if k not in record})
+        if fields:
+            changed[app_id] = fields
+    return {"gone": sorted(set(before) - set(after)), "set": changed}
+
+
+def shelf_apply(records: list[dict], step: dict) -> list[dict]:
+    apps = {r["id"]: r for r in records if r["id"] not in step["gone"]}
+    for app_id, fields in step["set"].items():
+        merged = {**apps.get(app_id, {}), **fields}
+        apps[app_id] = {k: v for k, v in merged.items() if v is not None}
+    return list(apps.values())
+
+
+def fetch_live(base: str) -> dict | None:
+    """The catalog that is published now, with its steps. None when there is none yet."""
+    def read(name: str) -> bytes:
+        request = urllib.request.Request(base + "shelf/" + name, headers={"User-Agent": USER_AGENT})
+        with urllib.request.urlopen(request, timeout=30) as response:
+            return response.read()
+
+    try:
+        now = json.loads(read("now.json"))
+        body = read(f"all-{now['hash'][:16]}.json")
+        if hashlib.sha256(body).hexdigest() != now["hash"]:
+            return None
+        steps = []
+        for step in now["steps"]:
+            steps.append({**step, "_body": read(f"step-{step['from'][:16]}-{step['to'][:16]}.json")})
+        return {"now": now, "records": json.loads(body), "steps": steps}
+    except Exception as exc:  # noqa: BLE001 - without it phones take the whole catalog once
+        print(f"no published shelf to build on: {exc}", file=sys.stderr)
+        return None
+
+
+def keep_unreachable(records: list[dict], live: dict | None, listed: set[str], failures: list[str]) -> list[dict]:
+    """An app whose host did not answer today keeps what was published yesterday. One that is really gone goes."""
+    have = {r["id"] for r in records}
+    asleep = {f.partition(": ")[0] for f in failures if re.search(r"timed out|HTTP Error (5|403|429)|Connection|URLError|urlopen", f)}
+    return records + [r for r in (live or {}).get("records", []) if r["id"] in asleep & listed and r["id"] not in have]
+
+
+def write_shelf(out: Path, records: list[dict], live: dict | None, made: str) -> dict:
+    shelf = out / "shelf"
+    shelf.mkdir(parents=True)
+    body = shelf_text(records)
+    digest = hashlib.sha256(body).hexdigest()
+    steps = live["steps"] if live else []
+    if live and live["now"]["hash"] != digest:
+        change = shelf_step(live["records"], records)
+        # Never publish a step that does not lead exactly to the new catalog.
+        assert shelf_text(shelf_apply(live["records"], change)) == body
+        text = json.dumps(change, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        steps = steps + [{"from": live["now"]["hash"], "to": digest, "bytes": len(text), "_body": text}]
+    steps = steps[-SHELF_STEPS:]
+    for step in steps:
+        (shelf / f"step-{step['from'][:16]}-{step['to'][:16]}.json").write_bytes(step["_body"])
+    (shelf / f"all-{digest[:16]}.json").write_bytes(body)
+    known = [{k: r[k] for k in ("name", "page", "package") if k in r} for r in records]
+    (shelf / "known.json").write_text(json.dumps(known, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    now = {"format": SHELF_FORMAT, "made": made, "apps": len(records), "hash": digest, "bytes": len(body),
+           "steps": [{k: v for k, v in step.items() if k != "_body"} for step in steps]}
+    (shelf / "now.json").write_text(json.dumps(now, separators=(",", ":")), encoding="utf-8")
+    return now
+
+
+def check_origins(sources: dict) -> list[str]:
+    """Apps with text or an icon and no record of where it was read."""
+    return [a["id"] for a in sources.get("apps", [])
+            if (a.get("summary") and not (a.get("from") or {}).get("summary"))
+            or (a.get("icon") and not (a.get("from") or {}).get("icon"))]
+
+
+def write_plane(out: Path, apps: list[dict], extras: dict, sources: dict, failures: list[str], live: dict | None = None) -> dict:
     if out.exists():
         shutil.rmtree(out)
     out.mkdir(parents=True)
-    legacy = [to_legacy(a) for a in apps]
-    (out / "apps.json").write_text(json.dumps(legacy, ensure_ascii=False, separators=(",", ":")))
-
-    catalog_groups: dict[str, list[dict]] = {}
-    version_groups: dict[str, list[tuple[str, str]]] = {}
-    for app in apps:
-        catalog_groups.setdefault(part_of(app["id"], 1), []).append(app)
-        version_groups.setdefault(part_of(app["id"], 1), []).append((app["id"], app["version"]))
-
-    (out / "catalog").mkdir(exist_ok=True)
-    for part, group in catalog_groups.items():
-        (out / "catalog" / f"{part}.hs1").write_bytes(encode_catalog(group))
-
-    (out / "versions").mkdir(exist_ok=True)
-    for part, group in version_groups.items():
-        (out / "versions" / f"{part}.json").write_bytes(encode_versions(group))
-
-    detail_groups: dict[tuple[str, str], dict] = {}
-    for app in apps:
-        detail = extras["details"].get(app["id"])
-        if detail:
-            detail_groups.setdefault(shard_of(app["id"]), {})[app["id"]] = detail
-    for (a, b), payload in detail_groups.items():
-        target = out / "detail" / a
-        target.mkdir(parents=True, exist_ok=True)
-        (target / f"{b}.json").write_text(json.dumps(payload, ensure_ascii=False))
-
-    release_groups: dict[tuple[str, str], dict] = {}
-    for repo, (tag, assets) in extras["releases"].items():
-        bucket = {
-            repo: {
-                "p": "",
-                "r": [
-                    {
-                        "t": tag,
-                        "n": "",
-                        "p": 0,
-                        "d": 0,
-                        "b": "",
-                        "a": [
-                            {"n": asset["name"], "s": asset["size"], "u": asset["url"], "c": 0}
-                            for asset in assets
-                            if (asset.get("name") or "").lower().endswith(".apk")
-                        ],
-                    }
-                ],
-            }
-        }
-        release_groups.setdefault(shard_of(repo), {}).update(bucket)
-    for (a, b), payload in release_groups.items():
-        target = out / "releases" / a
-        target.mkdir(parents=True, exist_ok=True)
-        (target / f"{b}.json").write_text(json.dumps(payload, ensure_ascii=False))
-
-    categories: dict[str, int] = {}
-    for app in apps:
-        categories[app["category"]] = categories.get(app["category"], 0) + 1
-
     generated_at = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
-    index = {
-        "schema": SCHEMA,
-        "format": FORMAT,
-        "generated_at": generated_at,
-        "apps": len(apps),
-        "repos": len(extras["releases"]),
-        "part_bytes": 1,
-        "parts": 256,
-        "categories": categories,
-    }
-    (out / "index.json").write_text(json.dumps(index, indent=1))
+    records = [to_record(a, extras["files"].get(a["id"], [])) for a in apps]
+    records = keep_unreachable(records, live, {a["id"] for a in sources.get("apps", [])}, failures)
+    now = write_shelf(out, records, live, generated_at)
 
     patches = {}
     for track in sources.get("patch_tracking") or []:
@@ -677,19 +764,32 @@ def write_plane(out: Path, apps: list[dict], extras: dict, sources: dict, failur
     manifest = {
         "catalog": sources.get("catalog", {}),
         "generated_at": generated_at,
-        "apps": len(apps),
+        "apps": len(records),
         "schema": SCHEMA,
         "mirrors": ["cdn.jsdelivr.net", "raw.githubusercontent.com"],
         "patches": patches,
         "failures": failures,
     }
     (out / "catalog-manifest.json").write_text(json.dumps(manifest, indent=2))
-    return index
+    return now
 
 
 # ---------------------------------------------------------------------------
 # Self-test / CLI
 # ---------------------------------------------------------------------------
+
+def rounded(stars: int) -> int:
+    """Two leading digits, so the catalog does not change every day for a few stars."""
+    step = 10 ** max(0, len(str(stars)) - 2)
+    return stars // step * step
+
+
+def add_stars(apps: list[dict], stars: dict[str, int]) -> None:
+    """GitHub stars of every project. A rebuilt app's repository belongs to the builder, so it gets none."""
+    for app in apps:
+        own = app["_kind"] == "github" and app["repo"].lower() != nullforge.REPO and "Non-Root" not in app["repo"]
+        app["_stars"] = rounded(stars.get(app["repo"].lower(), 0)) if own else 0
+
 
 def merge_approved(sources: dict, approved: list[dict]) -> int:
     """Add apps accepted on the owner dashboard. An entry already in sources.json wins."""
@@ -698,13 +798,15 @@ def merge_approved(sources: dict, approved: list[dict]) -> int:
     def keys(app: dict) -> set[str]:
         source = app.get("source") or {}
         where = (source.get("repo") or source.get("package") or "").lower()
-        return {app.get("id", ""), f"{source.get('kind', 'github')}:{where}"}
+        return {app.get("id", ""), app.get("was") or app.get("id", ""), f"{source.get('kind', 'github')}:{where}"}
 
     taken = set().union(*(keys(app) for app in apps)) if apps else set()
     added = 0
     for app in approved:
         if keys(app) & taken:
             continue
+        # The dashboard does not always know the package, and without it the store cannot see the app is installed.
+        app["package"] = app.get("package") or sources.get("packages", {}).get(app["id"], "")
         apps.append(app)
         taken |= keys(app)
         added += 1
@@ -725,35 +827,14 @@ def self_test() -> int:
         {"id": "b", "source": {"kind": "github", "repo": "own/b"}},
     ]
     assert merge_approved(merged, extra) == 1 and [app["id"] for app in merged["apps"]] == ["a", "b"]
-    sample = [
-        {
-            "id": "newpipe", "name": "NewPipe", "icon": "https://example.org/i.png",
-            "category": "media", "author": "Team", "package": "org.schabi.newpipe",
-            "repo": "TeamNewPipe/NewPipe", "version": "0.27.0", "size": "9.9 MB",
-            "platform": "Android", "downloadUrl": "https://example.org/NewPipe.apk",
-            "releaseKeyword": "",
-        },
-        {
-            "id": "youtube-revanced", "name": "YouTube Morphe", "icon": "",
-            "category": "media", "author": "", "package": "app.morphe.android.youtube",
-            "repo": "sunrakudev7/handset-builds", "version": "21.23.492", "size": "Varies",
-            "platform": "Android", "downloadUrl": "https://example.org/youtube.apk",
-            "releaseKeyword": "youtube-universal",
-        },
-    ]
-    decoded = decode_catalog(encode_catalog(sample))
-    assert len(decoded) == len(sample), decoded
-    aliases = {"packageName": "package"}
-    for original, roundtrip in zip(sample, decoded):
-        for key in COLUMNS:
-            expected = original[aliases.get(key, key)]
-            actual = roundtrip[key]
-            assert expected == actual, f"{key}: {expected!r} != {actual!r}"
-    assert part_of("youtube-revanced", 1) == part_of("youtube-revanced", 1)
-    assert len(part_of("x", 1)) == 2 and len(shard_of("x")) == 2
     assert normalize_version("morphe-apps-v2026.12.19", "youtube-morphe-v21.23.492-arm64-v8a-2026.12.15.apk") == "21.23.492"
     assert normalize_version("photos-v1.3.72", "ente-photos-v1.3.72.apk") == "1.3.72"
     assert normalize_version("com.akylas.documentscanner/android/github/2.00.3/169", "app-arm64-v8a-release.apk") == "2.00.3"
+    assert normalize_version("THUNDERBIRD_26_1", "thunderbird-26.1.apk") == "26.1"
+    assert normalize_version("r20261217", "Keyguard-Mobile-3.15.0.apk") == "3.15.0"
+    assert normalize_version("v.1.8.3", "app-release.apk") == "1.8.3"
+    assert normalize_version("master", "SummaryYou-foss-2.0.1.2026040412.apk") == "2.0.1"
+    assert normalize_version("v2.1.0-beta", "app.apk") == "2.1.0-beta"
     assert normalize_version("all", "discord-reseam.apk", "2026-12-25") == "2026-12-25"
     assert normalize_version("all", "instagram-arm64-v8a-reseam.apk", "2026-12-25") == "2026-12-25"
     assert normalize_version("260820", "tiktok-kveld9-v48.3.3-arm64-v8a.apk") == "48.3.3"
@@ -777,9 +858,61 @@ def self_test() -> int:
     ]
     assert pick_asset(versions, "youtube-")["url"] == "new"
     assert pick_asset(list(reversed(versions)), "youtube-")["url"] == "new"
+    for special, plain in (("GymMane-WearOS.apk", "GymMane-arm64-v8a.apk"), ("OctoGram-Wear_universal.apk", "OctoGram_universal.apk"),
+                           ("Dhizuku_v2.14.0-testkey.apk", "Dhizuku_v2.14.0.apk"), ("xcertplay-automotive-1.4.2.apk", "xcertplay-mobile-1.4.2.apk"),
+                           ("LocalSend-1.19.1-android-google-play.apk", "LocalSend-1.19.1-android-arm64v8.apk"),
+                           ("LocalSend-1.19.1-android-x64.apk", "LocalSend-1.19.1-android-arm64v8.apk"),
+                           ("StudyOnTV-Android-TV-v0.7.9.apk", "StudyOnTV-Mobile-v0.7.9.apk")):
+        assert pick_asset([{"name": special}, {"name": plain}], "")["name"] == plain, plain
+        assert pick_asset([{"name": special}], "")["name"] == special
     nullforge_self_test()
+    one = {"id": "b", "name": "B é \u2028 \"x\"", "version": "1", "size": "3 MB"}
+    old_shelf = [one, {"id": "a", "name": "A"}]
+    new_shelf = [{"id": "c", "name": "C"}, {"id": "b", "name": one["name"], "version": "2"}]
+    step = shelf_step(old_shelf, new_shelf)
+    assert step == {"gone": ["a"], "set": {"c": new_shelf[0], "b": {"version": "2", "size": None}}}, step
+    assert shelf_text(shelf_apply(old_shelf, step)) == shelf_text(new_shelf) == shelf_text(new_shelf[::-1])
+    with tempfile.TemporaryDirectory() as folder:
+        first = write_shelf(Path(folder) / "1", old_shelf, None, "t1")
+        live = {"now": first, "records": old_shelf, "steps": []}
+        second = write_shelf(Path(folder) / "2", new_shelf, live, "t2")
+        same = write_shelf(Path(folder) / "3", old_shelf, live, "t3")
+    assert first["steps"] == same["steps"] == [] and second["steps"][0]["from"] == first["hash"]
+    assert keep_unreachable([], live, {"a"}, ["a: The read operation timed out"]) == [old_shelf[1]]
+    assert keep_unreachable([], live, {"a"}, ["a: HTTP Error 403: rate limit exceeded"]) == [old_shelf[1]]
+    assert keep_unreachable([], live, {"a"}, ["a: HTTP Error 404: Not Found"]) == []
+    together_self_test()
+    assert [rounded(n) for n in (7, 99, 1234, 98765)] == [7, 99, 1200, 98000]
+    several = {"downloadUrl": "https://h/r/t/a-arm64.apk", "fileMatch": ""}
+    assert release_files(several, [{"name": "a-arm64.apk", "size": 5, "url": "https://h/r/t/a-arm64.apk"},
+                                   {"name": "a b.apk", "size": 6, "url": "https://h/r/t/a%20b.apk"}]) == [
+        {"name": "a-arm64.apk", "bytes": 5}, {"name": "a b.apk", "bytes": 6, "url": "https://h/r/t/a%20b.apk"}]
+    assert pick_asset([{"name": "g-linux-aarch64-musl.apk", "url": "l"}, {"name": "g-android-aarch64.apk", "url": "a"},
+                       {"name": "s_openwrt_x86_64.apk", "url": "o"}], "")["url"] == "a"
     print("self-test ok")
     return 0
+
+
+def together_self_test() -> None:
+    asked = []
+
+    def ask(query: str) -> dict:
+        names = re.findall(r'(r\d+):repository\(owner:"o",name:"(\w+)"', query)
+        asked.append(len(names))
+        if len(names) > 50:
+            raise TimeoutError("too slow")
+        files = lambda n: {"totalCount": n, "nodes": [{"name": name, "size": 5, "downloadUrl": "u", "updatedAt": "2026-12-28T07:00:00Z"}
+                                                          for name in ("B.apk", "a.apk")]}
+        release = lambda name: None if name == "none" else {"tagName": "v1", "releaseAssets": files(101 if name == "many" else 1)}
+        return {key: None if name == "gone" else {"stargazerCount": 7, "latestRelease": release(name)} for key, name in names}
+
+    resolver = Resolver(Fetcher("t", None, 0))
+    resolver.ask_together([f"o/p{i}" for i in range(77)] + ["o/P1", "o/none", "o/many", "o/gone"], ask)
+    assert asked == [80, 40, 40], asked
+    assert resolver.releases("github", "O/P1") == ("v1", [{"name": name, "size": 5, "url": "u", "date": "2026-12-28"}
+                                                       for name in ("a.apk", "B.apk")])
+    assert not {("github", f"o/{name}") for name in ("none", "many", "gone")} & set(resolver._memo)
+    assert resolver.stars["o/many"] == 7 and resolver.stars["o/gone"] == 0
 
 
 def nullforge_self_test() -> None:
@@ -802,11 +935,26 @@ def nullforge_self_test() -> None:
             app("netflix", "x", [build("1", "stable", 0)]),
         ],
     }
-    assert nullforge.blocks(["Hide ads", "Block ad telemetry", "In-house ad only", "Add button"]) == {
-        "ads": ["Hide ads"], "trackers": ["Block ad telemetry"],
+    row = 'id:"app.reseam.patches.%s.a",name:"%s",hidden:false,description:"Says \\"hi\\".",enabled_by_default:%s,'
+    page = row % ("x", "Hide sponsored posts", "true") + row % ("x", "Hide ads", "false")
+    assert nullforge.reseam_patches(page) == {"twitter": ["Hide sponsored posts"]}
+    assert nullforge.blocks(["Hide sponsored posts"]) == {"ads": ["Hide sponsored posts"]}
+    assert nullforge.blocks(["Hide ads", "Block ad telemetry", "In-house ad only", "Add button", "GmsCore support", "Unlock Premium",
+                             "Swipe to change track", "Zoom", "Black theme", "Downloads"]) == {
+        "ads": ["Hide ads"], "trackers": ["Block ad telemetry"], "extras": ["Downloads", "Black theme", "Add button"], "more": 2,
     }
     picked = {key: found["url"] for key, _, _, found in nullforge.pick(index)}
     assert picked == {"clean": "1", "unlock": "1", "betaonly": "2", "official": "1"}, picked
+    two = {**index, "apps": [{"appKey": "a", "appName": "A", "brands": [
+        {"brandKey": "big", "brandName": "Big", "totalDownloads": 9, "builds": [build("1", "stable", 0)]},
+        {"brandKey": "small", "totalDownloads": 1, "builds": [build("2", "stable", 0)]}]}]}
+    assert [p[2] for p in nullforge.pick(two)] == ["big"]
+    assert [p[2] for p in nullforge.pick(two, {"a": "small"})] == ["small"], "the maker people already have stays"
+    assert [(c["key"], c["by"], c["apk"]) for c in nullforge.choices(two, "a", "small")] == [("small", "small", "2"), ("big", "Big", "1")]
+    assert nullforge.choices(index, "clean", "x") == []
+    assert [nullforge.needs(b, p) for b, p in (("kasimeka", ["GmsCore support"]), ("morphe", ["MicroG support"]), ("x", ["Hide ads"]))] == [
+        "app.revanced.android.gms", "app.morphe.android.gms", ""]
+    assert pick_asset([{"name": "microg-7.6.2-noicon.apk"}, {"name": "microg-7.6.2-icon-arm64-v8a.apk"}], "microg-7.6.2-icon")["name"] == "microg-7.6.2-icon-arm64-v8a.apk"
 
 
 def main() -> int:
@@ -818,6 +966,7 @@ def main() -> int:
     parser.add_argument("--cache-dir", default=str(PIPELINE / ".cache"))
     parser.add_argument("--cache-ttl", type=int, default=6 * 3600)
     parser.add_argument("--min-apps", type=int, default=3)
+    parser.add_argument("--live", default=os.environ.get("HANDSET_LIVE_DATA", LIVE_DATA), help="published data to build the next step on")
     parser.add_argument("--self-test", action="store_true")
     args = parser.parse_args()
 
@@ -826,9 +975,13 @@ def main() -> int:
 
     sources_path = Path(args.sources)
     if not sources_path.exists():
-        print(f"missing {sources_path}; run bootstrap_sources.py first", file=sys.stderr)
+        print(f"missing {sources_path}; run discover.py first", file=sys.stderr)
         return 2
     sources = json.loads(sources_path.read_text())
+    unknown = check_origins(sources)
+    if unknown:
+        print(f"no recorded origin, refusing to publish: {', '.join(unknown)}", file=sys.stderr)
+        return 4
     api_url = os.environ.get("HANDSET_API_URL", "")
     if api_url:
         print(f"added {merge_approved(sources, fetch_approved(api_url))} apps from the dashboard")
@@ -841,6 +994,7 @@ def main() -> int:
     resolver = Resolver(fetcher)
     apps, extras, failures = build(sources, fetcher, resolver)
     extras["_fetcher"] = fetcher
+    add_stars(apps, resolver.stars)
 
     if len(apps) < args.min_apps:
         print(f"only {len(apps)} apps resolved (min {args.min_apps}); refusing to publish", file=sys.stderr)
@@ -848,7 +1002,7 @@ def main() -> int:
             print("  " + failure, file=sys.stderr)
         return 3
 
-    index = write_plane(Path(args.out), apps, extras, sources, failures + fetcher.warnings)
+    now = write_plane(Path(args.out), apps, extras, sources, failures + fetcher.warnings, fetch_live(args.live) if args.live else None)
     api = os.environ.get("HANDSET_API_URL", "").rstrip("/")
     if api:
         try:
@@ -856,7 +1010,7 @@ def main() -> int:
             (Path(args.out) / "votes.json").write_text(json.dumps(votes, separators=(",", ":")))
         except Exception as exc:  # noqa: BLE001 - the catalog is still usable without votes
             print(f"votes skipped: {exc}", file=sys.stderr)
-    print(f"wrote {index['apps']} apps / {index['repos']} repos to {args.out}")
+    print(f"wrote {now['apps']} apps, {now['bytes'] // 1024} KB, {len(now['steps'])} steps to {args.out}")
     if failures:
         print(f"{len(failures)} app(s) failed:", file=sys.stderr)
         for failure in failures:

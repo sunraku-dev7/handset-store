@@ -51,7 +51,7 @@ data class Profile(
 data class CommunityPost(
     val id: Long,
     val title: String,
-    val body: String,
+    val body: String = "",
     val author: String,
     val appIds: List<String> = emptyList(),
     val status: String = "approved",
@@ -68,7 +68,7 @@ data class CommunityPost(
 data class CommunityRequest(
     val id: Long,
     val name: String,
-    val url: String,
+    val url: String = "",
     val category: String = "",
     val description: String = "",
     val icon: String = "",
@@ -103,6 +103,14 @@ data class RequestComment(
     val authorAvatar: String = "",
 )
 
+/** One message in the private talk with the developers. */
+@Serializable
+data class DevMessage(val id: Long, val mine: Boolean, val body: String, val about: String = "", val at: Long = 0)
+
+/** [tag] is this talk's name in [PromptFeed.chats]. */
+@Serializable
+data class DevMessageList(val messages: List<DevMessage> = emptyList(), val tag: String = "")
+
 @Serializable
 private data class CommentList(val comments: List<RequestComment> = emptyList())
 
@@ -114,12 +122,40 @@ private data class PostList(val posts: List<CommunityPost> = emptyList())
 
 class ApiException(val status: Int, message: String) : Exception(message)
 
+private val technical = Regex("""HTTP \d{3}|Server error|https?://|\bUID \d|INSTALL_|JSON|Exception|\b(java|kotlin|android)\.""")
+private val busy = Regex("""(HTTP|Server error) (403|429)""")
+
+/** What a person is told when something fails. Our own sentences pass; codes, addresses and library text do not. */
+fun friendlyError(error: Throwable, fallback: String): String {
+    val message = error.message.orEmpty()
+    return when {
+        "ENOSPC" in message || "No space left" in message -> "Your phone is out of storage space."
+        busy.containsMatchIn(message) -> "The site is busy. Try again in a few minutes."
+        error is java.io.FileNotFoundException -> fallback
+        error is java.io.IOException -> "The connection dropped. Check your internet and try again."
+        message.isBlank() || technical.containsMatchIn(message) -> fallback
+        else -> message
+    }
+}
+
 /** Client for the Worker in `worker/`. Every call fails fast when no server URL was built in. */
 object HandsetApi {
     private val base = BuildConfig.HANDSET_API_URL.trimEnd('/')
     private val json = HttpClientProvider.json
 
     val configured: Boolean get() = base.startsWith("https://")
+
+    private val githubReleases =
+        Regex("""https://api\.github\.com/repos/([^/?]+/[^/?]+/releases(/latest)?)(\?per_page=\d+)?""")
+
+    /** The server's copy of a GitHub release listing, or null for any other address. */
+    fun releaseCache(url: String, server: String = base): String? {
+        if (!server.startsWith("https://")) return null
+        return githubReleases.matchEntire(url)?.let { "$server/gh/${it.groupValues[1]}" }
+    }
+
+    /** The web page for a listed app, for sharing outside the store. */
+    fun appPage(id: String): String = "$base/a/${android.net.Uri.encode(id)}"
 
     /** Where `controls.json` and `prompts.json` are read from. */
     val fileBase: String get() = "$base/"
@@ -168,6 +204,18 @@ object HandsetApi {
         })
     }
 
+    suspend fun messages(token: String, device: String): DevMessageList =
+        json.decodeFromString(send(HttpMethod.Get, "/messages", token = token, device = device))
+
+    /** [about] is the id of the message to everyone this answers, if any. */
+    suspend fun writeMessage(token: String, device: String, words: String, about: String, phone: String) {
+        send(HttpMethod.Post, "/messages", buildJsonObject {
+            put("body", words)
+            put("about", about)
+            put("phone", phone)
+        }, token, device)
+    }
+
     // The phone id goes along so votes made before signing in move to the account.
     private suspend fun session(path: String, body: JsonObject, device: String): Session =
         json.decodeFromString(send(HttpMethod.Post, path, body, device = device))
@@ -206,6 +254,7 @@ object HandsetApi {
 
     suspend fun profile(token: String): Profile = json.decodeFromString(send(HttpMethod.Get, "/me", token = token))
 
+    /** Returns the request's id, or 0 from a server that does not say. */
     suspend fun submitApp(
         token: String,
         device: String,
@@ -217,7 +266,7 @@ object HandsetApi {
         description: String,
         screenshots: List<String>,
         icon: String,
-    ) {
+    ): Long {
         val body = buildJsonObject {
             put("name", name)
             put("url", url)
@@ -228,7 +277,8 @@ object HandsetApi {
             put("icon", icon)
             put("screenshots", buildJsonArray { screenshots.forEach { add(JsonPrimitive(it)) } })
         }
-        send(HttpMethod.Post, "/submissions", body, token, device)
+        val reply = send(HttpMethod.Post, "/submissions", body, token, device)
+        return json.parseToJsonElement(reply).jsonObject["id"]?.jsonPrimitive?.content?.toLongOrNull() ?: 0
     }
 
     suspend fun saveProfile(token: String, name: String, bio: String, link: String, avatar: String) {
@@ -275,6 +325,12 @@ object HandsetApi {
     }
 
     /** Returns the web address of the uploaded picture. */
+    /** A screenshot for a request. No account needed. */
+    suspend fun uploadShot(device: String, webp: ByteArray): String {
+        val reply = send(HttpMethod.Post, "/shots", device = device, picture = webp)
+        return json.parseToJsonElement(reply).jsonObject.getValue("url").jsonPrimitive.content
+    }
+
     suspend fun uploadPicture(token: String, webp: ByteArray): String {
         val reply = send(HttpMethod.Post, "/images", token = token, picture = webp)
         return json.parseToJsonElement(reply).jsonObject.getValue("url").jsonPrimitive.content

@@ -1,5 +1,14 @@
 package app.handset.store.engine
 
+import java.util.concurrent.atomic.AtomicLongArray
+import kotlinx.coroutines.sync.Semaphore
+import java.security.MessageDigest
+import java.util.zip.ZipOutputStream
+import java.util.zip.ZipEntry
+import java.util.zip.Deflater
+import app.handset.store.data.remote.FdroidPage
+import app.handset.store.data.model.ApkPart
+import app.handset.store.data.remote.friendlyError
 import android.content.Context
 import app.handset.store.data.radar.ApkMirror
 import android.net.Uri
@@ -8,7 +17,7 @@ import app.handset.store.data.model.AbiChoice
 import app.handset.store.data.model.HandsetAppItem
 import app.handset.store.data.model.ResolvedReleaseAsset
 import app.handset.store.data.model.TrustTier
-import app.handset.store.data.network.FallbackDns
+import app.handset.store.data.network.BackupDns
 import app.handset.store.data.network.HttpClientProvider
 import app.handset.store.data.repo.CatalogRepository
 import kotlin.coroutines.coroutineContext
@@ -18,12 +27,11 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.job
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -32,10 +40,9 @@ import kotlinx.coroutines.launch
 import okhttp3.Request
 import java.io.BufferedOutputStream
 import java.io.File
+import java.io.IOException
 import java.io.FileOutputStream
-import java.io.RandomAccessFile
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicLong
 
 sealed interface AppInstallProgress {
     data object Idle : AppInstallProgress
@@ -142,7 +149,8 @@ class ApkDownloadManager(
             expectedAbi: String = "",
         ): Boolean {
             if (!SplitArchiveEngine.isSupportedPackageFile(fileName)) return false
-            val prefix = "${cacheKey(appId)}_"
+            // The whole separator, or the files of "a.b_c" would pass for those of "a.b".
+            val prefix = "${cacheKey(appId)}__v_"
             if (!fileName.startsWith(prefix)) return false
             val expVer = sanitizeToken(expectedVersion)
             if (expVer.isNotBlank() && !fileName.contains("__v_${expVer}__")) return false
@@ -156,6 +164,9 @@ class ApkDownloadManager(
 
     @Volatile
     var useShizuku: Boolean = false
+
+    @Volatile
+    var useRoot: Boolean = false
 
     fun findCachedApk(
         appId: String,
@@ -392,6 +403,43 @@ class ApkDownloadManager(
         )
     }
 
+    /** Waits until Android has reported an outcome for [appId], or it needs the user. */
+    suspend fun settled(appId: String): AppInstallProgress? = states.first { states ->
+        val state = states[appId]
+        state != null && !state.isActiveDownload && state !is AppInstallProgress.Installing
+    }[appId]
+
+    // Three at a time. More would only split the same internet connection further.
+    private val ahead = Semaphore(3)
+
+    /** Only downloads, and waits for its turn and for the end. Lets a list load while Android asks about the first apps. */
+    suspend fun fetch(
+        app: HandsetAppItem,
+        preferFreshRelease: Boolean = false,
+        expectedVersion: String = "",
+        preResolved: ResolvedReleaseAsset? = null,
+    ): AppInstallProgress? {
+        try {
+            ahead.acquire()
+        } catch (cancelled: CancellationException) {
+            clearResolving(app.id)
+            throw cancelled
+        }
+        return try {
+            startDownloadAndInstall(
+                app,
+                preferFreshRelease = preferFreshRelease,
+                expectedVersion = expectedVersion,
+                preResolved = preResolved,
+                install = false,
+            )
+            activeJobs[app.id]?.join()
+            states.value[app.id]
+        } finally {
+            ahead.release()
+        }
+    }
+
     fun setResolving(appId: String) {
         setState(appId, AppInstallProgress.Resolving)
     }
@@ -434,11 +482,11 @@ class ApkDownloadManager(
                 appName = displayName,
             )
             result.onFailure { t ->
-                setState(importId, AppInstallProgress.Failed(t.message ?: "Could not install $displayName"))
+                setState(importId, AppInstallProgress.Failed(friendlyError(t, "Could not install $displayName")))
                 InstallEvents.emit(
                     InstallEvent.Failure(
                         packageName = archivePkg,
-                        message = t.message ?: "Could not install $displayName",
+                        message = friendlyError(t, "Could not install $displayName"),
                         appId = importId,
                     ),
                 )
@@ -456,6 +504,10 @@ class ApkDownloadManager(
         expectedVersion: String = "",
         preferSystemUi: Boolean = false,
         preResolved: ResolvedReleaseAsset? = null,
+        /** False only downloads, for an install the person starts later. */
+        install: Boolean = true,
+        /** A file fetched earlier that way. */
+        downloaded: File? = null,
     ) {
         // A second tap while the first is still working would write the same file twice.
         if (activeJobs[app.id]?.isActive == true) return
@@ -480,7 +532,7 @@ class ApkDownloadManager(
         val job = scope.launch(start = CoroutineStart.LAZY) {
             var partFile: File? = null
             try {
-                val cachedFile = if (!forceRedownload && preResolved == null) {
+                val cachedFile = downloaded ?: if (!forceRedownload && preResolved == null) {
                     findCachedApk(
                         appId = app.id,
                         expectedVersion = targetVer,
@@ -514,9 +566,9 @@ class ApkDownloadManager(
                     partFile = File(apkDir, "$finalName.part")
                     activeFiles[app.id] = partFile
 
-                    suspend fun streamWithThrottledUi(url: String, dest: File, sizeHint: Long) {
+                    suspend fun streamWithThrottledUi(url: String, dest: File, sizeHint: Long, parts: List<ApkPart> = emptyList()) {
                         val lastUiMs = longArrayOf(0L)
-                        downloadStreaming(url, dest, sizeHint) { done, total ->
+                        val report: (Long, Long) -> Unit = { done, total ->
                             coroutineContext.ensureActive()
                             val now = System.currentTimeMillis()
                             val atEnd = total > 0L && done >= total
@@ -526,17 +578,18 @@ class ApkDownloadManager(
                                 syncForegroundNotification(force = false)
                             }
                         }
+                        if (parts.isEmpty()) downloadStreaming(url, dest, sizeHint, report) else downloadParts(parts, dest, report)
                     }
 
                     setState(app.id, AppInstallProgress.Downloading(0L, resolved.sizeBytes))
                     syncForegroundNotification(force = true)
                     try {
-                        streamWithThrottledUi(resolved.downloadUrl, partFile, resolved.sizeBytes)
+                        streamWithThrottledUi(resolved.downloadUrl, partFile, resolved.sizeBytes, resolved.parts)
                     } catch (primaryErr: Throwable) {
                         if (primaryErr is CancellationException) throw primaryErr
                         partFile.delete()
 
-                        val fallbackUrl = resolved.fallbackDownloadUrl
+                        val fallbackUrl = resolved.fallbackDownloadUrl.ifBlank { FdroidPage.mirrorOf(resolved.downloadUrl) }
                         val triedFallback = if (fallbackUrl.isNotBlank() && fallbackUrl != resolved.downloadUrl) {
                             runCatching {
                                 setState(app.id, AppInstallProgress.Downloading(0L, resolved.sizeBytes))
@@ -581,7 +634,7 @@ class ApkDownloadManager(
                             activeFiles[app.id] = newPart
                             setState(app.id, AppInstallProgress.Downloading(0L, resolved.sizeBytes))
                             syncForegroundNotification(force = true)
-                            streamWithThrottledUi(resolved.downloadUrl, newPart, resolved.sizeBytes)
+                            streamWithThrottledUi(resolved.downloadUrl, newPart, resolved.sizeBytes, resolved.parts)
                         }
                     }
 
@@ -598,7 +651,7 @@ class ApkDownloadManager(
                     }
 
                     // Remove older cached APK versions for this appId once the new file is complete & verified.
-                    val keyPrefix = "${cacheKey(app.id)}_"
+                    val keyPrefix = "${cacheKey(app.id)}__v_"
                     apkDir.listFiles()?.forEach { existing ->
                         if (existing.isFile &&
                             existing.name.startsWith(keyPrefix) &&
@@ -618,6 +671,10 @@ class ApkDownloadManager(
                 }
 
                 coroutineContext.ensureActive()
+                if (!install) {
+                    setState(app.id, AppInstallProgress.ReadyToInstall(resolvedVersionTag, finalApkFile.absolutePath))
+                    return@launch
+                }
                 val archivePackage = runCatching {
                     context.packageManager.getPackageArchiveInfo(finalApkFile.absolutePath, 0)?.packageName
                 }.getOrNull().orEmpty()
@@ -650,6 +707,7 @@ class ApkDownloadManager(
                     apkFile = finalApkFile,
                     expectedPackage = effectivePackage,
                     useShizuku = useShizuku,
+                    useRoot = useRoot,
                     appId = app.id,
                     appName = cleanName,
                     preferSystemUi = preferSystemUi,
@@ -666,7 +724,7 @@ class ApkDownloadManager(
                 throw ce
             } catch (t: Throwable) {
                 partFile?.delete()
-                setState(app.id, AppInstallProgress.Failed(t.message ?: "Download failed"))
+                setState(app.id, AppInstallProgress.Failed(friendlyError(t, "Download failed")))
             } finally {
                 if (activeJobs.remove(app.id, coroutineContext.job)) {
                     activeFiles.remove(app.id)
@@ -680,12 +738,48 @@ class ApkDownloadManager(
         job.start()
     }
 
-    private class HttpDownloadStatusException(val statusCode: Int, message: String) : IllegalStateException(message)
+    internal class HttpDownloadStatusException(val statusCode: Int, message: String) : IllegalStateException(message)
 
     private fun isRetryableDownloadFailure(t: Throwable): Boolean = when (t) {
         is CancellationException -> false
         is HttpDownloadStatusException -> t.statusCode == 408 || t.statusCode == 429 || t.statusCode >= 500
         else -> true
+    }
+
+    /** Puts an app's files into one .apks, which the install step already knows how to take apart. */
+    private suspend fun downloadParts(parts: List<ApkPart>, dest: File, onProgress: (Long, Long) -> Unit) {
+        val total = parts.sumOf { it.sizeBytes }
+        val received = AtomicLongArray(parts.size)
+        // A name of its own, so a cancelled try cannot delete the files of the next one.
+        val stamp = System.nanoTime()
+        // Names that are cleared at the next start if the app is closed midway.
+        val pieces = parts.indices.map { File("${dest.path}.$stamp.$it.seg") }
+        try {
+            coroutineScope {
+                parts.forEachIndexed { index, part ->
+                    launch(Dispatchers.IO) {
+                        downloadStreaming(part.url, pieces[index], part.sizeBytes) { done, _ ->
+                            received.set(index, done)
+                            onProgress(parts.indices.sumOf(received::get), total)
+                        }
+                        check(part.sha256.isEmpty() || pieces[index].sha256().equals(part.sha256, ignoreCase = true)) {
+                            "A downloaded file was damaged. Try again."
+                        }
+                    }
+                }
+            }
+            ZipOutputStream(dest.outputStream().buffered()).use { zip ->
+                zip.setLevel(Deflater.NO_COMPRESSION)
+                parts.forEachIndexed { index, part ->
+                    zip.putNextEntry(ZipEntry(part.name))
+                    pieces[index].inputStream().use { it.copyTo(zip) }
+                    zip.closeEntry()
+                    pieces[index].delete()
+                }
+            }
+        } finally {
+            pieces.forEach { it.delete() }
+        }
     }
 
     private suspend fun downloadStreaming(
@@ -699,7 +793,7 @@ class ApkDownloadManager(
         for (attempt in 1..maxAttempts) {
             coroutineContext.ensureActive()
             if (attempt > 1) {
-                FallbackDns.clearCache()
+                BackupDns.forget()
                 delay(1_200L)
             }
             try {
@@ -735,7 +829,7 @@ class ApkDownloadManager(
             0L
         }
 
-        // Parallel 4-stream range transfer on fresh downloads >= 3 MB when server supports byte ranges.
+        // In pieces, over several connections, when the file is large enough and the server allows it.
         if (requestOffset == 0L && (knownSize == 0L || knownSize >= 3L * 1024L * 1024L)) {
             val probe = probeRangeSupport(url)
             if (probe != null && probe.acceptsRanges && probe.totalLength >= 3L * 1024L * 1024L) {
@@ -744,7 +838,6 @@ class ApkDownloadManager(
                         url = probe.finalUrl,
                         dest = dest,
                         totalLength = probe.totalLength,
-                        segments = 4,
                         onProgress = onProgress,
                     )
                 }
@@ -770,21 +863,21 @@ class ApkDownloadManager(
         val acceptsRanges: Boolean,
     )
 
+    // Asks for one byte. Some servers send a HEAD request nowhere, but this one follows the same way as the download.
     private fun probeRangeSupport(url: String): RangeProbe? = runCatching {
         val req = Request.Builder()
             .url(url)
-            .head()
             .header("User-Agent", "Handset-Store/1.0")
             .header("Accept-Encoding", "identity")
+            .header("Range", "bytes=0-0")
             .build()
-        HttpClientProvider.downloadOkHttpClient.newCall(req).execute().use { resp ->
+        HttpClientProvider.apkOkHttpClient.newCall(req).execute().use { resp ->
             if (resp.code == 403 || resp.code == 404 || resp.code == 410) {
                 throw HttpDownloadStatusException(resp.code, "HTTP ${resp.code} downloading APK")
             }
             if (!resp.isSuccessful) return@use null
-            val len = resp.header("Content-Length")?.toLongOrNull() ?: 0L
-            val ranges = resp.header("Accept-Ranges")?.equals("bytes", ignoreCase = true) == true
-            RangeProbe(resp.request.url.toString(), len, ranges)
+            val length = resp.header("Content-Range")?.substringAfterLast('/')?.toLongOrNull() ?: 0L
+            RangeProbe(resp.request.url.toString(), length, resp.code == 206)
         }
     }.getOrElse { err ->
         if (err is HttpDownloadStatusException) throw err
@@ -795,77 +888,19 @@ class ApkDownloadManager(
         url: String,
         dest: File,
         totalLength: Long,
-        segments: Int,
         onProgress: (Long, Long) -> Unit,
     ) {
         dest.parentFile?.mkdirs()
         // Written aside: a .part must only hold bytes received in order, or a resume would take
         // the holes of an interrupted parallel download for a finished file.
-        val work = File("${dest.path}.seg")
+        // Named per try, so a cancelled one cannot delete the file of the next.
+        val work = File("${dest.path}.${System.nanoTime()}.seg")
         try {
-            downloadSegments(url, work, totalLength, segments, onProgress)
+            downloadPieces(HttpClientProvider.apkOkHttpClient, url, work, totalLength, onProgress)
             check(work.renameTo(dest)) { "Could not save the download" }
         } finally {
             work.delete()
         }
-    }
-
-    private suspend fun downloadSegments(
-        url: String,
-        dest: File,
-        totalLength: Long,
-        segments: Int,
-        onProgress: (Long, Long) -> Unit,
-    ) = coroutineScope {
-        RandomAccessFile(dest, "rw").use { it.setLength(totalLength) }
-
-        val chunkSize = totalLength / segments
-        val progressCounter = AtomicLong(0L)
-        val bufferPoolSize = 128 * 1024
-
-        val tasks = (0 until segments).map { index ->
-            val start = index * chunkSize
-            val end = if (index == segments - 1) totalLength - 1L else ((index + 1) * chunkSize) - 1L
-            async(Dispatchers.IO) {
-                val req = Request.Builder()
-                    .url(url)
-                    .header("User-Agent", "Handset-Store/1.0")
-                    .header("Accept-Encoding", "identity")
-                    .header("Range", "bytes=$start-$end")
-                    .build()
-                HttpClientProvider.downloadOkHttpClient.newCall(req).execute().use { resp ->
-                    if (resp.code == 403 || resp.code == 404 || resp.code == 410) {
-                        throw HttpDownloadStatusException(resp.code, "HTTP ${resp.code} downloading APK")
-                    }
-                    if (resp.code != 206) {
-                        error("Range request not honoured (HTTP ${resp.code})")
-                    }
-                    val expectedLen = (end - start) + 1L
-                    val body = resp.body ?: error("Empty response body")
-                    val buf = ByteArray(bufferPoolSize)
-                    var written = 0L
-                    RandomAccessFile(dest, "rw").use { raf ->
-                        raf.seek(start)
-                        body.byteStream().use { input ->
-                            while (true) {
-                                coroutineContext.ensureActive()
-                                val read = input.read(buf)
-                                if (read <= 0) break
-                                raf.write(buf, 0, read)
-                                written += read
-                                val totalDone = progressCounter.addAndGet(read.toLong())
-                                onProgress(totalDone, totalLength)
-                            }
-                        }
-                    }
-                    if (written != expectedLen) {
-                        error("Incomplete segment $index ($written / $expectedLen)")
-                    }
-                }
-            }
-        }
-        tasks.awaitAll()
-        onProgress(totalLength, totalLength)
     }
 
     private suspend fun downloadSingleStream(
@@ -886,7 +921,7 @@ class ApkDownloadManager(
             }
             .build()
 
-        HttpClientProvider.downloadOkHttpClient.newCall(req).execute().use { resp ->
+        HttpClientProvider.apkOkHttpClient.newCall(req).execute().use { resp ->
             if (resp.code == 416) {
                 dest.delete()
                 throw HttpDownloadStatusException(416, "Range reset needed (HTTP 416)")
@@ -911,6 +946,8 @@ class ApkDownloadManager(
             if (downloaded > 0L) {
                 onProgress(downloaded, total)
             }
+            // Opening the file empties it, and after Cancel it may belong to a newer download.
+            coroutineContext.ensureActive()
             BufferedOutputStream(FileOutputStream(dest, resuming), 256 * 1024).use { out ->
                 body.byteStream().use { input ->
                     while (true) {
@@ -927,4 +964,45 @@ class ApkDownloadManager(
             onProgress(downloaded, total)
         }
     }
+}
+
+/**
+ * Calls [readFrom] until [length] bytes have arrived, each time asking from where the last try stopped,
+ * so a dropped connection costs one part of a download and not all of it. Gives up after [attempts]
+ * tries in a row that bring nothing.
+ */
+internal suspend fun resumeUntilComplete(
+    length: Long,
+    attempts: Int = 4,
+    pause: suspend (Int) -> Unit = { delay(1_000L * it) },
+    readFrom: suspend (done: Long, onBytes: (Int) -> Unit) -> Unit,
+) {
+    var done = 0L
+    var failures = 0
+    while (done < length) {
+        val before = done
+        var cause: IOException? = null
+        try {
+            readFrom(done) { done += it }
+        } catch (dropped: IOException) {
+            cause = dropped
+        }
+        if (done >= length) return
+        failures = if (done > before) 1 else failures + 1
+        if (failures >= attempts) throw cause ?: IOException("Download stopped at $done of $length bytes")
+        pause(failures)
+    }
+}
+
+internal fun File.sha256(): String {
+    val digest = MessageDigest.getInstance("SHA-256")
+    inputStream().use { input ->
+        val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+        while (true) {
+            val read = input.read(buffer)
+            if (read < 0) break
+            digest.update(buffer, 0, read)
+        }
+    }
+    return digest.digest().joinToString("") { "%02x".format(it) }
 }

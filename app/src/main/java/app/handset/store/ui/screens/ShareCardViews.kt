@@ -1,5 +1,6 @@
 package app.handset.store.ui.screens
 
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material.icons.rounded.Refresh
@@ -26,6 +27,7 @@ import app.handset.store.data.repo.LinkPreview
 import app.handset.store.ui.components.IosSegmentedControl
 import kotlinx.coroutines.delay
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.Share
@@ -83,12 +85,16 @@ internal fun FullScreenDialog(onClose: () -> Unit, content: @Composable ColumnSc
     val properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
     Dialog(onDismissRequest = onClose, properties = properties) {
         (LocalView.current.parent as? DialogWindowProvider)?.let { SystemBarIcons(it.window) }
-        Column(
-            Modifier.fillMaxSize().background(HandsetColors.BgChassis).statusBarsPadding().navigationBarsPadding().imePadding(),
-            content = content,
-        )
+        Column(Modifier.fillMaxSize().background(HandsetColors.BgChassis).statusBarsPadding().navigationBarsPadding().imePadding()) {
+            Column(Modifier.weight(1f), content = content)
+            // This window covers the guide's own card, so the card comes along.
+            LocalGuideCard.current?.invoke(Modifier.padding(16.dp))
+        }
     }
 }
+
+/** The guide's card while the guide runs, for pages that open over it. */
+internal val LocalGuideCard = compositionLocalOf<(@Composable (Modifier) -> Unit)?> { null }
 
 @Composable
 internal fun DialogHeader(title: String, onClose: () -> Unit, onReload: (() -> Unit)? = null) {
@@ -111,6 +117,7 @@ fun ShareCardViewer(
     onInstall: (HandsetAppItem) -> Unit,
     onOpenDetail: (HandsetAppItem, String) -> Unit,
     onInstallAll: (List<HandsetAppItem>) -> Unit,
+    onCancelDownload: (String) -> Unit,
     onClose: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -139,14 +146,18 @@ fun ShareCardViewer(
             item("install_all") {
                 val missing = card.items.mapNotNull { ShareCards.match(it, state.allApps) }
                     .distinctBy { it.id }
-                    .filter { it.packageName !in state.installedPackageNames }
+                    .filter { it !in state.onPhone }
                 if (missing.isNotEmpty()) {
                     Box(Modifier.padding(horizontal = HandsetDimens.ScreenPad, vertical = 8.dp)) {
                         ActionTileGrid(
                             listOf(
-                                TileAction("Install all ${missing.size}", Icons.Rounded.Download, active = true) {
-                                    onInstallAll(missing)
-                                    onClose()
+                                if (state.isInstallingAll) {
+                                    TileAction("Stop installing", Icons.Rounded.Close) { onInstallAll(missing) }
+                                } else {
+                                    TileAction("Install all ${missing.size}", Icons.Rounded.Download, active = true) {
+                                        onInstallAll(missing)
+                                        onClose()
+                                    }
                                 },
                             ),
                             perRow = 1,
@@ -166,7 +177,7 @@ fun ShareCardViewer(
                     if (app != null) {
                         CleanAppStoreRow(
                             app = app,
-                            isInstalled = app.packageName.isNotBlank() && app.packageName in state.installedPackageNames,
+                            isInstalled = app in state.onPhone,
                             progress = state.downloadStates[app.id] ?: AppInstallProgress.Idle,
                             showDivider = false,
                             onClick = {
@@ -174,7 +185,7 @@ fun ShareCardViewer(
                                 onOpenDetail(app, "card")
                             },
                             onInstall = { onInstall(app) },
-                            onCancel = {},
+                            onCancel = { onCancelDownload(app.id) },
                         )
                     }
                     TextButton(onClick = { openWebLink(context, item.url) }) {
@@ -203,11 +214,11 @@ fun ShareCardEditor(state: HandsetUiState, onSave: (ShareCard) -> Unit, onClose:
     var linkName by remember { mutableStateOf("") }
     var reading by remember { mutableStateOf(false) }
 
-    val installed = state.installedPackageNames
+    val installed = state.onPhone
     // Your own apps first: installed, then saved, then the rest of the catalog.
     val ordered = remember(state.allApps, installed, state.bookmarks) {
         state.allApps.sortedWith(
-            compareBy<HandsetAppItem> { it.packageName !in installed }.thenBy { it.id !in state.bookmarks }.thenBy { it.name.lowercase() },
+            compareBy<HandsetAppItem> { it !in installed }.thenBy { it.id !in state.bookmarks }.thenBy { it.name.lowercase() },
         )
     }
     val shown = remember(ordered, query) {
@@ -245,7 +256,7 @@ fun ShareCardEditor(state: HandsetUiState, onSave: (ShareCard) -> Unit, onClose:
             if (mode == 0) {
                 item("search") {
                     FormField("Search the catalog", query, { query = it.take(80) })
-                    val mine = state.allApps.filter { it.packageName in installed }.map { it.id }
+                    val mine = state.allApps.filter { it in installed }.map { it.id }
                     val saved = state.allApps.filter { it.id in state.bookmarks }.map { it.id }
                     Row {
                         if (mine.isNotEmpty()) TextButton(onClick = { addAll(mine) }) { Text("Add installed (${mine.size})") }
@@ -273,7 +284,7 @@ fun ShareCardEditor(state: HandsetUiState, onSave: (ShareCard) -> Unit, onClose:
                         Column(Modifier.weight(1f)) {
                             Text(app.name.removeSuffix("*"), style = HandsetType.Body, color = HandsetColors.InkPrimary, maxLines = 1)
                             val mark = when {
-                                app.packageName in installed -> "Installed"
+                                app in installed -> "Installed"
                                 app.id in state.bookmarks -> "Saved"
                                 else -> null
                             }
@@ -334,7 +345,7 @@ fun ShareCardEditor(state: HandsetUiState, onSave: (ShareCard) -> Unit, onClose:
 }
 
 internal fun cardItemFor(app: HandsetAppItem): CardItem {
-    val url = app.repoSlug.takeIf { it.isNotBlank() }?.let { "https://github.com/$it" } ?: app.downloadUrl
+    val url = app.projectUrl.ifEmpty { app.downloadUrl }
     return CardItem(app.name.removeSuffix("*"), url, appId = app.id)
 }
 

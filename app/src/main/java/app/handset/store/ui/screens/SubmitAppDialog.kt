@@ -1,5 +1,10 @@
 package app.handset.store.ui.screens
 
+import androidx.compose.material3.OutlinedButton
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.compose.rememberLauncherForActivityResult
+import android.net.Uri
 import app.handset.store.ui.components.FastRemoteIcon
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.ColumnScope
@@ -43,6 +48,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.handset.store.data.model.HandsetAppItem
 import app.handset.store.data.model.StoreCategory
 import app.handset.store.data.remote.HandsetApi
 import app.handset.store.data.repo.LinkPreview
@@ -62,7 +68,7 @@ internal fun clipboardText(context: Context): String =
 
 /** Suggest an app: one link in, a filled-in preview out. */
 @Composable
-fun SubmitAppDialog(account: AccountViewModel, onClose: () -> Unit) {
+fun SubmitAppDialog(account: AccountViewModel, apps: List<HandsetAppItem>, onOpen: (HandsetAppItem) -> Unit, onClose: () -> Unit) {
     val context = LocalContext.current
     val ui by account.state.collectAsStateWithLifecycle()
     var link by rememberSaveable { mutableStateOf("") }
@@ -74,12 +80,23 @@ fun SubmitAppDialog(account: AccountViewModel, onClose: () -> Unit) {
     var info by remember { mutableStateOf<LinkInfo?>(null) }
     var reading by remember { mutableStateOf(false) }
     var editing by rememberSaveable { mutableStateOf(false) }
+    var pickedShots by rememberSaveable(link) { mutableStateOf(listOf<String>()) }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(6)) { uris ->
+        if (uris.isNotEmpty()) pickedShots = uris.take(6).map { it.toString() }
+    }
+    var pickedIcon by rememberSaveable(link) { mutableStateOf("") }
+    val iconPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) pickedIcon = uri.toString()
+    }
+    var skippedShots by rememberSaveable(link) { mutableStateOf(false) }
     val target = remember(link) { LinkPreview.target(link) }
+    // By its link at once, and by its package when the project was renamed.
+    val listed = remember(link, info?.packageName, apps) { LinkPreview.listed(link, info?.packageName.orEmpty(), apps) }
     val category = picked.ifBlank { (info?.let(LinkPreview::category) ?: StoreCategory.UTILITY).id }
 
     LaunchedEffect(target) {
         info = null
-        if (target == null) return@LaunchedEffect
+        if (target == null || listed != null) return@LaunchedEffect
         delay(150) // wait for typing to stop
         reading = true
         try {
@@ -99,6 +116,8 @@ fun SubmitAppDialog(account: AccountViewModel, onClose: () -> Unit) {
     }
     // The preview shows as soon as there is a name; sending waits for the APK check.
     val ready = target != null && !reading
+    val noneFound = ready && info?.screenshots.isNullOrEmpty() && info?.apk != ""
+    val found = info?.screenshots.orEmpty()
 
     FullScreenDialog(onClose) {
         DialogHeader("Submit an app", onClose)
@@ -129,9 +148,40 @@ fun SubmitAppDialog(account: AccountViewModel, onClose: () -> Unit) {
                 },
             )
             if (reading) LinearProgressIndicator(Modifier.fillMaxWidth())
-            if (ready || info != null) {
-                info?.let { AppPreview(it, name, description, target?.first.orEmpty()) }
-                    ?: Text("Couldn't read the details. Type them below.", style = HandsetType.BodySmall, color = HandsetColors.TrustUnofficial)
+            if (listed != null) {
+                AlreadyListed(listed) { onOpen(listed) }
+            } else if (ready || info != null) {
+                info?.let {
+                    AppPreview(it.copy(icon = pickedIcon.ifEmpty { it.icon }, screenshots = found.ifEmpty { pickedShots }), name, description, target?.first.orEmpty())
+                } ?: Text("Couldn't read the details. Type them below.", style = HandsetType.BodySmall, color = HandsetColors.TrustUnofficial)
+                if (ready) {
+                    val hasIcon = pickedIcon.isNotEmpty() || !info?.icon.isNullOrEmpty()
+                    if (!hasIcon) {
+                        Text("No app icon found. Add one from your phone.", style = HandsetType.BodySmall, color = HandsetColors.InkSecondary)
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = { iconPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }) {
+                            Text(if (hasIcon) "Change icon" else "Add icon")
+                        }
+                        if (pickedIcon.isNotEmpty()) {
+                            TextButton(onClick = { pickedIcon = "" }) { Text(if (info?.icon.isNullOrEmpty()) "Remove" else "Use the app's icon") }
+                        }
+                    }
+                }
+                if (noneFound && !skippedShots) {
+                    Text(
+                        if (pickedShots.isEmpty()) "No screenshots found. Add up to 6 from your phone, or skip."
+                        else "${pickedShots.size} of 6 added",
+                        style = HandsetType.BodySmall,
+                        color = HandsetColors.InkSecondary,
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }) {
+                            Text(if (pickedShots.isEmpty()) "Add screenshots" else "Choose again")
+                        }
+                        TextButton(onClick = { skippedShots = true; pickedShots = emptyList() }) { Text("Skip screenshots") }
+                    }
+                }
                 IosCategoryPillRow(
                     items = remember { StoreCategory.entries.map { IosCategoryPillSpec(it.id, it.label, categoryIconFor(it)) } },
                     selected = category,
@@ -155,15 +205,29 @@ fun SubmitAppDialog(account: AccountViewModel, onClose: () -> Unit) {
         }
         Button(
             // The store installs APKs, so a project that publishes none cannot be listed.
-            enabled = HandsetApi.configured && !ui.busy && ready && name.isNotBlank() && info?.apk != "",
+            enabled = HandsetApi.configured && listed == null && !ui.busy && ready && name.isNotBlank() && info?.apk != "",
             onClick = {
                 account.submitApp(
                     name, link.trim(), info?.packageName.orEmpty(), category, note, description,
-                    info?.screenshots.orEmpty(), info?.icon.orEmpty(), onClose,
+                    found, info?.icon.orEmpty(), pickedIcon.ifEmpty { null }?.let(Uri::parse), if (found.isEmpty()) pickedShots.map(Uri::parse) else emptyList(), onClose,
                 )
             },
             modifier = Modifier.fillMaxWidth().padding(HandsetDimens.ScreenPad).height(52.dp),
-        ) { Text("Send for review") }
+        ) { Text(if (ui.busy) "Sending…" else "Send for review") }
+    }
+}
+
+@Composable
+private fun AlreadyListed(app: HandsetAppItem, onOpen: () -> Unit) {
+    PaddedCardBody {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            FastRemoteIcon(app.iconUrl, app.name, 52.dp)
+            Column(Modifier.weight(1f)) {
+                Text(app.name, style = HandsetType.CardTitle, color = HandsetColors.InkPrimary, maxLines = 2)
+                Text("Already in the store", style = HandsetType.BodySmall, color = HandsetColors.InkSecondary)
+            }
+            Button(onClick = onOpen) { Text("Open") }
+        }
     }
 }
 

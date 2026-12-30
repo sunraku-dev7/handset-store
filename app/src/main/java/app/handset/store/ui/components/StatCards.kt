@@ -47,13 +47,13 @@ fun HeroCard(
         Column(
             Modifier
                 .fillMaxWidth()
-                .background(Brush.verticalGradient(listOf(HandsetColors.AccentBlue.copy(alpha = 0.22f), Color.Transparent)))
+                .background(Brush.verticalGradient(listOf(HandsetColors.Accent.copy(alpha = 0.22f), Color.Transparent)))
                 .padding(20.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Box(
-                Modifier.size(72.dp).clip(CircleShape).background(HandsetColors.AccentBlue),
+                Modifier.size(72.dp).clip(CircleShape).background(HandsetColors.Accent),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(icon, contentDescription = null, tint = HandsetColors.OnAccent, modifier = Modifier.size(38.dp))

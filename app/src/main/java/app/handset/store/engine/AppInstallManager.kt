@@ -1,5 +1,6 @@
 package app.handset.store.engine
 
+import app.handset.store.data.remote.friendlyError
 import android.app.Activity
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
@@ -38,13 +39,15 @@ sealed interface InstallEvent {
         override val appId: String = "",
         val statusCode: Int = PackageInstaller.STATUS_FAILURE,
         val needsUnknownSourcesPermission: Boolean = false,
+        /** Android's own text, a code such as INSTALL_FAILED_VERSION_DOWNGRADE. Never shown. */
+        val detail: String = "",
     ) : InstallEvent {
         val isSignatureConflict: Boolean
             get() = statusCode == PackageInstaller.STATUS_FAILURE_CONFLICT ||
-                message.contains("INSTALL_FAILED_UPDATE_INCOMPATIBLE", ignoreCase = true) ||
-                message.contains("INSTALL_FAILED_VERSION_DOWNGRADE", ignoreCase = true) ||
-                message.contains("signatures do not match", ignoreCase = true) ||
-                message.contains("already exists", ignoreCase = true)
+                detail.contains("INSTALL_FAILED_UPDATE_INCOMPATIBLE", ignoreCase = true) ||
+                detail.contains("INSTALL_FAILED_VERSION_DOWNGRADE", ignoreCase = true) ||
+                detail.contains("signatures do not match", ignoreCase = true) ||
+                detail.contains("already exists", ignoreCase = true)
     }
 }
 
@@ -114,7 +117,7 @@ class InstallResultReceiver : BroadcastReceiver() {
                                 context = context,
                                 appId = appId.ifBlank { pkg },
                                 appName = appName,
-                                versionTag = "Tap to confirm install",
+                                versionTag = "",
                                 confirmIntent = confirmIntent,
                             )
                             InstallEvents.emit(
@@ -140,7 +143,8 @@ class InstallResultReceiver : BroadcastReceiver() {
                     val msg = when {
                         needsUnknownSources ->
                             "Allow \"Install unknown apps\" for Handset Store in Android Settings, then try again."
-                        rawMsg != null -> rawMsg
+                        "VERSION_DOWNGRADE" in rawMsg.orEmpty() ->
+                            "A newer version is already installed. Uninstall it first to install this one."
                         status == PackageInstaller.STATUS_FAILURE_CONFLICT ->
                             "Signature conflict with the installed app (installed from Play Store or another source). Uninstall the old copy first, then install."
                         status == PackageInstaller.STATUS_FAILURE_BLOCKED ->
@@ -153,7 +157,7 @@ class InstallResultReceiver : BroadcastReceiver() {
                             "Not enough free storage space to install."
                         status == PackageInstaller.STATUS_FAILURE_ABORTED ->
                             "Installation was cancelled."
-                        else -> "Installation cancelled or failed ($status)"
+                        else -> "Android couldn't install this app. Try again."
                     }
                     InstallEvents.emit(
                         InstallEvent.Failure(
@@ -162,12 +166,13 @@ class InstallResultReceiver : BroadcastReceiver() {
                             appId,
                             statusCode = status,
                             needsUnknownSourcesPermission = needsUnknownSources,
+                            detail = rawMsg.orEmpty(),
                         ),
                     )
                 }
             }
         } catch (t: Throwable) {
-            InstallEvents.emit(InstallEvent.Failure(pkg, t.message ?: "Install callback failed", appId))
+            InstallEvents.emit(InstallEvent.Failure(pkg, friendlyError(t, "Android couldn't install this app. Try again."), appId))
         }
     }
 }
@@ -315,6 +320,7 @@ object AppInstallManager {
         apkFile: File,
         expectedPackage: String,
         useShizuku: Boolean = false,
+        useRoot: Boolean = false,
         appId: String = "",
         appName: String = "",
         preferSystemUi: Boolean = false,
@@ -326,8 +332,21 @@ object AppInstallManager {
                         context.packageManager.getPackageArchiveInfo(parts.first().absolutePath, 0)?.packageName
                     }.getOrNull().orEmpty()
                 }
-                if (useShizuku && ShizukuBridge.hasPermission()) {
-                    if (ShizukuBridge.install(context, parts).isSuccess) {
+                if (SignatureVerifier.signedByOthers(context, parts, resolvedPackage)) {
+                    InstallEvents.emit(
+                        InstallEvent.Failure(
+                            resolvedPackage,
+                            "The copy on your phone was signed by someone else, so Android will not update it with this one. " +
+                                "You can keep your copy, or uninstall it and install this one. Uninstalling deletes its data.",
+                            appId,
+                            statusCode = PackageInstaller.STATUS_FAILURE_CONFLICT,
+                        ),
+                    )
+                    return@runCatching
+                }
+                if (useShizuku || useRoot) {
+                    val shizuku = useShizuku && ShizukuBridge.install(context, parts).isSuccess
+                    if (shizuku || (useRoot && RootShell.install(parts).isSuccess)) {
                         DownloadForegroundService.clearReadyNotification(context, appId)
                         if (resolvedPackage.isNotBlank() || appId.isNotBlank()) {
                             InstallEvents.emit(InstallEvent.Success(resolvedPackage, appId))

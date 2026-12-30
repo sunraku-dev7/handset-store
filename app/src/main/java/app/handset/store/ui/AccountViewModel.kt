@@ -1,5 +1,9 @@
 package app.handset.store.ui
 
+import android.os.SystemClock
+import app.handset.store.ui.screens.shrinkPicture
+import android.net.Uri
+import app.handset.store.data.remote.friendlyError
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -9,7 +13,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.KSerializer
 import kotlinx.coroutines.ensureActive
 import app.handset.store.data.remote.RequestComment
-import java.util.UUID
+import app.handset.store.data.repo.phoneId
 import app.handset.store.data.remote.CommunityRequest
 import android.app.Application
 import android.content.Context
@@ -20,6 +24,9 @@ import app.handset.store.data.cards.ShareCards
 import app.handset.store.data.remote.ApiException
 import app.handset.store.data.remote.CommunityPost
 import app.handset.store.data.remote.HandsetApi
+import app.handset.store.data.network.HttpClientProvider
+import app.handset.store.data.repo.CommunityLists
+import app.handset.store.data.repo.NewsBoard
 import app.handset.store.data.remote.MyRequests
 import app.handset.store.data.remote.Profile
 import app.handset.store.data.remote.Session
@@ -52,6 +59,9 @@ data class AccountUiState(
     val votes: Set<String> get() = profile?.votes.orEmpty().toSet()
 }
 
+/** How long this person's own votes, likes and profile are trusted before the server is asked again. */
+private const val OWN_THINGS_MS = 24 * 60 * 60_000L
+
 /** Optional account, community posts and share cards. Nothing else in the app depends on it. */
 class AccountViewModel(application: Application) : AndroidViewModel(application) {
     private val prefs = application.getSharedPreferences("handset_account", Context.MODE_PRIVATE)
@@ -69,9 +79,7 @@ class AccountViewModel(application: Application) : AndroidViewModel(application)
     val state = _state.asStateFlow()
 
     /** A random id for this phone, so signed-out votes and reports count once. */
-    private val device: String = prefs.getString("device", "").orEmpty().ifBlank {
-        UUID.randomUUID().toString().also { prefs.edit().putString("device", it).apply() }
-    }
+    private val device: String = prefs.phoneId()
     private var communityJob: Job? = null
     private val voting = mutableSetOf<Long>()
     private val liking = mutableSetOf<Long>()
@@ -80,6 +88,39 @@ class AccountViewModel(application: Application) : AndroidViewModel(application)
     private val saved = application.getSharedPreferences("handset_community", Context.MODE_PRIVATE)
     private val postList = ListSerializer(CommunityPost.serializer())
     private val requestList = ListSerializer(CommunityRequest.serializer())
+    private var communityAt = 0L
+    private val newsBoard = NewsBoard.get(application)
+
+    private fun mineKey() = "mine:${_state.value.username}"
+
+    private fun profileKey() = "profile:${_state.value.username}"
+
+    // When this account's lists last came from the server or were changed here. Older public copies are ignored.
+    private fun touchedKey() = "touched:${_state.value.username}"
+
+    private fun fullKey() = "full:${_state.value.username}"
+
+    private fun touched() = saved.edit().putLong(touchedKey(), System.currentTimeMillis()).apply()
+
+    private fun showProfile(profile: Profile) {
+        _state.update { it.copy(profile = profile) }
+        keep(profileKey(), ListSerializer(Profile.serializer()), listOf(profile))
+    }
+
+    private fun showMine(mine: MyRequests) {
+        _state.update { it.copy(mine = mine) }
+        keep(mineKey(), ListSerializer(MyRequests.serializer()), listOf(mine))
+        // The background check says when one of these is listed.
+        prefs.edit()
+            .putStringSet("sent", mine.submitted.map { it.id.toString() }.toSet())
+            .putStringSet("voted", mine.voted.map { it.id.toString() }.toSet())
+            .apply()
+    }
+
+    private fun remember(key: String, id: Long, keep: Boolean) {
+        val ids = prefs.getStringSet(key, emptySet()).orEmpty()
+        prefs.edit().putStringSet(key, if (keep) ids + id.toString() else ids - id.toString()).apply()
+    }
     private val seenComments = mutableMapOf<Long, List<RequestComment>>()
 
     // "Voted" and "liked" differ per account, so each keeps its own copy.
@@ -93,14 +134,22 @@ class AccountViewModel(application: Application) : AndroidViewModel(application)
     private fun <T> kept(key: String, serializer: KSerializer<List<T>>): List<T> =
         runCatching { Json.decodeFromString(serializer, saved.getString(key, "[]").orEmpty()) }.getOrDefault(emptyList())
 
-    init {
-        viewModelScope.launch {
-            val (posts, requests) = withContext(Dispatchers.IO) {
-                kept(postsKey(), postList) to kept(requestsKey(), requestList)
-            }
-            _state.update { it.copy(posts = it.posts.ifEmpty { posts }, requests = it.requests.ifEmpty { requests }) }
+    /** Puts the saved lists on screen. Votes and likes are read from them, so other loading waits for it. */
+    private val restored: Job = viewModelScope.launch {
+        val (posts, requests) = withContext(Dispatchers.IO) {
+            kept(postsKey(), postList) to kept(requestsKey(), requestList)
         }
-        loadCommunity()
+        val mine = kept(mineKey(), ListSerializer(MyRequests.serializer())).firstOrNull()
+        val profile = kept(profileKey(), ListSerializer(Profile.serializer())).firstOrNull()
+        _state.update {
+            it.copy(
+                posts = it.posts.ifEmpty { posts },
+                requests = it.requests.ifEmpty { requests },
+                mine = if (it.mine == MyRequests() && mine != null) mine else it.mine,
+                profile = it.profile ?: profile,
+            )
+        }
+        visitCommunity()
     }
 
     private fun action(success: String = "", block: suspend () -> Unit) {
@@ -110,7 +159,7 @@ class AccountViewModel(application: Application) : AndroidViewModel(application)
                 .onSuccess { _state.update { it.copy(busy = false, message = success.ifBlank { it.message }) } }
                 .onFailure { error ->
                     if (error is ApiException && error.status == 401 && token.isNotBlank()) forgetSession()
-                    _state.update { it.copy(busy = false, message = error.message ?: "Something went wrong") }
+                    _state.update { it.copy(busy = false, message = friendlyError(error, "Something went wrong")) }
                 }
         }
     }
@@ -138,15 +187,14 @@ class AccountViewModel(application: Application) : AndroidViewModel(application)
         token = session.token
         prefs.edit().putString("token", session.token).putString("username", session.username).apply()
         _state.update { it.copy(username = session.username, recoveryKey = session.recoveryKey) }
-        val profile = HandsetApi.profile(session.token)
-        _state.update { it.copy(profile = profile) }
-        // "Voted" follows the account.
+        // Brings the profile too. "Voted" follows the account.
         loadCommunity()
     }
 
     private fun forgetSession() {
         token = ""
-        prefs.edit().remove("token").remove("username").apply()
+        saved.edit().remove(profileKey()).remove(mineKey()).remove(fullKey()).apply()
+        prefs.edit().remove("token").remove("username").remove("sent").remove("voted").apply()
         _state.update { it.copy(username = "", profile = null, mine = MyRequests()) }
         loadCommunity()
     }
@@ -155,7 +203,7 @@ class AccountViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             _state.update { it.copy(busy = true, authError = "") }
             runCatching { adopt(block()) }
-                .onFailure { error -> _state.update { it.copy(authError = error.message ?: "Couldn't reach the server") } }
+                .onFailure { error -> _state.update { it.copy(authError = friendlyError(error, "Couldn't reach the server")) } }
             _state.update { it.copy(busy = false) }
         }
     }
@@ -185,17 +233,60 @@ class AccountViewModel(application: Application) : AndroidViewModel(application)
         description: String,
         screenshots: List<String>,
         icon: String,
+        pickedIcon: Uri?,
+        pictures: List<Uri>,
         onSent: () -> Unit,
     ) = action("Sent. You'll find it in Community, under Requests.") {
-        HandsetApi.submitApp(token, device, name, url, pkg, category, note, description, screenshots, icon)
+        suspend fun upload(uri: Uri, longest: Int): String {
+            val webp = withContext(Dispatchers.IO) { shrinkPicture(getApplication(), uri, longest) }
+            return HandsetApi.uploadShot(device, checkNotNull(webp) { "That picture can't be read" })
+        }
+        val shownIcon = pickedIcon?.let { upload(it, 512) } ?: icon
+        val uploaded = pictures.map { upload(it, 1600) }
+        val id = HandsetApi.submitApp(token, device, name, url, pkg, category, note, description, screenshots + uploaded, shownIcon)
+        // So this phone is not told about its own request.
+        if (id > 0) remember("sent", id, keep = true)
         loadCommunity()
         onSent()
     }
 
     fun say(text: String) = _state.update { it.copy(message = text) }
 
+    /** For opening a page, which people do many times in a row. */
+    fun visitCommunity() {
+        if (communityAt != 0L && SystemClock.elapsedRealtime() - communityAt <= 15_000) return
+        // The public copy has everything but this person's own things, which rarely change anywhere but here.
+        val sinceFull = System.currentTimeMillis() - saved.getLong(fullKey(), 0)
+        if (newsBoard == null || sinceFull !in 0 until OWN_THINGS_MS) return loadCommunity()
+        communityAt = SystemClock.elapsedRealtime()
+        communityJob?.cancel()
+        communityJob = viewModelScope.launch {
+            restored.join()
+            _state.update { it.copy(loading = false) }
+            if (!loadPublicCopy()) loadCommunity()
+        }
+    }
+
+    private suspend fun publicLists(): CommunityLists? =
+        runCatching { newsBoard?.file("community")?.let { HttpClientProvider.json.decodeFromJsonElement(CommunityLists.serializer(), it) } }.getOrNull()
+
+    /** Fills the lists without asking the server. False when there is no public copy to be had. */
+    private suspend fun loadPublicCopy(): Boolean {
+        val lists = publicLists() ?: return false
+        if (lists.at <= saved.getLong(touchedKey(), 0)) return true
+        val hidden = saved.getStringSet("hidden", emptySet()).orEmpty()
+        _state.update { state ->
+            val marked = lists.markedLike(state.posts, state.requests, hidden)
+            state.copy(posts = marked.posts, requests = marked.requests, communityError = "")
+        }
+        keep(postsKey(), postList, _state.value.posts)
+        keep(requestsKey(), requestList, _state.value.requests)
+        return true
+    }
+
     fun loadCommunity() {
         if (!HandsetApi.configured) return
+        communityAt = SystemClock.elapsedRealtime()
         // An older load still in flight must not put back the last account's data.
         communityJob?.cancel()
         communityJob = viewModelScope.launch {
@@ -217,32 +308,35 @@ class AccountViewModel(application: Application) : AndroidViewModel(application)
                             keep(requestsKey(), requestList, requests)
                         }
                     },
-                    // Only My apps and My votes need this, so a failure here says nothing about the connection.
+                    // Only a person's own pages need these two, so a failure here says nothing about the connection.
                     async {
                         runCatching {
-                            val mine = HandsetApi.mine(token, device)
-                            _state.update { it.copy(mine = mine) }
+                            showMine(HandsetApi.mine(token, device))
                         }.recoverCatching { if (it is ApiException && it.status == 401) throw it }
                     },
                     async {
                         runCatching {
-                            if (token.isNotBlank()) {
-                                val profile = HandsetApi.profile(token)
-                                _state.update { it.copy(profile = profile) }
-                            }
-                        }
+                            if (token.isNotBlank()) showProfile(HandsetApi.profile(token))
+                        }.recoverCatching { if (it is ApiException && it.status == 401) throw it }
                     },
                 ).awaitAll().mapNotNull { it.exceptionOrNull() }
             }
             ensureActive()
+            if (failures.isNotEmpty()) communityAt = 0L
             if (failures.any { it is ApiException && it.status == 401 }) {
                 forgetSession()
                 return@launch
             }
+            if (failures.isEmpty()) {
+                touched()
+                saved.edit().putLong(fullKey(), System.currentTimeMillis()).apply()
+            }
+            // With the server down there is still something to read.
+            val readable = failures.isEmpty() || loadPublicCopy()
             _state.update {
                 it.copy(
                     loading = false,
-                    communityError = if (failures.isEmpty()) "" else "Couldn't reach the server. Check your connection.",
+                    communityError = if (readable) "" else "Couldn't reach the server. Check your connection.",
                 )
             }
         }
@@ -259,11 +353,16 @@ class AccountViewModel(application: Application) : AndroidViewModel(application)
         replaceRequest(request.copy(voted = up, votes = request.votes + if (up) 1 else -1))
         viewModelScope.launch {
             runCatching { HandsetApi.voteRequest(token, device, request.id, up) }
-                .onSuccess { votes -> replaceRequest(request.copy(voted = up, votes = votes)) }
+                .onSuccess { votes ->
+                    replaceRequest(request.copy(voted = up, votes = votes))
+                    keep(requestsKey(), requestList, _state.value.requests)
+                    remember("voted", request.id, keep = up)
+                    touched()
+                }
                 .onFailure {
                     replaceRequest(request)
                     if (it is ApiException && it.status == 401) forgetSession()
-                    say(it.message ?: "Couldn't save your vote")
+                    say(friendlyError(it, "Couldn't save your vote"))
                 }
             voting.remove(request.id)
         }
@@ -281,12 +380,13 @@ class AccountViewModel(application: Application) : AndroidViewModel(application)
             runCatching { HandsetApi.likePost(token, device, post.id, up) }
                 .onSuccess { likes ->
                     replacePost(post.copy(liked = up, likes = likes))
+                    touched()
                     keep(postsKey(), postList, _state.value.posts)
                 }
                 .onFailure {
                     replacePost(post)
                     if (it is ApiException && it.status == 401) forgetSession()
-                    say(it.message ?: "Couldn't save your like")
+                    say(friendlyError(it, "Couldn't save your like"))
                 }
             liking.remove(post.id)
         }
@@ -294,6 +394,7 @@ class AccountViewModel(application: Application) : AndroidViewModel(application)
 
     fun reportRequest(request: CommunityRequest) = action("Thanks. It will be looked at.") {
         HandsetApi.reportRequest(device, request.id)
+        saved.edit().putStringSet("hidden", saved.getStringSet("hidden", emptySet()).orEmpty() + request.id.toString()).apply()
         _state.update { state -> state.copy(requests = state.requests.filterNot { it.id == request.id }) }
         keep(requestsKey(), requestList, _state.value.requests)
     }
@@ -307,6 +408,8 @@ class AccountViewModel(application: Application) : AndroidViewModel(application)
             )
         }
         keep(requestsKey(), requestList, _state.value.requests)
+        showMine(_state.value.mine)
+        touched()
     }
 
     fun deletePost(id: Long) = action("Post deleted") {
@@ -318,8 +421,7 @@ class AccountViewModel(application: Application) : AndroidViewModel(application)
     fun saveProfile(name: String, bio: String, link: String, picture: ByteArray?) = action("Profile saved") {
         val avatar = picture?.let { HandsetApi.uploadPicture(token, it) } ?: _state.value.profile?.avatar.orEmpty()
         HandsetApi.saveProfile(token, name.trim(), bio.trim(), link.trim(), avatar)
-        val profile = HandsetApi.profile(token)
-        _state.update { it.copy(profile = profile) }
+        showProfile(HandsetApi.profile(token))
     }
 
     fun toggleVote(appId: String) {
@@ -329,7 +431,7 @@ class AccountViewModel(application: Application) : AndroidViewModel(application)
         }
         action {
             HandsetApi.vote(token, appId, appId !in _state.value.votes)
-            _state.update { it.copy(profile = HandsetApi.profile(token)) }
+            showProfile(HandsetApi.profile(token))
         }
     }
 
@@ -346,7 +448,7 @@ class AccountViewModel(application: Application) : AndroidViewModel(application)
 
     fun publishCard(card: ShareCard, onLink: (String) -> Unit) = action {
         onLink(HandsetApi.cardLink(HandsetApi.publishCard(token, card)))
-        _state.update { it.copy(profile = HandsetApi.profile(token)) }
+        showProfile(HandsetApi.profile(token))
     }
 
     fun showCard(card: ShareCard?) = _state.update { it.copy(openCard = card) }

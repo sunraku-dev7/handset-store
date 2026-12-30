@@ -12,7 +12,6 @@ import java.text.NumberFormat
 import java.time.LocalDate
 import java.time.temporal.ChronoUnit
 import java.util.Locale
-import kotlin.math.abs
 import kotlin.math.roundToLong
 
 enum class ReceiptLineType { MONEY, PRIVACY, BLOAT }
@@ -20,7 +19,12 @@ enum class ReceiptLineType { MONEY, PRIVACY, BLOAT }
 data class ReceiptOption(
     val appId: String,
     val label: String,
-    val badge: String,
+    /** Does only some of what the original does. */
+    val partly: Boolean = false,
+    /** Gives what the paid plan sells. */
+    val saves: Boolean = false,
+    /** A patched copy of the original itself. */
+    val same: Boolean = false,
     val app: HandsetAppItem,
 )
 
@@ -28,6 +32,8 @@ data class SavingsQuote(
     val amount: Double,
     val planBasis: String,
     val isOneTime: Boolean = false,
+    /** The plan this is the price of. */
+    val service: String = "",
 )
 
 data class ReceiptLine(
@@ -49,6 +55,11 @@ data class ReceiptLine(
     val trackersAvoided: Int = 0,
     /** Package the tracker count was read from, so two lines replacing one app count it once. */
     val trackerSource: String? = null,
+    /** The paid plan this line is about, whether or not the chosen app replaces it. */
+    val plan: String? = null,
+    /** The app on the phone, as package and as people write it. */
+    val original: String = "",
+    val name: String = "",
 ) {
     val displayToLabel: String
         get() = if (isUnofficial && !toLabel.endsWith("*")) "$toLabel*" else toLabel
@@ -83,6 +94,7 @@ data class QuizInput(
 )
 
 object ReceiptEngine {
+    const val COUNTED_ONCE = "COUNTED ONCE"
 
     fun isPriceFresh(lastVerifiedDate: String, today: LocalDate = LocalDate.now()): Boolean {
         return runCatching {
@@ -96,17 +108,36 @@ object ReceiptEngine {
         val exact = price.currencies[currency]
         if (exact != null) {
             val yearly = exact.annual ?: (exact.monthly * 12.0)
-            return SavingsQuote(amount = yearly, planBasis = exact.planBasis, isOneTime = exact.oneTime)
+            return SavingsQuote(amount = yearly, planBasis = exact.planBasis, isOneTime = exact.oneTime, service = price.serviceLabel)
         }
-        val usdFallback = price.currencies["USD"] ?: return null
-        val usdYearly = usdFallback.annual ?: (usdFallback.monthly * 12.0)
+        val (fallbackCode, fallback) = price.currencies["USD"]?.let { "USD" to it }
+            ?: price.currencies.entries.firstOrNull()?.let { it.key to it.value }
+            ?: return null
+        val fallbackYearly = fallback.annual ?: (fallback.monthly * 12.0)
+        val usdYearly = if (fallbackCode == "USD") fallbackYearly else CurrencyCatalog.convertToUsd(fallbackYearly, fallbackCode)
         val converted = CurrencyCatalog.convertFromUsd(usdYearly, currency)
         return SavingsQuote(
             amount = converted,
-            planBasis = "${usdFallback.planBasis} (~converted to $currency)",
-            isOneTime = usdFallback.oneTime,
+            planBasis = "${fallback.planBasis} (~converted to $currency)",
+            isOneTime = fallback.oneTime,
+            service = price.serviceLabel,
         )
     }
+
+    /** YouTube Premium includes music, and nobody pays for two music services, so these count as one. */
+    private val MUSIC = setOf("youtube", "yt_music", "spotify", "apple_music")
+
+    /** Of [items] about the same paid plan only the dearest, so that no total holds one plan twice. */
+    fun <T> countedOnce(items: List<T>, plan: (T) -> String?, amount: (T) -> Double): List<T> =
+        items.filter { amount(it) > 0.0 }.groupBy { item -> plan(item)?.let { if (it in MUSIC) "music" else it } }
+            .flatMap { (key, same) -> if (key == null) same else listOf(same.maxBy(amount)) }
+
+    private fun countedLines(receipt: ReceiptResult): List<ReceiptLine> =
+        countedOnce(
+            receipt.activeLines.filter { receipt.includeUnofficialInTotal || !it.isUnofficial }, { it.priceKey },
+        ) { it.yearlySavings ?: 0.0 }
+
+    private fun unpriced(app: HandsetAppItem) = if (app.trustTier == TrustTier.UNOFFICIAL) "PATCHED COPY" else "FREE · OPEN SOURCE"
 
     fun formatSavingsBadge(amount: Double, currency: String, isOneTime: Boolean): String {
         val money = formatMoney(amount, currency)
@@ -123,7 +154,7 @@ object ReceiptEngine {
 
     /** Installed packages whose trackers a line would leave behind. */
     fun originalPackages(line: ReceiptLine): List<String> =
-        DeviceScannerEngine.ORIGINAL_PACKAGES[line.triggerKey]?.let(::listOf) ?: originalPackages(line.app)
+        line.original.ifEmpty { DeviceScannerEngine.ORIGINAL_PACKAGES[line.triggerKey] }?.let(::listOf) ?: originalPackages(line.app)
 
     fun originalPackages(app: HandsetAppItem): List<String> =
         app.replaces.filter { it != app.packageName }.ifEmpty {
@@ -141,18 +172,20 @@ object ReceiptEngine {
     }
 
     fun recalculateTotals(receipt: ReceiptResult): ReceiptResult {
-        val total = receipt.lines.sumOf { line ->
-            if (line.excludedByUser) 0.0
-            else {
-                val yr = line.yearlySavings ?: 0.0
-                if (receipt.includeUnofficialInTotal || !line.isUnofficial) yr else 0.0
-            }
+        val counted = countedLines(receipt)
+        val total = counted.sumOf { it.yearlySavings ?: 0.0 }
+        val lines = receipt.lines.map { line ->
+            val amount = line.yearlySavings ?: return@map line
+            // A line that adds nothing to the total says so.
+            val twice = !line.excludedByUser && (receipt.includeUnofficialInTotal || !line.isUnofficial) && counted.none { it.triggerKey == line.triggerKey }
+            line.copy(payoffText = if (twice) COUNTED_ONCE else formatSavingsBadge(amount, receipt.currency, line.isOneTime))
         }
         val trackers = receipt.lines.filter { !it.excludedByUser && it.trackerSource != null }
             .distinctBy { it.trackerSource }
             .sumOf { it.trackersAvoided }
         val hasUnofficial = receipt.lines.any { !it.excludedByUser && it.isUnofficial }
         return receipt.copy(
+            lines = lines,
             totalSavedYearly = total,
             totalTrackersAvoided = trackers,
             hasUnofficial = hasUnofficial,
@@ -181,9 +214,9 @@ object ReceiptEngine {
                 val opt = line.options.firstOrNull { it.appId == chosenAppId } ?: return@map line
                 val chosen = opt.app
                 val priced = if (line.type == ReceiptLineType.MONEY) {
-                    repriced(line, chosen.savingsKey ?: line.priceKey, prices, receipt.currency)
+                    repriced(line, chosen, prices, receipt.currency)
                 } else {
-                    line
+                    line.copy(payoffText = unpriced(chosen))
                 }
                 priced.copy(
                     appId = chosen.id,
@@ -197,20 +230,21 @@ object ReceiptEngine {
         return recalculateTotals(receipt.copy(lines = updated))
     }
 
-    /** A money line with savings, basis and payoff text taken from the price under [key]. */
+    /** A money line with savings, basis and payoff text for [app] taking the place of its plan. */
     private fun repriced(
         line: ReceiptLine,
-        key: String?,
+        app: HandsetAppItem,
         prices: Map<String, PriceEntry>,
         currency: String,
     ): ReceiptLine {
+        val key = line.plan?.takeIf { app.savingsKey == it || app.id in prices[it]?.saves.orEmpty() }
         val quote = computeSavingsDetail(key?.let { prices[it] }, currency)
         return line.copy(
             priceKey = key,
             yearlySavings = quote?.amount,
-            basisText = quote?.planBasis ?: "Unverified for $currency",
+            basisText = quote?.planBasis,
             isOneTime = quote?.isOneTime == true,
-            payoffText = quote?.let { formatSavingsBadge(it.amount, currency, it.isOneTime) } ?: "SAVINGS VARY",
+            payoffText = quote?.let { formatSavingsBadge(it.amount, currency, it.isOneTime) } ?: unpriced(app),
         )
     }
 
@@ -226,26 +260,7 @@ object ReceiptEngine {
         includeUnofficial: Boolean,
     ): ReceiptResult {
         val updatedLines = receipt.lines.map { line ->
-            if (line.type != ReceiptLineType.MONEY) line
-            else {
-                val key = line.priceKey ?: line.app.savingsKey ?: inferSavingsKey(line.app)
-                val computed = computeSavingsDetail(key?.let { prices[it] }, currency)
-                if (computed != null) {
-                    line.copy(
-                        yearlySavings = computed.amount,
-                        basisText = computed.planBasis,
-                        isOneTime = computed.isOneTime,
-                        payoffText = formatSavingsBadge(computed.amount, currency, computed.isOneTime),
-                    )
-                } else {
-                    line.copy(
-                        yearlySavings = null,
-                        isOneTime = false,
-                        basisText = "Estimated for $currency",
-                        payoffText = "SAVINGS VARY",
-                    )
-                }
-            }
+            if (line.type != ReceiptLineType.MONEY) line else repriced(line, line.app, prices, currency)
         }
         return recalculateTotals(
             receipt.copy(
@@ -258,532 +273,149 @@ object ReceiptEngine {
 
     fun computeUsdTotal(receipt: ReceiptResult, prices: Map<String, PriceEntry>): Double {
         if (receipt.currency.equals("USD", ignoreCase = true)) return receipt.totalSavedYearly
-        return receipt.activeLines.sumOf { line ->
-            if (!receipt.includeUnofficialInTotal && line.isUnofficial) 0.0
-            else {
-                val key = line.priceKey ?: line.app.savingsKey ?: inferSavingsKey(line.app)
-                val usdQuote = computeSavingsDetail(key?.let { prices[it] }, "USD")?.amount
-                usdQuote ?: line.yearlySavings?.let { CurrencyCatalog.convertToUsd(it, receipt.currency) } ?: 0.0
-            }
+        return countedLines(receipt).sumOf { line ->
+            val usdQuote = computeSavingsDetail(line.priceKey?.let { prices[it] }, "USD")?.amount
+            usdQuote ?: line.yearlySavings?.let { CurrencyCatalog.convertToUsd(it, receipt.currency) } ?: 0.0
         }
     }
 
+    /** What the store can offer for the apps on this phone. */
     fun buildFromScanReport(
         report: DeviceScanReport,
         appsById: Map<String, HandsetAppItem>,
+        swaps: SwapFinder,
         prices: Map<String, PriceEntry>,
         diagnoses: Map<String, List<String>>,
         currency: String,
         includeUnofficial: Boolean,
-    ): ReceiptResult {
-        val quiz = QuizInput(
-            selectedApps = report.subscriptionTriggers + report.trackerTriggers,
-            browser = report.flaggedBrowserTrigger,
-            brand = report.oemKey,
-        )
-        return buildInternal(
-            quiz = quiz,
-            appsById = appsById,
-            prices = prices,
-            diagnoses = diagnoses,
-            currency = currency,
-            includeUnofficial = includeUnofficial,
-            alreadyUpgradedCount = report.alreadyUpgradedCount,
-            detectedBrowserLabel = report.defaultBrowserLabel,
-        )
-    }
+    ): ReceiptResult = build(
+        packages = report.enabledPackageSet, originals = report.originals, browser = report.defaultBrowserPkg, brand = report.oemKey,
+        appsById, swaps, prices, diagnoses, currency, includeUnofficial,
+    ).copy(detectedBrowserLabel = report.defaultBrowserLabel)
 
+    /** The same for apps picked by hand. */
     fun buildFromQuiz(
         quiz: QuizInput,
         appsById: Map<String, HandsetAppItem>,
+        swaps: SwapFinder,
         prices: Map<String, PriceEntry>,
         diagnoses: Map<String, List<String>>,
         currency: String,
         includeUnofficial: Boolean,
-    ): ReceiptResult = buildInternal(
-        quiz = quiz,
-        appsById = appsById,
-        prices = prices,
-        diagnoses = diagnoses,
-        currency = currency,
-        includeUnofficial = includeUnofficial,
-        alreadyUpgradedCount = 0,
-        detectedBrowserLabel = null,
-    )
-
-    private fun buildInternal(
-        quiz: QuizInput,
-        appsById: Map<String, HandsetAppItem>,
-        prices: Map<String, PriceEntry>,
-        diagnoses: Map<String, List<String>>,
-        currency: String,
-        includeUnofficial: Boolean,
-        alreadyUpgradedCount: Int,
-        detectedBrowserLabel: String?,
     ): ReceiptResult {
-        val lines = mutableListOf<ReceiptLine>()
-        val seenTriggers = mutableSetOf<String>()
-        var moneyCount = 0
+        val browser = DeviceScannerEngine.ORIGINAL_PACKAGES[quiz.browser]
+        val packages = quiz.selectedApps.mapTo(LinkedHashSet()) { DeviceScannerEngine.ORIGINAL_PACKAGES[it] ?: it } + listOfNotNull(browser)
+        return build(packages, originals = null, browser, quiz.brand, appsById, swaps, prices, diagnoses, currency, includeUnofficial)
+    }
 
-        fun addMultiSwap(
-            triggerKey: String,
-            fromLabel: String,
-            type: ReceiptLineType,
-            candidates: List<Pair<String, String>>,
-            fallbackPayoff: String,
-            effortTag: String,
-            priceKey: String? = null,
-        ) {
-            if (!seenTriggers.add(triggerKey)) return
-            val opts = candidates.mapNotNull { (id, badge) ->
-                val item = appsById[id] ?: return@mapNotNull null
-                ReceiptOption(
-                    appId = item.id,
-                    label = item.name.removeSuffix("*"),
-                    badge = badge,
-                    app = item,
-                )
-            }.distinctBy { it.appId }
+    // Swapping these does nothing for the person: nobody pays for them, and the phone needs one.
+    private val LEFT_ALONE = setOf("App store", "Text to speech")
+    private const val BROWSER = "Browser"
+    private const val CHROME = "com.android.chrome"
+    private const val MOST_CHOICES = 4
 
-            val primary = opts.firstOrNull()?.app ?: return
-            val isUnofficial = primary.trustTier == TrustTier.UNOFFICIAL
+    /**
+     * One line for each of [packages] that something in the store can take the place of. [originals] are those still as
+     * their maker released them, or null when the person named the apps. A patched copy needs no swap any more.
+     */
+    private fun build(
+        packages: Set<String>,
+        originals: Set<String>?,
+        browser: String?,
+        brand: String?,
+        appsById: Map<String, HandsetAppItem>,
+        swaps: SwapFinder,
+        prices: Map<String, PriceEntry>,
+        diagnoses: Map<String, List<String>>,
+        currency: String,
+        includeUnofficial: Boolean,
+    ): ReceiptResult {
+        val patched = appsById.values.filter { it.trustTier == TrustTier.UNOFFICIAL && !it.id.endsWith("-reseam") }
+        val patchedPackages = patched.mapTo(HashSet()) { it.packageName }
+        val listed = appsById.values.filter { it.trustTier != TrustTier.UNOFFICIAL }.mapTo(HashSet()) { it.packageName }
+        // Replacements in use, each counted once.
+        val swapped = HashSet<String>()
 
-            var yearly: Double? = null
-            var basis: String? = null
-            var isOneTime = false
-            var payoff = fallbackPayoff
-            val resolvedPriceKey = priceKey ?: primary.savingsKey
-
-            if (type == ReceiptLineType.MONEY) {
-                moneyCount++
-                val computed = computeSavingsDetail(resolvedPriceKey?.let { prices[it] }, currency)
-                if (computed != null) {
-                    yearly = computed.amount
-                    basis = computed.planBasis
-                    isOneTime = computed.isOneTime
-                    payoff = formatSavingsBadge(computed.amount, currency, computed.isOneTime)
-                } else {
-                    payoff = "SAVINGS VARY"
-                    basis = "Unverified for $currency"
-                }
+        val lines = (packages intersect swaps.replaceable(prices, patched)).mapNotNull { pkg ->
+            val job = swaps.knownJob(pkg)
+            // A phone always has a browser of its own. Only the one that opens links matters.
+            if (job?.job in LEFT_ALONE || job?.job == BROWSER && pkg != (browser ?: CHROME)) return@mapNotNull null
+            if (originals != null && pkg in patchedPackages && pkg !in originals) {
+                swapped += pkg
+                return@mapNotNull null
             }
+            val (plan, price) = prices.entries.firstOrNull { it.value.app == pkg }?.toPair() ?: (null to null)
+            // Open source already, unless it sells something.
+            if (pkg in listed && price == null) return@mapNotNull null
 
-            lines.add(
-                ReceiptLine(
-                    triggerKey = triggerKey,
-                    appId = primary.id,
-                    fromLabel = fromLabel,
-                    toLabel = primary.name.removeSuffix("*").uppercase(Locale.ROOT),
-                    type = type,
-                    payoffText = payoff,
-                    basisText = basis,
-                    priceKey = resolvedPriceKey,
-                    yearlySavings = yearly,
-                    effortTag = effortTag,
-                    isUnofficial = isUnofficial,
-                    isOneTime = isOneTime,
-                    app = primary,
-                    options = opts,
-                ),
+            val known = swaps.knownName(pkg)
+            val name = SwapFinder.plain(SwapFinder.shortName(known.orEmpty()))
+            // Some patched copies have a package of their own and sit beside the original.
+            val same = patched.filter { it.packageName == pkg || name.length > 1 && SwapFinder.plain(SwapFinder.originalName(it)) == name }
+            val saving = price?.saves.orEmpty()
+            val others = (job?.best.orEmpty() + saving).mapNotNull(appsById::get)
+                .filter { it.packageName != pkg && !it.id.endsWith("-reseam") }
+            if (originals != null) (same.filter { it.packageName != pkg } + others).firstOrNull { it.packageName in packages }?.let {
+                swapped += it.packageName
+                return@mapNotNull null
+            }
+            val choices = (same + others).distinctBy { it.id }.sortedBy { it.id !in saving }.take(MOST_CHOICES)
+            val first = choices.firstOrNull() ?: return@mapNotNull null
+            val facts = swaps.original(pkg)
+            val type = when {
+                choices.any { it.id in saving } -> ReceiptLineType.MONEY
+                same.isNotEmpty() || facts?.ads == true || facts?.shares == true || job?.job == BROWSER -> ReceiptLineType.PRIVACY
+                else -> ReceiptLineType.BLOAT
+            }
+            val label = known?.let(SwapFinder::shortName) ?: SwapFinder.originalName(first)
+            val line = ReceiptLine(
+                triggerKey = pkg,
+                appId = first.id,
+                fromLabel = label.uppercase(Locale.ROOT),
+                toLabel = first.name.removeSuffix("*").uppercase(Locale.ROOT),
+                type = type,
+                payoffText = unpriced(first),
+                basisText = null,
+                priceKey = null,
+                yearlySavings = null,
+                effortTag = first.effort.badge,
+                isUnofficial = first.trustTier == TrustTier.UNOFFICIAL,
+                // Nothing is wrong with these, so they wait until someone wants them.
+                excludedByUser = type == ReceiptLineType.BLOAT,
+                app = first,
+                options = choices.map { ReceiptOption(it.id, it.name.removeSuffix("*"), partly = job != null && it.id in job.partly, saves = it.id in saving, same = it in same, app = it) },
+                plan = plan,
+                original = pkg,
+                name = label,
             )
-        }
+            if (type == ReceiptLineType.MONEY) repriced(line, first, prices, currency) else line
+        }.sortedWith(compareBy<ReceiptLine> { it.type }.thenByDescending { it.yearlySavings ?: 0.0 }.thenBy { it.name.lowercase(Locale.ROOT) })
 
-        // 1. Subscriptions & Paid Tiers (Pro-unlocking Morphe first, then Sheet FOSS alternatives)
-        if ("youtube" in quiz.selectedApps) {
-            addMultiSwap(
-                "youtube", "YOUTUBE", ReceiptLineType.MONEY,
-                listOf("youtube-revanced" to "MORPHE", "newpipe" to "OPEN SOURCE", "pipepipe" to "OPEN SOURCE"),
-                "AD-FREE + SPONSORBLOCK", "Choose Morphe or FOSS", "youtube",
-            )
-        }
-        if ("yt_music" in quiz.selectedApps) {
-            addMultiSwap(
-                "yt_music", "YOUTUBE MUSIC", ReceiptLineType.MONEY,
-                listOf("yt-music-revanced" to "MORPHE", "outertune" to "OPEN SOURCE", "metrolist" to "OPEN SOURCE", "simpmusic" to "OPEN SOURCE"),
-                "AD-FREE + BACKGROUND", "Choose Morphe or FOSS", "yt_music",
-            )
-        }
-        if ("spotify" in quiz.selectedApps || "jiosaavn" in quiz.selectedApps) {
-            addMultiSwap(
-                "spotify", if ("jiosaavn" in quiz.selectedApps) "JIOSAAVN" else "SPOTIFY", ReceiptLineType.MONEY,
-                listOf("yt-music-revanced" to "MORPHE", "outertune" to "OPEN SOURCE", "metrolist" to "OPEN SOURCE", "spotube" to "OPEN SOURCE", "simpmusic" to "OPEN SOURCE"),
-                "ZERO AUDIO ADS", "Choose Morphe or FOSS", "spotify",
-            )
-        }
-        if ("apple_music" in quiz.selectedApps) {
-            addMultiSwap(
-                "apple_music", "APPLE MUSIC", ReceiptLineType.MONEY,
-                listOf("yt-music-revanced" to "MORPHE", "outertune" to "OPEN SOURCE", "metrolist" to "OPEN SOURCE"),
-                "NO SUB NEEDED", "Choose Morphe or FOSS", "apple_music",
-            )
-        }
-        if ("audible" in quiz.selectedApps) {
-            addMultiSwap(
-                "audible", "AUDIBLE", ReceiptLineType.MONEY,
-                listOf("voice" to "OPEN SOURCE", "antennapod" to "OPEN SOURCE"),
-                "OFFLINE AUDIOBOOKS", "Open Source", "audible",
-            )
-        }
-        if ("poweramp" in quiz.selectedApps) {
-            addMultiSwap(
-                "poweramp", "POWERAMP PRO", ReceiptLineType.MONEY,
-                listOf("auxio" to "OPEN SOURCE"),
-                "MATERIAL LOCAL PLAYER", "Open Source", "poweramp",
-            )
-        }
-        if ("netflix" in quiz.selectedApps) {
-            addMultiSwap(
-                "netflix", "NETFLIX", ReceiptLineType.MONEY,
-                listOf("stremio-android" to "OPEN SOURCE", "cloudstream" to "OPEN SOURCE", "watchwave" to "COMMUNITY", "findroid" to "OPEN SOURCE", "jellyfin-android" to "OPEN SOURCE", "kodi" to "OPEN SOURCE"),
-                "STREAM WITHOUT SUBS", "Open-source streaming", "netflix",
-            )
-        }
-        if ("prime_video" in quiz.selectedApps) {
-            addMultiSwap(
-                "prime_video", "PRIME VIDEO", ReceiptLineType.MONEY,
-                listOf("stremio-android" to "OPEN SOURCE", "cloudstream" to "OPEN SOURCE", "watchwave" to "COMMUNITY", "findroid" to "OPEN SOURCE", "jellyfin-android" to "OPEN SOURCE", "kodi" to "OPEN SOURCE"),
-                "OWN YOUR LIBRARY", "Open-source streaming", "prime_video",
-            )
-        }
-        if ("hotstar" in quiz.selectedApps) {
-            addMultiSwap(
-                "hotstar", "JIOHOTSTAR", ReceiptLineType.MONEY,
-                listOf("cloudstream" to "OPEN SOURCE", "stremio-android" to "OPEN SOURCE", "watchwave" to "COMMUNITY", "kodi" to "OPEN SOURCE"),
-                "STREAMS & LIVE CHANNELS", "Open-source streaming", "hotstar",
-            )
-        }
-        if ("sonyliv" in quiz.selectedApps) {
-            addMultiSwap(
-                "sonyliv", "SONYLIV", ReceiptLineType.MONEY,
-                listOf("cloudstream" to "OPEN SOURCE", "kodi" to "OPEN SOURCE"),
-                "STREAMS WITHOUT SUBS", "Open-source streaming", "sonyliv",
-            )
-        }
-        if ("zee5" in quiz.selectedApps) {
-            addMultiSwap(
-                "zee5", "ZEE5", ReceiptLineType.MONEY,
-                listOf("cloudstream" to "OPEN SOURCE", "kodi" to "OPEN SOURCE"),
-                "STREAMS WITHOUT SUBS", "Open-source streaming", "zee5",
-            )
-        }
-        if ("crunchyroll" in quiz.selectedApps) {
-            addMultiSwap(
-                "crunchyroll", "CRUNCHYROLL", ReceiptLineType.MONEY,
-                listOf("dantotsu" to "OPEN SOURCE", "aniyomi" to "OPEN SOURCE"),
-                "AD-FREE ANIME · FREE", "Open-source anime", "crunchyroll",
-            )
-        }
-        if ("twitch" in quiz.selectedApps) {
-            addMultiSwap(
-                "twitch", "TWITCH", ReceiptLineType.PRIVACY,
-                listOf("xtra" to "OPEN SOURCE"),
-                "AD-FREE STREAMS · BTTV", "Open Source",
-            )
-        }
-        if ("chatgpt" in quiz.selectedApps) {
-            addMultiSwap(
-                "chatgpt", "CHATGPT", ReceiptLineType.MONEY,
-                listOf("pocketpal-ai" to "OPEN SOURCE"),
-                "PRIVATE LOCAL AI", "Open Source", "chatgpt",
-            )
-        }
-        if ("claude" in quiz.selectedApps) {
-            addMultiSwap(
-                "claude", "CLAUDE", ReceiptLineType.MONEY,
-                listOf("pocketpal-ai" to "OPEN SOURCE"),
-                "PRIVATE LOCAL AI", "Open Source", "claude",
-            )
-        }
-        if ("gemini" in quiz.selectedApps) {
-            addMultiSwap(
-                "gemini", "GEMINI", ReceiptLineType.MONEY,
-                listOf("pocketpal-ai" to "OPEN SOURCE"),
-                "PRIVATE LOCAL AI", "Open Source", "gemini",
-            )
-        }
-        if ("canva" in quiz.selectedApps) {
-            addMultiSwap(
-                "canva", "CANVA", ReceiptLineType.MONEY,
-                listOf("imagetoolbox" to "OPEN SOURCE"),
-                "NO SUB DESIGN TOOLS", "Open Source", "canva",
-            )
-        }
-        if ("wps_office" in quiz.selectedApps) {
-            addMultiSwap(
-                "wps_office", "WPS OFFICE", ReceiptLineType.MONEY,
-                listOf("wps-office" to "MORPHE", "libreon" to "OPEN SOURCE", "fadocx" to "OPEN SOURCE"),
-                "UNLOCK PRO · NO ADS", "Choose Morphe or Libreon", "wps_office",
-            )
-        }
-        if ("truecaller" in quiz.selectedApps) {
-            addMultiSwap(
-                "truecaller", "TRUECALLER", ReceiptLineType.MONEY,
-                listOf("trucaller-revanced" to "MORPHE", "spamblocker" to "OPEN SOURCE", "fossify-contacts" to "OPEN SOURCE"),
-                "NO CONTACT HARVESTING", "Choose Morphe or FOSS", "truecaller",
-            )
-        }
-        if ("smart_launcher" in quiz.selectedApps) {
-            addMultiSwap(
-                "smart_launcher", "SMART LAUNCHER 6", ReceiptLineType.MONEY,
-                listOf("smart-launcher-revanced" to "MORPHE", "app.lawnchair" to "OPEN SOURCE", "kvaesitso" to "OPEN SOURCE"),
-                "PRO UNLOCK · AD-FREE", "Choose Morphe or FOSS", "smart_launcher",
-            )
-        }
-        if ("nova_launcher" in quiz.selectedApps) {
-            addMultiSwap(
-                "nova_launcher", "NOVA LAUNCHER PRIME", ReceiptLineType.MONEY,
-                listOf("nova-launcher-revanced" to "MORPHE", "app.lawnchair" to "OPEN SOURCE", "kvaesitso" to "OPEN SOURCE"),
-                "PRIME UNLOCK · NO TRACKERS", "Choose Morphe or FOSS", "nova_launcher",
-            )
-        }
-        if ("niagara" in quiz.selectedApps) {
-            addMultiSwap(
-                "niagara", "NIAGARA LAUNCHER", ReceiptLineType.MONEY,
-                listOf("niagara-revanced" to "MORPHE", "kvaesitso" to "OPEN SOURCE", "app.lawnchair" to "OPEN SOURCE"),
-                "PRO UNLOCK · NO UPSELL", "Choose Morphe or FOSS", "niagara",
-            )
-        }
-        if ("duolingo" in quiz.selectedApps) {
-            addMultiSwap(
-                "duolingo", "DUOLINGO", ReceiptLineType.MONEY,
-                listOf("duolingo-revanced" to "MORPHE", "com.ichi2.anki" to "OPEN SOURCE"),
-                "SUPER UNLOCKED", "Choose Morphe or FOSS", "duolingo",
-            )
-        }
-        if ("photomath" in quiz.selectedApps) {
-            addMultiSwap(
-                "photomath", "PHOTOMATH", ReceiptLineType.MONEY,
-                listOf("photomath-revanced" to "MORPHE"),
-                "PLUS UNLOCKED", "Morphe Patch", "photomath",
-            )
-        }
-        if ("lightroom" in quiz.selectedApps) {
-            addMultiSwap(
-                "lightroom", "LIGHTROOM", ReceiptLineType.MONEY,
-                listOf("lightroom-revanced" to "MORPHE", "imagetoolbox" to "OPEN SOURCE"),
-                "PRO EDITING · NO SUB", "Choose Morphe or FOSS", "lightroom",
-            )
-        }
-        if ("strava" in quiz.selectedApps) {
-            addMultiSwap(
-                "strava", "STRAVA", ReceiptLineType.MONEY,
-                listOf("strava-revanced" to "MORPHE", "opentracks" to "OPEN SOURCE", "fitotrack" to "OPEN SOURCE", "runnerup" to "OPEN SOURCE"),
-                "PRO STATS · PRIVATE GPS", "Choose Morphe or FOSS", "strava",
-            )
-        }
-        if ("hevy" in quiz.selectedApps) {
-            addMultiSwap(
-                "hevy", "HEVY", ReceiptLineType.MONEY,
-                listOf("hevy-revanced" to "MORPHE", "fitotrack" to "OPEN SOURCE"),
-                "PRO WORKOUTS · NO SUB", "Choose Morphe or FOSS", "hevy",
-            )
-        }
-        if ("camscanner" in quiz.selectedApps || "adobe_scan" in quiz.selectedApps) {
-            addMultiSwap(
-                "camscanner", if ("adobe_scan" in quiz.selectedApps) "ADOBE SCAN" else "CAMSCANNER", ReceiptLineType.MONEY,
-                listOf("camscanner-revanced" to "MORPHE", "oss-documentscanner" to "OPEN SOURCE", "makeacopy" to "OPEN SOURCE"),
-                "OFFLINE OCR PDF · NO SUB", "Choose Morphe or FOSS",
-                if ("adobe_scan" in quiz.selectedApps) "adobe_scan" else "camscanner",
-            )
-        }
-        if ("ticktick" in quiz.selectedApps) {
-            addMultiSwap(
-                "ticktick", "TICKTICK", ReceiptLineType.MONEY,
-                listOf("ticktick-revanced" to "MORPHE", "tasks-org" to "OPEN SOURCE", "super-productivity" to "OPEN SOURCE", "loop-habit-tracker" to "OPEN SOURCE"),
-                "PRO TASKS · NO SUB", "Choose Morphe or FOSS", "ticktick",
-            )
-        }
-        if ("xodo" in quiz.selectedApps) {
-            addMultiSwap(
-                "xodo", "XODO PDF", ReceiptLineType.MONEY,
-                listOf("xodo-revanced" to "MORPHE", "mj-pdf" to "OPEN SOURCE", "librera-reader" to "OPEN SOURCE", "koreader" to "OPEN SOURCE"),
-                "PRO TOOLS · NO PAYWALL", "Choose Morphe or FOSS", "xodo",
-            )
-        }
-        if ("ynab" in quiz.selectedApps) {
-            addMultiSwap(
-                "ynab", "YNAB / BUDGET", ReceiptLineType.MONEY,
-                listOf("cashew" to "OPEN SOURCE"),
-                "PRIVATE EXPENSE TRACKER", "Open Source", "ynab",
-            )
-        }
-        if ("moon_reader" in quiz.selectedApps) {
-            addMultiSwap(
-                "moon_reader", "MOON+ / READERA PRO", ReceiptLineType.MONEY,
-                listOf("koreader" to "OPEN SOURCE", "librera-reader" to "OPEN SOURCE"),
-                "PRO EBOOK TOOLS · FREE", "Open Source", "moon_reader",
-            )
-        }
-        if ("tasker" in quiz.selectedApps) {
-            addMultiSwap(
-                "tasker", "TASKER PRO", ReceiptLineType.MONEY,
-                listOf("tasker-revanced" to "MORPHE"),
-                "PRO AUTOMATION", "Morphe Patch", "tasker",
-            )
-        }
-        if ("macrodroid" in quiz.selectedApps) {
-            addMultiSwap(
-                "macrodroid", "MACRODROID PRO", ReceiptLineType.MONEY,
-                listOf("macrodroid-revanced" to "MORPHE"),
-                "PRO AUTOMATION", "Morphe Patch", "macrodroid",
-            )
-        }
-        if ("solid_explorer" in quiz.selectedApps) {
-            addMultiSwap(
-                "solid_explorer", "SOLID EXPLORER PRO", ReceiptLineType.MONEY,
-                listOf("soild-explorer-revanced" to "MORPHE", "material-files" to "OPEN SOURCE", "amaze-file-manager" to "OPEN SOURCE", "fossify-file-manager" to "OPEN SOURCE"),
-                "FULL UNLOCK · AD-FREE FILES", "Choose Morphe or FOSS", "solid_explorer",
-            )
-        }
-        if ("fx_explorer" in quiz.selectedApps) {
-            addMultiSwap(
-                "fx_explorer", "FX FILE EXPLORER+", ReceiptLineType.MONEY,
-                listOf("fx-file-explorer-indrastorms" to "MORPHE", "material-files" to "OPEN SOURCE", "amaze-file-manager" to "OPEN SOURCE", "fossify-file-manager" to "OPEN SOURCE"),
-                "PLUS KEY · AD-FREE FILES", "Choose Morphe or FOSS", "fx_explorer",
-            )
-        }
-        if ("file_manager" in quiz.selectedApps) {
-            addMultiSwap(
-                "file_manager", "ARCHIVE / FILE TOOL", ReceiptLineType.PRIVACY,
-                listOf("rar-revanced" to "MORPHE", "material-files" to "OPEN SOURCE", "amaze-file-manager" to "OPEN SOURCE", "fossify-file-manager" to "OPEN SOURCE"),
-                "AD-FREE FILES & ARCHIVES", "Choose Morphe or FOSS",
-            )
-        }
-
-        // 2. Browsers, Social Privacy (Piko/Morphe) & Google Lock-In
-        when (quiz.browser) {
-            "chrome" -> addMultiSwap(
-                "chrome", "CHROME", ReceiptLineType.PRIVACY,
-                listOf("brave" to "RECOMMENDED", "cromite" to "OPEN SOURCE", "ironfox" to "OPEN SOURCE"),
-                "NO AD TRACKING", "Choose Browser",
-            )
-            "samsung" -> addMultiSwap(
-                "samsung", "SAMSUNG BROWSER", ReceiptLineType.PRIVACY,
-                listOf("cromite" to "RECOMMENDED", "brave" to "RECOMMENDED", "ironfox" to "OPEN SOURCE"),
-                "ADBLOCK + ANTI-FINGERPRINT", "Choose Browser",
-            )
-            "edge" -> addMultiSwap(
-                "edge", "EDGE", ReceiptLineType.PRIVACY,
-                listOf("brave" to "RECOMMENDED", "cromite" to "OPEN SOURCE", "ironfox" to "OPEN SOURCE"),
-                "NO TELEMETRY SIDEBARS", "Choose Browser",
-            )
-        }
-        if ("instagram" in quiz.selectedApps) {
-            addMultiSwap(
-                "instagram", "INSTAGRAM", ReceiptLineType.PRIVACY,
-                listOf("instagram-piko" to "MORPHE", "rethink-app" to "FIREWALL"),
-                "AD-FREE FEED · TRACKERS BLOCKED", "Choose Morphe or Firewall",
-            )
-        }
-        if ("facebook" in quiz.selectedApps) {
-            addMultiSwap(
-                "facebook", "FACEBOOK", ReceiptLineType.PRIVACY,
-                listOf("facebook-revanced" to "MORPHE", "nobook" to "OPEN SOURCE"),
-                "AD-FREE · NO TRACKERS", "Choose Morphe or FOSS",
-            )
-        }
-        if ("reddit" in quiz.selectedApps) {
-            addMultiSwap(
-                "reddit", "REDDIT", ReceiptLineType.PRIVACY,
-                listOf("reddit-revanced" to "MORPHE", "ml.docilealligator.infinityforreddit" to "OPEN SOURCE"),
-                "AD-FREE FEED · NO NAGS", "Choose Morphe or FOSS",
-            )
-        }
-        if ("pinterest" in quiz.selectedApps) {
-            addMultiSwap(
-                "pinterest", "PINTEREST", ReceiptLineType.PRIVACY,
-                listOf("pinterest-morphe" to "MORPHE", "rethink-app" to "FIREWALL"),
-                "NO SPONSORED PINS", "Choose Morphe or Firewall",
-            )
-        }
-        if ("twitter" in quiz.selectedApps) {
-            addMultiSwap(
-                "twitter", "X / TWITTER", ReceiptLineType.PRIVACY,
-                listOf("twitter-revanced" to "PIKO", "bluesky" to "OPEN SOURCE", "pachli" to "OPEN SOURCE", "mastodon" to "OPEN SOURCE"),
-                "PIKO AD-FREE · OPEN FEEDS", "Choose Piko or FOSS",
-            )
-        }
-        if ("tiktok" in quiz.selectedApps) {
-            addMultiSwap(
-                "tiktok", "TIKTOK", ReceiptLineType.PRIVACY,
-                listOf("tiktok-revanced" to "MORPHE", "rethink-app" to "FIREWALL"),
-                "NO ADS OR WATERMARKS", "Choose Morphe or Firewall",
-            )
-        }
-        if ("discord" in quiz.selectedApps) {
-            addMultiSwap(
-                "discord", "DISCORD", ReceiptLineType.PRIVACY,
-                listOf("discord-revanced" to "MORPHE", "rethink-app" to "FIREWALL"),
-                "MORPHE PATCHES · CLEANER", "Choose Morphe or Firewall",
-            )
-        }
-        if ("whatsapp" in quiz.selectedApps) {
-            addMultiSwap(
-                "whatsapp", "WHATSAPP", ReceiptLineType.PRIVACY,
-                listOf("signal-android" to "OPEN SOURCE", "telegram-revanced" to "MORPHE", "io.element.android.x" to "OPEN SOURCE"),
-                "E2E PRIVATE MESSAGING", "Choose FOSS or Morphe",
-            )
-        }
-        if ("google_photos" in quiz.selectedApps) {
-            addMultiSwap(
-                "google_photos", "GOOGLE PHOTOS", ReceiptLineType.PRIVACY,
-                listOf("google-photos-revanced" to "MORPHE", "io.ente.photos.independent" to "OPEN SOURCE", "app.alextran.immich" to "OPEN SOURCE"),
-                "E2E OR UNLIMITED BACKUP", "Choose Morphe or FOSS",
-            )
-        }
-        if ("gmail" in quiz.selectedApps) {
-            addMultiSwap(
-                "gmail", "GMAIL", ReceiptLineType.PRIVACY,
-                listOf("proton-mail-revanced" to "MORPHE", "tutanota" to "OPEN SOURCE", "thunderbird-android" to "OPEN SOURCE", "fairemail" to "OPEN SOURCE"),
-                "ENCRYPTED · NO AD TRACKING", "Choose Morphe or FOSS",
-            )
-        }
-        if ("google_drive" in quiz.selectedApps) {
-            addMultiSwap(
-                "google_drive", "GOOGLE DRIVE & DOCS", ReceiptLineType.PRIVACY,
-                listOf("nextcloud" to "OPEN SOURCE", "libreon" to "OPEN SOURCE", "cryptomator" to "OPEN SOURCE"),
-                "PRIVATE CLOUD & LOCAL DOCS", "Open Source",
-            )
-        }
-        if ("google_maps" in quiz.selectedApps) {
-            addMultiSwap(
-                "google_maps", "GOOGLE MAPS", ReceiptLineType.PRIVACY,
-                listOf("organic-maps" to "OPEN SOURCE", "mapy-revanced" to "MORPHE"),
-                "OFFLINE · ZERO TRACKING", "Choose FOSS or Morphe",
-            )
-        }
-
-        val total = lines.sumOf { line ->
-            val yr = line.yearlySavings ?: 0.0
-            if (includeUnofficial || !line.isUnofficial) yr else 0.0
-        }
-        val hasUnofficial = lines.any { it.isUnofficial }
-
+        val already = swapped.size
+        val moneyCount = lines.count { it.yearlySavings != null }
         val diagKey = when {
-            lines.isEmpty() || (alreadyUpgradedCount >= 2 && lines.size <= 1) -> "almost_nothing"
+            lines.isEmpty() || (already >= 2 && lines.size <= 1) -> "almost_nothing"
             moneyCount >= 3 -> "3plus_subs"
-            quiz.browser == "chrome" -> "chrome"
-            "google_photos" in quiz.selectedApps -> "google_photos"
-            "truecaller" in quiz.selectedApps -> "truecaller"
-            quiz.brand != null && diagnoses.containsKey(quiz.brand) -> quiz.brand
-            total == 0.0 && lines.isNotEmpty() -> "zero_savings"
+            browser == CHROME -> "chrome"
+            lines.any { it.original == "com.google.android.apps.photos" } -> "google_photos"
+            lines.any { it.original == "com.truecaller" } -> "truecaller"
+            brand != null && diagnoses.containsKey(brand) -> brand
+            moneyCount == 0 -> "zero_savings"
             else -> "almost_nothing"
         }
         val pool = diagnoses[diagKey].orEmpty()
-        val seed = "${quiz.brand}|${quiz.browser}|${quiz.selectedApps.sorted().joinToString(",")}|$alreadyUpgradedCount"
-        val diag = if (pool.isNotEmpty()) pool[abs(seed.hashCode()) % pool.size] else "Time to reclaim your phone."
-
-        return ReceiptResult(
-            lines = lines,
-            totalSavedYearly = total,
-            currency = currency,
-            hasUnofficial = hasUnofficial,
-            includeUnofficialInTotal = includeUnofficial,
-            diagnosis = diag,
-            detectedBrand = quiz.brand,
-            detectedBrowserLabel = detectedBrowserLabel,
-            detectedSafeBloatCount = 0,
-            alreadyUpgradedCount = alreadyUpgradedCount,
+        val seed = "$brand|$browser|${lines.joinToString(",") { it.triggerKey }}|$already"
+        return recalculateTotals(
+            ReceiptResult(
+                lines = lines,
+                totalSavedYearly = 0.0,
+                currency = currency,
+                hasUnofficial = false,
+                includeUnofficialInTotal = includeUnofficial,
+                diagnosis = if (pool.isNotEmpty()) pool[Math.floorMod(seed.hashCode(), pool.size)] else "Time to reclaim your phone.",
+                detectedBrand = brand,
+                alreadyUpgradedCount = already,
+            ),
         )
     }
 
@@ -796,7 +428,7 @@ object ReceiptEngine {
     ): ReceiptResult {
         var moneyCount = 0
         val lines = planApps.map { app ->
-            val key = app.savingsKey ?: inferSavingsKey(app)
+            val key = app.savingsKey
             val computed = computeSavingsDetail(key?.let { prices[it] }, currency)
             val isMoney = computed != null
             if (isMoney) moneyCount++
@@ -815,7 +447,7 @@ object ReceiptEngine {
             ReceiptLine(
                 triggerKey = app.id,
                 appId = app.id,
-                fromLabel = app.replacesLabel.ifBlank { "LEGACY APP" }.uppercase(Locale.ROOT),
+                fromLabel = (computed?.service ?: app.replacesLabel.ifBlank { "LEGACY APP" }).uppercase(Locale.ROOT),
                 toLabel = app.name.removeSuffix("*").uppercase(Locale.ROOT),
                 type = type,
                 payoffText = payoff,
@@ -826,6 +458,7 @@ object ReceiptEngine {
                 isUnofficial = app.trustTier == TrustTier.UNOFFICIAL,
                 isOneTime = computed?.isOneTime == true,
                 app = app,
+                plan = key,
             )
         }
 
@@ -842,9 +475,9 @@ object ReceiptEngine {
         }
         val pool = diagnoses[diagKey].orEmpty()
         val seed = planApps.joinToString(",") { it.id }
-        val diag = if (pool.isNotEmpty()) pool[abs(seed.hashCode()) % pool.size] else "Your current upgrade plan."
+        val diag = if (pool.isNotEmpty()) pool[Math.floorMod(seed.hashCode(), pool.size)] else "Your current upgrade plan."
 
-        return ReceiptResult(
+        val receipt = ReceiptResult(
             lines = lines,
             totalSavedYearly = total,
             currency = currency,
@@ -853,54 +486,7 @@ object ReceiptEngine {
             diagnosis = diag,
             detectedBrand = null,
         )
-    }
-
-    private fun inferSavingsKey(app: HandsetAppItem): String? {
-        if (app.id in setOf("disney-plus-revanced", "prime-video-revanced", "crunchyroll-revanced", "twitch-revanced")) {
-            return null
-        }
-        CatalogRepository.DYNAMIC_SAVINGS_KEYS[app.id]?.let { return it }
-        val hay = "${app.id} ${app.replacesLabel} ${app.packageName}".lowercase(Locale.ROOT)
-        return when {
-            "youtube" in hay && "music" !in hay -> "youtube"
-            "yt-music" in hay || "youtube music" in hay -> "yt_music"
-            "outertune" in hay || "metrolist" in hay || "spotify" in hay || "jiosaavn" in hay || "spotube" in hay || "simpmusic" in hay -> "spotify"
-            "auxio" in hay -> "poweramp"
-            "dantotsu" in hay || "aniyomi" in hay -> "crunchyroll"
-            "netflix" in hay || "stremio" in hay || "cloudstream" in hay || "watchwave" in hay || "nuvio" in hay || "findroid" in hay || "kodi" in hay -> "netflix"
-            "prime" in hay && "nova" !in hay -> "prime_video"
-            "hotstar" in hay -> "hotstar"
-            "smart-launcher" in hay || "smart launcher" in hay -> "smart_launcher"
-            "nova-launcher" in hay || "nova launcher" in hay -> "nova_launcher"
-            "niagara" in hay -> "niagara"
-            "soild-explorer" in hay || "solid explorer" in hay -> "solid_explorer"
-            "fx-file-explorer" in hay || "nextapp.fx" in hay -> "fx_explorer"
-            "pocketpal" in hay -> "chatgpt"
-            "cashew" in hay -> "ynab"
-            "koreader" in hay || "librera" in hay -> "moon_reader"
-            "camscanner" in hay || "adobe scan" in hay || "documentscanner" in hay -> "camscanner"
-            "google photos" in hay || "google-photos" in hay || "ente" in hay || "immich" in hay -> "google_one"
-            "wps" in hay -> "wps_office"
-            "truecaller" in hay || "trucaller" in hay || "spamblocker" in hay -> "truecaller"
-            "photomath" in hay -> "photomath"
-            "duolingo" in hay -> "duolingo"
-            "lightroom" in hay -> "lightroom"
-            "hevy" in hay -> "hevy"
-            "strava" in hay || "opentracks" in hay || "fitotrack" in hay || "runnerup" in hay -> "strava"
-            "ticktick" in hay || "tasks.org" in hay || "super productivity" in hay -> "ticktick"
-            "xodo" in hay || "mj-pdf" in hay -> "xodo"
-            "sd-maid" in hay -> "sd_maid"
-            "tasker" in hay -> "tasker"
-            "macrodroid" in hay -> "macrodroid"
-            "soundcloud" in hay -> "soundcloud"
-            "protonvpn" in hay || "proton-vpn" in hay -> "proton_vpn"
-            "picsart" in hay -> "picsart"
-            "inshot" in hay -> "inshot"
-            "capcut" in hay -> "capcut"
-            "todoist" in hay -> "todoist"
-            "poweramp" in hay -> "poweramp"
-            else -> null
-        }
+        return recalculateTotals(receipt)
     }
 
     fun encodeShareUri(apps: List<HandsetAppItem>): String {

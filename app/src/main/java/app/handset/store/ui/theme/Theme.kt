@@ -11,6 +11,7 @@ import app.handset.store.data.model.AppAppearance
 import android.os.Build
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.snap
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
@@ -38,7 +39,7 @@ val LocalAppThemeStyle = staticCompositionLocalOf { AppThemeStyle.LIQUID_GLASS }
 
 private fun glassScheme(light: Boolean) = (if (light) lightColorScheme() else darkColorScheme()).copy(
     primary = HandsetColors.SignalOrange,
-    onPrimary = HandsetColors.BgChassis,
+    onPrimary = HandsetColors.OnAccent,
     primaryContainer = HandsetColors.SignalOrangeDim,
     onPrimaryContainer = HandsetColors.SignalOrange,
     secondary = HandsetColors.TrustVerified,
@@ -122,13 +123,16 @@ private val HardwareTypography = Typography(
 )
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
-private object InstantMotion : MotionScheme {
-    override fun <T> defaultSpatialSpec() = snap<T>()
-    override fun <T> fastSpatialSpec() = snap<T>()
-    override fun <T> slowSpatialSpec() = snap<T>()
-    override fun <T> defaultEffectsSpec() = snap<T>()
-    override fun <T> fastEffectsSpec() = snap<T>()
-    override fun <T> slowEffectsSpec() = snap<T>()
+private val StillMotion = object : MotionScheme {
+    // Material asks for six kinds of movement. With animations off, each one is already at its end.
+    private fun <T> atOnce(): FiniteAnimationSpec<T> = snap()
+
+    override fun <T> fastEffectsSpec() = atOnce<T>()
+    override fun <T> defaultEffectsSpec() = atOnce<T>()
+    override fun <T> slowEffectsSpec() = atOnce<T>()
+    override fun <T> fastSpatialSpec() = atOnce<T>()
+    override fun <T> defaultSpatialSpec() = atOnce<T>()
+    override fun <T> slowSpatialSpec() = atOnce<T>()
 }
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
@@ -141,7 +145,7 @@ fun HandsetTheme(
     content: @Composable () -> Unit,
 ) {
     val motion = remember(reducedMotion) {
-        if (reducedMotion) InstantMotion else MotionScheme.expressive()
+        if (reducedMotion) StillMotion else MotionScheme.expressive()
     }
     val strings = remember(languageTag) { LanguageCatalog.stringsFor(languageTag) }
     val dir = remember(languageTag) {

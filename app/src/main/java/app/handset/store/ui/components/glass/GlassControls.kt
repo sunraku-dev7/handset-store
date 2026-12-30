@@ -215,7 +215,7 @@ fun LiquidSlider(
 ) {
     val surface = HandsetColors.BgSurface
     val backdrop = rememberCanvasBackdrop { drawRect(surface) }
-    val accent = HandsetColors.AccentBlue
+    val accent = HandsetColors.Accent
     val track = Color(0xFF787880).copy(alpha = 0.36f)
     val current by rememberUpdatedState(value)
     val change by rememberUpdatedState(onValueChange)

@@ -1,0 +1,69 @@
+aniyomi	Aniyomi	aniyomiorg/aniyomi
+applock	AppLock	aload0/AppLock
+aurex-browser	Aurex Browser	Aman-nitb-cse/Aurex-Browser
+azahar	Azahar	azahar-emu/azahar
+bilibili-revanced	bilibili Revance	FiorenMas/Revanced-And-Revanced-Extended-Non-Root
+budgetlens	BudgetLens	BKK31/budgetlens
+calculator-hide-files	Calculator Hide Files	Binondi/Calculator-Hide-Files
+candy-browser	Candy Browser	sk2andy/candy-browser
+cashew	Cashew	jameskokoska/Cashew
+chemsearch	ChemSearch	FurtherSecrets24680/chemsearch-android
+chrono	Chrono	vicolo-dev/chrono
+class-track	Class Track	notkoby/Class-Track
+com.example.boostx	BoostX	AumGupta/BoostX
+com.kieronquinn.app.darq	DarQ	KieronQuinn/DarQ
+dantotsu	Dantotsu	itsmechinmoy/dantotsu-updater
+dcinside	Dcinside Morphe	AmpleReVanced/dcinside-apk
+drip	Drip	
+elixer-browser	Elixer Browser	SF-FLAM/ElixirBrowser
+flappybird	FlappyBird	FlappyRecreator/FlappyB64bitAndroid
+focusgram	FocusGram	Ujwal223/FocusGram
+habitbee	HabitBee	Mssheliya/HabitBee
+helium-browser	Titanium Browser	jqssun/android-titanium-browser
+homebot	HomeBot	diekaiju/homebot
+hydrotracker	HydroTracker	Econ01/HydroTracker
+iattend	iAttend	shuaib-07/iAttend
+io.filen.app	Filen	FilenCloudDienste/filen-mobile
+ivy-wallet	Ivy Wallet	Ivy-Apps/ivy-wallet
+japanese-interval-walking	Japanese Interval Walking	premkumar-1122/Japanese-Interval-Walking
+kotoba-learn	Kotoba Learn	codegeasse1/kotoba-learn
+kronos-flow-studio	Kronos Flow Studio	Deadly-ghost311/kronos-flow-studio
+labnex	LabNex	labnex/LabNex
+lectro	Lectro	Pankaj-Meharchandani/Lectro
+libre-sudoku	Libre Sudoku	kaajjo/LibreSudoku
+lotus	Lotus	dn0ne/lotus
+lyrics	Lyrics	cvzi/Lyrics
+moshidon	Moshidon	LucasGGamerM/moshidon
+nagramx	NagramX	risin42/NagramX
+nobook	Nobook	ycngmn/Nobook
+noise-timer	Noise Timer	chmouel/noise-timer
+nothingland	NothingLand	TheSerphh/NothingLand
+nova-browser	Nova Browser	codegeasse1/nova-browser
+nxsha	Nxsha	dev-alessiorizzo/nxsha-apk
+obsitube	Obsitube	Virus7976/obsidian-web-clipper-YouTube-android-Private
+openaudiobookify	OpenAudioBookify	alzwded/OpenAudioBookify
+opentracks	OpenTracks	OpenTracksApp/OpenTracks
+orbit-ssh-server-monitor	Orbit : SSH & Server Monitor	yadukrishnan-h/Orbit
+padhteraho	Padhteraho	adityasaini404/PadhteRaho-Apk
+passwords	Passwords	CodeSpire-Solutions/Password-Manager-Materiel-3-Expressive
+petal-browser	Petal Browser 	shreyagarwal72/petal
+portx	PortX	mr-coder20/PortX
+purrfectsnap	PurrfectSnap	Xposed-Modules-Repo/me.eternal.purrfectsnap
+quick-upi	Quick UPI	BioHazard786/quick-upi
+refreezer	ReFreezer	DJDoubleD/refreezer
+revision-master	Revision Master	mkr-infinity/Revision-Master
+rezen-browser	Rezen Browser	Abdelhadi360/rezen-browser
+rpcsx-ui	rpcsx-ui	RPCSX/rpcsx-ui-android
+simplelogin	SimpleLogin	simple-login/Simple-Login-Android
+studipassau	Studipassau	ThexXTURBOXx/studipassau
+study4u	Study4u	MoHamed-B-M/study4u
+studylog	StudyLog	Tareq4322/StudyLog-Releases
+sudoku	Sudoku	Lemkinator/Sudoku
+taison	taison	Gent8/Taison
+telegram-revanced	Telegram Morphe	telegram
+transistor	Transistor	y20k/transistor
+tsukimi	Tsukimi	salmanbappi/Tsukimi
+untisplus	UntisPlus	ninocss/UntisPlus
+visual-code-space	Visual Code Space	Visual-Code-Space/Visual-Code-Space
+weight-tracker	Weight Tracker	AdityaHebballe/Weight-Tracker
+zyphra-browser	Zyphra Browser	palashsuryavanshi/zyphra_browser

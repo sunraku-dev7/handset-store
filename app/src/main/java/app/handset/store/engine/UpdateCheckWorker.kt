@@ -1,5 +1,7 @@
 package app.handset.store.engine
 
+import app.handset.store.ui.theme.HandsetColors
+import androidx.compose.ui.graphics.toArgb
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -14,7 +16,9 @@ import androidx.work.NetworkType
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
-import app.handset.store.MainActivity
+import app.handset.store.HandsetApp
+import app.handset.store.StoreActivity
+import app.handset.store.R
 import app.handset.store.data.local.HandsetDatabase
 import app.handset.store.data.local.UserPreferences
 import app.handset.store.data.repo.CatalogRepository
@@ -33,13 +37,12 @@ class UpdateCheckWorker(
         val installedPkgs = DeviceScannerEngine.getInstalledPackagesMap(applicationContext)
         if (installedPkgs.isEmpty()) return Result.success()
 
+        repo.syncCatalogData()
         val cached = repo.observeAllApps().first()
         val hasSelf = cached.any { it.packageName == CatalogRepository.HANDSET_STORE_PACKAGE }
-        val apps = if (hasSelf) {
-            cached
-        } else {
-            cached + repo.selfStoreFallbackItem()
-        }
+        val radar = (applicationContext as HandsetApp).radar
+        radar.refreshAll()
+        val apps = (if (hasSelf) cached else cached + repo.selfStoreFallbackItem()) + db.dao().getRadarRepos().map(radar::toAppItem)
         val matchingIds = apps.filter { it.packageName in installedPkgs }.map { it.id }
         if (matchingIds.isEmpty()) return Result.success()
 
@@ -50,12 +53,14 @@ class UpdateCheckWorker(
             catalogApps = apps,
             latestVersions = versions,
             satisfiedUpdates = satisfied,
+            heldUpdates = prefs.getHeldUpdates(),
+            sources = prefs.updateSources(),
+            trust = repo.trust,
         )
-        val updatesCount = matches.count { it.hasUpdate && !it.isPendingBuild }
-
-        if (updatesCount > 0) {
-            postNotification(updatesCount)
-        }
+        val ready = matches.filter { it.hasUpdate && !it.isPendingBuild }.map { "${it.app.packageName} ${it.latestVersion}" }.toSet()
+        // Several checks a day must not repeat the same news.
+        if ((ready - prefs.updatesTold()).isNotEmpty()) postNotification(ready.size)
+        prefs.setUpdatesTold(ready)
         return Result.success()
     }
 
@@ -66,16 +71,17 @@ class UpdateCheckWorker(
             val ch = NotificationChannel(channelId, "App Updates", NotificationManager.IMPORTANCE_LOW)
             nm.createNotificationChannel(ch)
         }
-        val launchIntent = Intent(applicationContext, MainActivity::class.java).apply {
+        val launchIntent = Intent(applicationContext, StoreActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
         val piFlags = PendingIntent.FLAG_UPDATE_CURRENT or
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0
         val contentIntent = PendingIntent.getActivity(applicationContext, 1042, launchIntent, piFlags)
         val notif = NotificationCompat.Builder(applicationContext, channelId)
-            .setSmallIcon(android.R.drawable.stat_sys_download_done)
+            .setSmallIcon(R.drawable.ic_notification_handset)
+            .setColor(HandsetColors.BrandBlue.toArgb())
             .setContentTitle("handset. updates ready")
-            .setContentText("$count app update${if (count == 1) "" else "s"} ready to install.")
+            .setContentText("$count app update${if (count == 1) "" else "s"} available.")
             .setContentIntent(contentIntent)
             .setAutoCancel(true)
             .build()
@@ -83,19 +89,19 @@ class UpdateCheckWorker(
     }
 
     companion object {
-        fun scheduleDaily(context: Context) {
+        fun schedule(context: Context) {
             val constraints = Constraints.Builder()
-                .setRequiredNetworkType(NetworkType.UNMETERED)
+                .setRequiredNetworkType(NetworkType.CONNECTED)
                 .setRequiresBatteryNotLow(true)
                 .build()
 
-            val request = PeriodicWorkRequestBuilder<UpdateCheckWorker>(1, TimeUnit.DAYS)
+            val request = PeriodicWorkRequestBuilder<UpdateCheckWorker>(6, TimeUnit.HOURS)
                 .setConstraints(constraints)
                 .build()
 
             WorkManager.getInstance(context).enqueueUniquePeriodicWork(
                 "handset_daily_update_check",
-                ExistingPeriodicWorkPolicy.KEEP,
+                ExistingPeriodicWorkPolicy.UPDATE,
                 request,
             )
         }

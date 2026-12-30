@@ -1,7 +1,15 @@
 package app.handset.store
 
+import app.handset.store.data.catalog.Shelf
+import app.handset.store.data.remote.friendlyError
+import app.handset.store.data.remote.HandsetApi
 import kotlinx.serialization.json.jsonPrimitive
 import app.handset.store.data.model.ResolvedReleaseAsset
+import app.handset.store.data.repo.withPatch
+import app.handset.store.data.repo.decodeCatalogDates
+import app.handset.store.data.repo.encodeCatalogDates
+import app.handset.store.data.repo.LinkHost
+import app.handset.store.data.repo.ReleaseLink
 import app.handset.store.data.repo.olderOf
 import app.handset.store.ui.screens.BlockList
 import app.handset.store.ui.components.iconSources
@@ -22,6 +30,9 @@ import app.handset.store.ui.theme.HandsetSoundEvent
 import app.handset.store.ui.theme.SoundStyle
 import org.junit.Assert.assertNull
 import app.handset.store.data.repo.LinkPreview
+import app.handset.store.data.repo.acceptedRows
+import app.handset.store.data.repo.AcceptedSource
+import app.handset.store.data.repo.AcceptedApp
 import app.handset.store.data.repo.ReceiptResult
 import app.handset.store.data.repo.ReceiptLineType
 import app.handset.store.data.repo.ReceiptLine
@@ -33,6 +44,7 @@ import app.handset.store.data.model.CurrencyPrice
 import app.handset.store.data.model.EffortLevel
 import app.handset.store.data.model.FeedbackPromptConfig
 import app.handset.store.data.model.HandsetAppItem
+import app.handset.store.data.model.OnPhone
 import app.handset.store.data.model.LanguageCatalog
 import app.handset.store.data.model.MorpheCatalog
 import app.handset.store.data.model.PriceEntry
@@ -42,27 +54,35 @@ import app.handset.store.data.model.UpgradeCategory
 import app.handset.store.data.model.CatalogAppRecord
 import app.handset.store.data.model.SearchMatcher
 import app.handset.store.data.network.CatalogSource
-import app.handset.store.data.network.FallbackDns
+import app.handset.store.data.network.BackupDns
 import app.handset.store.data.network.HttpClientProvider
-import app.handset.store.data.catalog.CatalogDataPlane
 import app.handset.store.data.repo.CatalogRepository
 import app.handset.store.data.repo.QuizInput
 import app.handset.store.data.repo.ReceiptEngine
 import app.handset.store.data.repo.ReleaseAssetNames
 import app.handset.store.data.radar.RadarRepository
 import app.handset.store.engine.ApkDownloadManager
-import app.handset.store.engine.ApkInspectionEngine
+import app.handset.store.engine.Alarm
+import app.handset.store.engine.ApkReader
+import app.handset.store.engine.FileCheck
 import app.handset.store.engine.SplitArchiveEngine
 import app.handset.store.engine.DeviceScannerEngine
 import app.handset.store.engine.InstallEvent
 import app.handset.store.engine.InstallWatcher
 import app.handset.store.engine.OpenSession
+import app.handset.store.engine.resumeUntilComplete
 import app.handset.store.engine.sessionsToDrop
 import app.handset.store.engine.InstalledAppMatch
 import app.handset.store.ui.FeedbackGateHelper
 import app.handset.store.ui.PlanProgressHelper
 import app.handset.store.ui.UpdatesLayoutHelper
-import app.handset.store.ui.screens.displayAssetTelemetry
+import app.handset.store.data.repo.Trust
+import app.handset.store.data.repo.TrustBook
+import app.handset.store.data.repo.updateSource
+import app.handset.store.ui.components.badgeWords
+import app.handset.store.ui.components.feedbackMessage
+import app.handset.store.ui.components.knownSize
+import app.handset.store.ui.components.knownVersion
 import app.handset.store.ui.screens.humanPayoffSubtitle
 import app.handset.store.ui.screens.sortAppsForUpgradeCategory
 import app.handset.store.ui.scanner.ReceiptCanvasExporter
@@ -98,7 +118,7 @@ class HandsetUnitTest {
         sizeLabel = "10.0 MB",
         repoSlug = "org/repo",
         downloadUrl = "https://github.com/org/repo/releases/download/v1.0.0/app.apk",
-        releaseKeyword = "apk",
+        fileMatch = "apk",
         screenshots = emptyList(),
         replaces = listOf(replacesLabel),
         replacesLabel = replacesLabel,
@@ -118,7 +138,7 @@ class HandsetUnitTest {
     @Test
     fun oneTimePro_formatsWithOnceAndSetsYear1TotalFlag() {
         val nova = fakeApp(
-            id = "nova-launcher-revanced",
+            id = "nova-launcher-morphe",
             name = "Nova Launcher Morphe",
             pkg = "com.teslacoilsw.launcher",
             upgradeCategory = UpgradeCategory.CUSTOMIZATION,
@@ -127,7 +147,7 @@ class HandsetUnitTest {
             replacesLabel = "Nova Launcher",
         )
         val youtube = fakeApp(
-            id = "youtube-revanced",
+            id = "youtube-morphe",
             name = "YouTube Morphe*",
             pkg = "app.morphe.android.youtube",
             upgradeCategory = UpgradeCategory.SUBSCRIPTIONS_MEDIA,
@@ -143,6 +163,7 @@ class HandsetUnitTest {
                     "INR" to CurrencyPrice(annual = 300.0, oneTime = true, planBasis = "Prime ₹300 one-time"),
                     "USD" to CurrencyPrice(annual = 29.99, oneTime = true, planBasis = "Prime $29.99 one-time"),
                 ),
+                saves = listOf("nova-launcher-morphe"),
             ),
             "youtube" to PriceEntry(
                 serviceLabel = "YouTube Premium",
@@ -150,6 +171,7 @@ class HandsetUnitTest {
                 currencies = mapOf(
                     "USD" to CurrencyPrice(monthly = 15.99, planBasis = "Individual at $15.99/mo"),
                 ),
+                saves = listOf("youtube-morphe"),
             ),
         )
 
@@ -161,8 +183,8 @@ class HandsetUnitTest {
             includeUnofficial = true,
         )
 
-        val novaLine = receipt.lines.first { it.appId == "nova-launcher-revanced" }
-        val ytLine = receipt.lines.first { it.appId == "youtube-revanced" }
+        val novaLine = receipt.lines.first { it.appId == "nova-launcher-morphe" }
+        val ytLine = receipt.lines.first { it.appId == "youtube-morphe" }
 
         assertEquals("SAVE $29.99 (ONCE)", novaLine.payoffText)
         assertTrue(novaLine.isOneTime)
@@ -184,9 +206,9 @@ class HandsetUnitTest {
     fun categorySorting_keepsMorpheFirstOnlyInCancelSubscriptions_andFossFirstInDeGoogleAndPrivacy() {
         val gboardMorphe = fakeApp("google-keyboard", "Gboard Morphe", "dev.gboard", UpgradeCategory.DEGOOGLE, TrustTier.UNOFFICIAL)
         val heliboard = fakeApp("heliboard", "HeliBoard", "org.dslul.openboard", UpgradeCategory.DEGOOGLE, TrustTier.VERIFIED_SOURCE)
-        val instaMorphe = fakeApp("instagram-piko", "Instagram Morphe", "com.instagram.android", UpgradeCategory.PRIVACY, TrustTier.UNOFFICIAL)
+        val instaMorphe = fakeApp("instagram-morphe", "Instagram Morphe", "com.instagram.android", UpgradeCategory.PRIVACY, TrustTier.UNOFFICIAL)
         val signal = fakeApp("signal-android", "Signal", "org.thoughtcrime.securesms", UpgradeCategory.PRIVACY, TrustTier.VERIFIED_SOURCE)
-        val ytMorphe = fakeApp("youtube-revanced", "YouTube Morphe*", "app.morphe.android.youtube", UpgradeCategory.SUBSCRIPTIONS_MEDIA, TrustTier.UNOFFICIAL)
+        val ytMorphe = fakeApp("youtube-morphe", "YouTube Morphe*", "app.morphe.android.youtube", UpgradeCategory.SUBSCRIPTIONS_MEDIA, TrustTier.UNOFFICIAL)
         val newpipe = fakeApp("newpipe", "NewPipe", "org.schabi.newpipe", UpgradeCategory.SUBSCRIPTIONS_MEDIA, TrustTier.VERIFIED_SOURCE)
 
         val degoogleSorted = sortAppsForUpgradeCategory(UpgradeCategory.DEGOOGLE, listOf(gboardMorphe, heliboard))
@@ -196,26 +218,26 @@ class HandsetUnitTest {
         assertEquals("signal-android", privacySorted.first().id)
 
         val subsSorted = sortAppsForUpgradeCategory(UpgradeCategory.SUBSCRIPTIONS_MEDIA, listOf(newpipe, ytMorphe))
-        assertEquals("youtube-revanced", subsSorted.first().id)
+        assertEquals("youtube-morphe", subsSorted.first().id)
     }
 
     @Test
     fun unifiedPlanProgress_autoChecksInstalledPackagesAndComputesRemainingCount() {
         val yt = fakeApp("yt", "YouTube Morphe", "app.morphe.android.youtube", UpgradeCategory.SUBSCRIPTIONS_MEDIA)
-        val brave = fakeApp("brave", "Brave", "com.brave.browser", UpgradeCategory.DEGOOGLE)
+        val brave = fakeApp("brave-browser", "Brave", "com.brave.browser", UpgradeCategory.DEGOOGLE)
         val rar = fakeApp("rar", "RAR Morphe", "com.rarlab.rar", UpgradeCategory.UTILITIES)
 
         val appsById = listOf(yt, brave, rar).associateBy { it.id }
         val planEntities = listOf(
             PlanItemEntity(appId = "yt", completed = false),
-            PlanItemEntity(appId = "brave", completed = false),
+            PlanItemEntity(appId = "brave-browser", completed = false),
             PlanItemEntity(appId = "rar", completed = false),
         )
 
         val resolved = PlanProgressHelper.resolvePlanApps(
             planItems = planEntities,
             appsById = appsById,
-            installedPackageNames = setOf("com.brave.browser", "app.morphe.android.youtube"),
+            onPhone = OnPhone(setOf("com.brave.browser", "app.morphe.android.youtube")),
         )
 
         val doneCount = resolved.count { it.second }
@@ -225,6 +247,25 @@ class HandsetUnitTest {
         assertEquals(3, total)
         assertEquals(2, doneCount)
         assertEquals(1, remaining)
+    }
+
+    @Test
+    fun patchedApp_isNotDoneWhileTheOriginalIsInstalled() {
+        val facebook = "com.facebook.katana"
+        val app = fakeApp("facebook-morphe", "Facebook Morphe", facebook, UpgradeCategory.PRIVACY, TrustTier.UNOFFICIAL)
+        fun original(phone: String, installer: String?, stock: Boolean, pkg: String = facebook) =
+            DeviceScannerEngine.isOriginal(pkg, setOf(phone), setOf("f7ebda591f43"), installer, stock)
+        assertTrue(original("aa11", "com.android.vending", stock = true))
+        assertTrue("a file from a website", original("aa11", "com.android.chrome", stock = false))
+        assertFalse("ours, even if it says it came from Play", original("f7ebda591f4300", "com.android.vending", stock = true))
+        assertFalse("signed with the public test key", original("a40da80a59d170caa950cf15c18c454d47a39b26989d8b640ecd745ba71bf5dc", null, stock = false))
+        assertFalse("patched on the phone", original("aa11", "app.morphe.manager", stock = false))
+        assertFalse(original("aa11", null, stock = false, pkg = "app.morphe.android.youtube"))
+
+        val ticked = listOf(PlanItemEntity(appId = app.id, completed = true))
+        fun done(phone: OnPhone) = PlanProgressHelper.resolvePlanApps(ticked, mapOf(app.id to app), phone).single().second
+        assertFalse(done(OnPhone(setOf(facebook), originals = setOf(facebook))))
+        assertTrue(done(OnPhone(setOf(facebook))))
     }
 
     @Test
@@ -306,17 +347,19 @@ class HandsetUnitTest {
     @Test
     fun packageMetadata_andDeterministicReceiptBarcode() {
         val morpheVariesWithVersion = fakeApp(
-            id = "niagara-revanced",
+            id = "niagara-launcher-morphe",
             name = "Niagara Morphe*",
             pkg = "bitpit.launcher",
             upgradeCategory = UpgradeCategory.CUSTOMIZATION,
             trustTier = TrustTier.UNOFFICIAL,
         ).copy(sizeLabel = "Varies", version = "1.13.4", summary = "Minimalist one-hand launcher")
-        assertEquals("v1.13.4", displayAssetTelemetry(morpheVariesWithVersion))
+        assertEquals("1.13.4", knownVersion(morpheVariesWithVersion))
+        assertEquals("", knownSize(morpheVariesWithVersion))
+        assertEquals("12 MB", knownSize(morpheVariesWithVersion.copy(sizeLabel = "12 MB")))
         assertEquals("Minimalist one-hand launcher", humanPayoffSubtitle(morpheVariesWithVersion))
 
         val noVersionOrSize = morpheVariesWithVersion.copy(version = "Latest", sizeLabel = "Varies")
-        assertEquals("ARM64", displayAssetTelemetry(noVersionOrSize))
+        assertEquals("", knownVersion(noVersionOrSize))
 
         val r1 = ReceiptEngine.buildFromPlanApps(listOf(morpheVariesWithVersion), emptyMap(), emptyMap(), "USD", true)
         val r2 = ReceiptEngine.buildFromPlanApps(listOf(morpheVariesWithVersion), emptyMap(), emptyMap(), "USD", true)
@@ -357,13 +400,34 @@ class HandsetUnitTest {
         assertEquals("b", pick(prompt("a"), prompt("b", "blocking", "https://example.org")))
         assertEquals("b", pick(prompt("b", "blocking", "https://example.org"), handled = setOf("b")))
         assertEquals(null, pick(prompt("b", "blocking"), handled = setOf("b")))
-        assertEquals(null, pick(prompt("old", expires = "2027-01-09"), prompt("max", max = 8)))
-        assertEquals("a", pick(prompt("a", expires = "2027-01-10")))
-        // Only the newest pops up. Once it has been seen, older ones stay in the list.
-        assertEquals("b", pick(prompt("a"), prompt("b")))
-        assertEquals(null, pick(prompt("a"), prompt("b"), handled = setOf("b")))
+        assertEquals(null, pick(prompt("old", "important", expires = "2027-01-09"), prompt("max", "important", max = 8)))
+        assertEquals("a", pick(prompt("a", "important", expires = "2027-01-10")))
+        // Only the newest important one pops up. Once it has been seen, older ones stay in the list.
+        val important = "important"
+        assertEquals("b", pick(prompt("a", important), prompt("b", important), prompt("c")))
+        assertEquals(null, pick(prompt("a", important), prompt("b", important), handled = setOf("b")))
+        // A normal one only waits in Devs messages.
+        assertEquals(null, pick(prompt("a"), prompt("b").copy(type = "poll", options = listOf("x", "y"), endpointUrl = "https://example.org")))
         val dated = listOf(prompt("a").copy(createdAt = "2027-01-01"), prompt("b").copy(createdAt = "2027-01-09"), prompt("c"))
         assertEquals(setOf("a"), app.handset.store.data.remote.beforeInstall(dated, java.time.LocalDate.of(2027, 1, 5)))
+    }
+
+    @Test
+    fun devsChat_mixesNewsForEveryoneWithThePrivateTalk() {
+        fun news(id: String, day: String = "", at: Long = 0) = app.handset.store.data.remote.Prompt(id = id, title = id, createdAt = day, sentAt = at)
+        fun said(id: Long, at: Long) = app.handset.store.data.remote.DevMessage(id, mine = true, body = "hi", at = at)
+        val day = 86_400_000L
+        val lines = app.handset.store.data.repo.chatLines(
+            listOf(said(1, day + 5), said(2, 3 * day)),
+            listOf(news("new", "1970-01-03", 2 * day + 9), news("old", "1970-01-02"), news("undated")),
+            java.time.ZoneOffset.UTC,
+        )
+        assertEquals(listOf("undated", "old", "1", "new", "2"), lines.map { it.news?.id ?: it.message?.id.toString() })
+        // Polls and pop-ups are behind the bell, the rest is in the chat.
+        assertTrue(news("a").inChat)
+        assertTrue(!news("a").copy(priority = "important").inChat)
+        assertTrue(!news("a").copy(type = "poll").inChat)
+        assertTrue(!news("a").copy(type = "feedback").inChat)
     }
 
     @Test
@@ -386,30 +450,61 @@ class HandsetUnitTest {
         assertEquals(large, LinkPreview.iconIn(files))
         val listing = "fastlane/metadata/android/en-US/images/icon.png"
         assertEquals(listing, LinkPreview.iconIn(files + listing))
-        assertEquals(null, LinkPreview.iconIn(listOf("docs/logo.png")))
+        assertEquals("docs/logo.png", LinkPreview.iconIn(listOf("docs/logo.png")))
+        assertEquals("a/res/mipmap-xxxhdpi/app_icon.png", LinkPreview.iconIn(listOf("icon.png", "a/res/mipmap-xxxhdpi/app_icon.png")))
+        // A library's sample is not the app.
+        assertEquals("assets/logo/logo.png", LinkPreview.iconIn(listOf("mobile/jni/oboe/samples/Drums/src/main/ic_launcher-playstore.png", "assets/logo/logo.png")))
+        assertEquals(null, LinkPreview.iconIn(listOf("app/src/main/res/drawable/ic_launcher.xml", "app/src/main/res/drawable/book_logo.webp")))
+        assertEquals(
+            "https://x.example/r/art/logo.png",
+            LinkPreview.readmeIcon("![Build](https://img.shields.io/icon.svg)\n<img src=\"art/logo.png\" width=80>\n![shot](one.png)", "https://x.example/r/"),
+        )
+        assertEquals("", LinkPreview.readmeIcon("![shot](one.png) ![x](https://f-droid.org/badge/get-it-on.png)", "https://x.example/r/"))
+        assertEquals("assets/idroid-logo.svg", LinkPreview.iconIn(listOf("docs/logo.png", "assets/idroid-logo.svg"), "idroid"))
+    }
+
+    @Test
+    fun requests_giveEveryAppATurnAtTheTop() {
+        val all = (1L..12L).map { app.handset.store.data.remote.CommunityRequest(it, "app$it", "https://github.com/a/$it", votes = 20 - it.toInt(), voted = it == 3L) }
+        val fair = app.handset.store.ui.screens.RequestOrder.FAIR
+        val first = (1L..200L).map { seed -> app.handset.store.ui.screens.arranged(all, fair, seed).also { assertEquals(3L, it.last().id) }.first().id }.toSet()
+        assertEquals(11, first.size)
+        // A new vote count must not move anything around.
+        assertEquals(
+            app.handset.store.ui.screens.arranged(all, fair, 7).map { it.id },
+            app.handset.store.ui.screens.arranged(all.reversed().map { it.copy(votes = 1) }, fair, 7).map { it.id },
+        )
+        assertEquals(12L, app.handset.store.ui.screens.arranged(all, app.handset.store.ui.screens.RequestOrder.NEW, 7).first().id)
+        assertEquals(1L, app.handset.store.ui.screens.arranged(all, app.handset.store.ui.screens.RequestOrder.WANTED, 7).first().id)
     }
 
     @Test
     fun acceptedApps_joinTheStoreOnlyWhereNothingCoversThem() {
-        fun accepted(id: String, repo: String, kind: String = "github", pkg: String = "") = app.handset.store.data.repo.AcceptedApp(
-            id = id,
-            name = id,
-            `package` = pkg,
-            source = app.handset.store.data.repo.AcceptedSource(kind, repo),
-        )
+        fun accepted(id: String, repo: String, kind: String = "github", pkg: String = "", sourcePkg: String = "") =
+            app.handset.store.data.repo.AcceptedApp(
+                id = id,
+                name = id,
+                `package` = pkg,
+                source = app.handset.store.data.repo.AcceptedSource(kind, repo, sourcePkg),
+            )
         val rows = app.handset.store.data.repo.acceptedRows(
             listOf(
                 accepted("kite", "Kite/App"),
                 accepted("kite-again", "kite/app"),
                 accepted("reef", "reef/app", kind = "gitlab"),
+                accepted("shelf", "", kind = "fdroid", sourcePkg = "dev.tn3w.shelf"),
                 accepted("droid", "", kind = "fdroid"),
             ),
             emptyList(),
         )
-        assertEquals(listOf("kite", "reef"), rows.map { it.id })
+        assertEquals(listOf("kite", "reef", "shelf"), rows.map { it.id })
         assertEquals("kite/app", rows[0].repo)
         assertEquals("#", rows[0].downloadUrl)
         assertEquals("https://gitlab.com/reef/app", rows[1].downloadUrl)
+        assertEquals("", rows[2].repo)
+        assertEquals("dev.tn3w.shelf", rows[2].packageName)
+        assertEquals("F-Droid", rows[2].author)
+        assertEquals("https://f-droid.org/en/packages/dev.tn3w.shelf/", rows[2].downloadUrl)
         val sent = kotlinx.serialization.json.Json.decodeFromString<app.handset.store.data.repo.AcceptedList>(
             """{"apps":[{"id":"kite","name":"Kite","added_at":"2026-01-31"}]}""",
         )
@@ -451,7 +546,7 @@ class HandsetUnitTest {
             listOf(named("Music Box", 1), named("Music Player", 9), named("Tidy Music", 99), named("Music", 0)),
             0,
             "music",
-            emptySet(),
+            OnPhone(),
         )
         assertEquals(listOf("Music", "Music Player", "Music Box", "Tidy Music"), sorted.map { it.name })
     }
@@ -503,22 +598,53 @@ class HandsetUnitTest {
     }
 
     @Test
-    fun apkInspection_matchesSdksAndReadsElfAlignment() {
-        val sdks = ApkInspectionEngine.matchSdks(
-            sequenceOf("com/google/firebase/analytics/A", "com/appsflyer/internal/B", "org/fossify/commons/C"),
+    fun apkReader_findsKitsAndReadsHowALibraryIsPlaced() {
+        val found = ApkReader.trackersAmong(
+            listOf("com/google/firebase/analytics/A", "com/google/firebase/analytics/B", "com/appsflyer/internal/B", "com/appsflyers/C", "org/fossify/commons/C"),
         )
-        assertEquals(listOf("Firebase Analytics", "AppsFlyer"), sdks.map { it.name })
+        assertEquals(listOf("Firebase Analytics", "AppsFlyer"), found.map { it.name })
 
-        // 64-bit little-endian ELF with one PT_LOAD segment aligned to 16 KB.
-        val elf = java.nio.ByteBuffer.allocate(128).order(java.nio.ByteOrder.LITTLE_ENDIAN)
-        elf.put(byteArrayOf(0x7F, 'E'.code.toByte(), 'L'.code.toByte(), 'F'.code.toByte(), 2, 1))
-        elf.putLong(32, 64)
-        elf.putShort(54, 56)
-        elf.putShort(56, 1)
-        elf.putInt(64, 1)
-        elf.putLong(64 + 48, 16_384)
-        assertEquals(16_384L, ApkInspectionEngine.loadAlignment(elf.array()))
-        assertEquals("15", ApkInspectionEngine.releaseName(35))
+        // A 64-bit library with one part in memory, placed every 16 KB.
+        val library = java.nio.ByteBuffer.allocate(128).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        library.put(byteArrayOf(0x7F, 'E'.code.toByte(), 'L'.code.toByte(), 'F'.code.toByte(), 2, 1))
+        library.putLong(32, 64)
+        library.putShort(54, 56)
+        library.putShort(56, 1)
+        library.putInt(64, 1)
+        library.putLong(64 + 48, 16_384)
+        assertEquals(16_384L, ApkReader.placement(library.array()))
+        assertNull(ApkReader.placement(ByteArray(128)))
+
+        assertEquals(listOf("4", "5.0", "12L", "13", "15"), listOf(19, 21, 32, 33, 35).map(ApkReader::androidVersion))
+        assertEquals("read notes", ApkReader.plain("com.example.permission.READ_NOTES"))
+    }
+
+    @Test
+    fun apkReader_readsClassNamesFromADexFile() {
+        // One text, one type and one class, each in the table the header points to.
+        val dex = java.nio.ByteBuffer.allocate(200).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        dex.put("dex\n035".encodeToByteArray())
+        dex.putInt(60, 112).putInt(68, 116).putInt(96, 1).putInt(100, 120)
+        dex.putInt(112, 152)
+        val name = "Lcom/onesignal/Main;".encodeToByteArray()
+        dex.position(152)
+        dex.put(name.size.toByte()).put(name).put(0)
+        assertEquals(listOf("com/onesignal/Main"), ApkReader.definedClasses(dex.array()))
+        assertEquals(emptyList<String>(), ApkReader.definedClasses(ByteArray(200)))
+    }
+
+    @Test
+    fun fileCheck_countsOnlyCompaniesThatAnswered() {
+        val facts = HttpClientProvider.json.decodeFromString<FileCheck.Facts>(
+            """{"status":"completed","results":{
+                "Zed":{"category":"malicious","result":"Trojan"},"Acme":{"category":"suspicious","result":null},
+                "Best":{"category":"undetected","result":null},"Core":{"category":"harmless"},
+                "Dot":{"category":"type-unsupported"},"Echo":{"category":"timeout"},"Fox":{"category":"failure"}}}""",
+        )
+        val verdict = FileCheck.verdict("abc", facts.results)
+        assertEquals(4, verdict.asked)
+        assertEquals(listOf(Alarm("Zed", "Trojan", true), Alarm("Acme", "", false)), verdict.alarms)
+        assertEquals("https://www.virustotal.com/gui/file/abc", verdict.page)
     }
 
     @Test
@@ -528,8 +654,8 @@ class HandsetUnitTest {
         val parsed = HttpClientProvider.json.decodeFromString<List<CatalogAppRecord>>(catalogFile.readText())
         assertTrue("Expected >150 apps in catalog.json, got ${parsed.size}", parsed.size >= 150)
         assertTrue(parsed.any { it.id == "rikkahub" })
-        assertTrue(parsed.any { it.id == "imagetoolbox" })
-        assertTrue(parsed.any { it.id == "ironfox" })
+        assertTrue(parsed.any { it.id == "image-toolbox" })
+        assertTrue(parsed.any { it.id == "newpipe" })
         assertEquals(parsed.size, parsed.map { it.id }.distinct().size)
         assertTrue(parsed.any { it.id == "handset-store" && it.packageName == "app.handset.store" })
     }
@@ -537,7 +663,7 @@ class HandsetUnitTest {
     @Test
     fun updatesPartition_pinsHandsetStoreFirst_andFeedbackGateHonorsLaunchCount() {
         val brave = InstalledAppMatch(
-            app = fakeApp("brave", "Brave", "com.brave.browser", UpgradeCategory.DEGOOGLE),
+            app = fakeApp("brave-browser", "Brave", "com.brave.browser", UpgradeCategory.DEGOOGLE),
             installedVersion = "1.0",
             latestVersion = "1.1",
             hasUpdate = true,
@@ -553,7 +679,7 @@ class HandsetUnitTest {
         val (pinnedSelf, others) = UpdatesLayoutHelper.partitionReadyUpdates(listOf(brave, self))
         assertNotNull(pinnedSelf)
         assertEquals("app.handset.store", pinnedSelf!!.app.packageName)
-        assertEquals(listOf("brave"), others.map { it.app.id })
+        assertEquals(listOf("brave-browser"), others.map { it.app.id })
 
         val cfg = FeedbackPromptConfig(id = "v1", enabled = true, minLaunches = 3, endpointUrl = "https://example.org/feedback")
         assertFalse(FeedbackGateHelper.shouldShowFeedback(cfg, launchCount = 2, handledId = "", hasSelfUpdatePrompt = false))
@@ -604,6 +730,7 @@ class HandsetUnitTest {
                     "USD" to CurrencyPrice(monthly = 13.99, annual = 139.99, planBasis = "US Individual"),
                     "INR" to CurrencyPrice(monthly = 149.0, annual = 1490.0, planBasis = "India Individual"),
                 ),
+                saves = listOf("youtube-morphe"),
             ),
         )
         val receiptEur = ReceiptEngine.buildFromPlanApps(
@@ -632,7 +759,7 @@ class HandsetUnitTest {
         assertTrue(mirrors[0].contains("sunraku-dev7/handset-data@data"))
         assertTrue(mirrors[1].contains("raw.githubusercontent.com/sunraku-dev7/handset-data/data"))
         assertTrue(mirrors.any { it == "https://handset-catalog.handset-store.workers.dev/" })
-        assertEquals(mirrors, CatalogSource.dataMirrors)
+        assertTrue(CatalogSource.shelfMirrors.first().startsWith("https://raw.githubusercontent.com/sunraku-dev7/handset-data/"))
     }
 
     @Test
@@ -657,7 +784,7 @@ class HandsetUnitTest {
     @Test
     fun keywordAndChineseSearch_matchesSemanticKeywordsAndCategories() {
         val ytMusic = fakeApp(
-            id = "yt-music-revanced",
+            id = "youtube-music-morphe",
             name = "YT Music Morphe*",
             pkg = "app.morphe.android.apps.youtube.music",
             upgradeCategory = UpgradeCategory.SUBSCRIPTIONS_MEDIA,
@@ -696,9 +823,9 @@ class HandsetUnitTest {
         val beta = fakeApp("b", "Beta", "org.beta", UpgradeCategory.OPEN_SOURCE, TrustTier.UNOFFICIAL)
         val items = listOf(beta, alpha)
 
-        assertEquals(listOf("a", "b"), SearchMatcher.sortApps(items, sortMode = 1, searchQuery = "", installedPackageNames = emptySet()).map { it.id })
-        assertEquals(listOf("b", "a"), SearchMatcher.sortApps(items, sortMode = 2, searchQuery = "", installedPackageNames = emptySet()).map { it.id })
-        assertEquals(listOf("b", "a"), SearchMatcher.sortApps(items, sortMode = 4, searchQuery = "", installedPackageNames = setOf("org.beta")).map { it.id })
+        assertEquals(listOf("a", "b"), SearchMatcher.sortApps(items, sortMode = 1, searchQuery = "", installed = OnPhone()).map { it.id })
+        assertEquals(listOf("b", "a"), SearchMatcher.sortApps(items, sortMode = 2, searchQuery = "", installed = OnPhone()).map { it.id })
+        assertEquals(listOf("b", "a"), SearchMatcher.sortApps(items, sortMode = 4, searchQuery = "", installed = OnPhone(setOf("org.beta"))).map { it.id })
 
         val it = LanguageCatalog.stringsFor("it")
         assertEquals("Disinstalla", it.btnUninstall)
@@ -713,7 +840,7 @@ class HandsetUnitTest {
 
     @Test
     fun downloadClient_hasNoTotalRequestTimeoutCap_andDnsCacheClears() {
-        FallbackDns.clearCache()
+        BackupDns.forget()
         assertNotNull(HttpClientProvider.downloadOkHttpClient)
         assertNotNull(HttpClientProvider.downloadClient)
         assertNotNull(HttpClientProvider.client)
@@ -721,11 +848,11 @@ class HandsetUnitTest {
 
     @Test
     fun morpheCatalog_storeFilterAndMorpheTabMatchExactly() {
-        val core = fakeApp("microG-re", "MicroG-RE", "app.revanced.android.gms", UpgradeCategory.OPEN_SOURCE)
+        val core = fakeApp("microg-re", "MicroG-RE", "app.revanced.android.gms", UpgradeCategory.OPEN_SOURCE)
             .copy(downloadUrl = "https://github.com/microg/GmsCore/releases/download/v1/microg.apk")
         val rvbPatch = fakeApp("calm-rvb", "Calm Patch", "com.calm.android", UpgradeCategory.SUBSCRIPTIONS_MEDIA)
             .copy(downloadUrl = "https://github.com/nullcpy/rvb/releases/download/v1/calm.apk")
-        val queued = fakeApp("tasker-revanced", "Tasker Morphe", "net.dinglisch.android.taskerm", UpgradeCategory.UTILITIES)
+        val queued = fakeApp("tasker-morphe", "Tasker Morphe", "net.dinglisch.android.taskerm", UpgradeCategory.UTILITIES)
             .copy(downloadUrl = "")
         val cloudstream = fakeApp("cloudstream", "CloudStream", "com.lagradost.cloudstream3", UpgradeCategory.SUBSCRIPTIONS_MEDIA, TrustTier.UNOFFICIAL)
             .copy(downloadUrl = "https://github.com/recloudstream/cloudstream/releases/download/v1/app.apk")
@@ -736,23 +863,970 @@ class HandsetUnitTest {
         val morpheTabReleases = pool.filter { MorpheCatalog.isRunnableReleaseBuild(it) }
 
         assertEquals(storeMorphe.map { it.id }.toSet(), (morpheTabCore + morpheTabReleases).map { it.id }.toSet())
-        assertEquals(setOf("microG-re", "calm-rvb"), storeMorphe.map { it.id }.toSet())
+        assertEquals(setOf("microg-re", "calm-rvb"), storeMorphe.map { it.id }.toSet())
+    }
+
+    /** Serves files from a map and counts what was asked for. */
+    private class FakeHost(private val files: Map<String, ByteArray>) {
+        val asked = mutableListOf<String>()
+        val read: suspend (String) -> ByteArray = { path -> asked += path; files[path] ?: error("no $path") }
+    }
+
+    private fun shelfAt(folder: java.io.File, bundled: String, host: FakeHost) =
+        Shelf(folder, HttpClientProvider.json, { bundled.toByteArray() }, host.read)
+
+    @Test
+    fun shelf_takesOnlyTheSteps_andFallsBackToTheWholeFile() = kotlinx.coroutines.runBlocking<Unit> {
+        val one = """[{"id":"a","name":"A"},{"id":"b","name":"B","size":"3 MB","version":"1"}]"""
+        val two = """[{"id":"b","name":"B","version":"2"}]"""
+        val three = """[{"id":"b","name":"B","version":"2"},{"id":"c","name":"Ü \" /"}]"""
+        val (h1, h2, h3) = listOf(one, two, three).map { Shelf.sha256(it.toByteArray()) }
+        fun name(from: String, to: String) = "shelf/step-${from.take(16)}-${to.take(16)}.json"
+        fun now(made: String, step: Int) = """{"format":1,"made":"$made","hash":"$h3","bytes":9999,"steps":[""" +
+            """{"from":"$h1","to":"$h2","bytes":$step},{"from":"$h2","to":"$h3","bytes":$step}]}"""
+        val files = mapOf(
+            name(h1, h2) to """{"gone":["a"],"set":{"b":{"size":null,"version":"2"}}}""".toByteArray(),
+            name(h2, h3) to """{"gone":[],"set":{"c":{"id":"c","name":"Ü \" /"}}}""".toByteArray(),
+            "shelf/all-${h3.take(16)}.json" to three.toByteArray(),
+        )
+        val folder = java.nio.file.Files.createTempDirectory("shelf").toFile()
+
+        val steps = FakeHost(files + ("shelf/now.json" to now("2026-12-28", 10).toByteArray()))
+        assertEquals(three, shelfAt(folder, one, steps).refresh().decodeToString())
+        assertEquals(listOf("shelf/now.json", name(h1, h2), name(h2, h3)), steps.asked)
+        assertTrue(shelfAt(folder, one, steps).started)
+
+        // Already current: one small request. An older copy on a slow mirror changes nothing.
+        val again = FakeHost(files + ("shelf/now.json" to now("2026-12-28", 10).toByteArray()))
+        assertEquals(three, shelfAt(folder, one, again).refresh().decodeToString())
+        assertEquals(listOf("shelf/now.json"), again.asked)
+        val stale = FakeHost(mapOf("shelf/now.json" to now("2026-12-27", 10).replace(h3, h2).toByteArray()))
+        assertEquals(three, shelfAt(folder, one, stale).refresh().decodeToString())
+
+        // A broken step and an unknown starting point both end at the whole file.
+        for (start in listOf(one, "[]")) {
+            val fresh = java.nio.file.Files.createTempDirectory("shelf").toFile()
+            val broken = FakeHost(files + (name(h1, h2) to "{}".toByteArray()) + ("shelf/now.json" to now("2026-12-28", 10).toByteArray()))
+            assertEquals(three, shelfAt(fresh, start, broken).refresh().decodeToString())
+        }
+        // Damaged data never replaces what the phone has.
+        val fresh = java.nio.file.Files.createTempDirectory("shelf").toFile()
+        val damaged = FakeHost(mapOf("shelf/now.json" to now("2026-12-28", 10).toByteArray(), "shelf/all-${h3.take(16)}.json" to two.toByteArray()))
+        assertTrue(runCatching { shelfAt(fresh, one, damaged).refresh() }.isFailure)
+        assertTrue(fresh.listFiles().orEmpty().isEmpty())
+        // Then the shipped catalog is what the app shows.
+        assertFalse(shelfAt(fresh, one, damaged).started)
+        assertEquals(one, shelfAt(fresh, one, damaged).copy().decodeToString())
+    }
+
+    @Test
+    fun shelf_writesTheCatalogExactlyLikeThePublisher() {
+        val shipped = java.io.File("src/main/assets/catalog.json").readBytes()
+        val records = HttpClientProvider.json.parseToJsonElement(shipped.decodeToString()) as kotlinx.serialization.json.JsonArray
+        val nothing = HttpClientProvider.json.parseToJsonElement("""{"gone":[],"set":{}}""") as kotlinx.serialization.json.JsonObject
+        assertEquals(Shelf.sha256(shipped), Shelf.sha256(Shelf.apply(records, nothing).toString().toByteArray()))
+    }
+
+    @Test
+    fun picturesAreAskedForAtTheSizeShown() {
+        assertEquals("https://play-lh.googleusercontent.com/ab=w256-h256-rw", app.handset.store.ui.components.pictureAt("https://play-lh.googleusercontent.com/ab=s0-br30", 256, 256))
+        assertEquals("https://play-lh.googleusercontent.com/ab=w1080-rw", app.handset.store.ui.components.pictureAt("https://play-lh.googleusercontent.com/ab", 1080, null))
+        assertTrue("url=https%3A%2F%2Fe.org%2Fa+b.png&" in app.handset.store.ui.components.pictureAt("https://e.org/a b.png", 600, null) && app.handset.store.ui.components.pictureAt("https://e.org/a.png", 600, null).endsWith("&w=600"))
+        assertEquals("", app.handset.store.ui.components.pictureAt(null, 1, 1))
+        assertEquals("file:///a.png", app.handset.store.ui.components.pictureAt("file:///a.png", 1, 1))
+    }
+
+    @Test
+    fun skippedUpdates_comeBackWithTheNextVersion() {
+        assertTrue(DeviceScannerEngine.isHeld("2.1", "2.1"))
+        assertFalse(DeviceScannerEngine.isHeld("2.1", "2.2"))
+        assertTrue(DeviceScannerEngine.isHeld(app.handset.store.data.local.EVERY_VERSION, "9.9"))
+        assertFalse(DeviceScannerEngine.isHeld(null, "2.1"))
+    }
+
+    @Test
+    fun copiesFromOtherStores_areLeftToThem() {
+        assertEquals("Google Play", DeviceScannerEngine.otherStore("com.android.vending", "https://github.com/a/b.apk"))
+        assertEquals("F-Droid", DeviceScannerEngine.otherStore("org.fdroid.fdroid", "https://github.com/a/b.apk"))
+        assertEquals("", DeviceScannerEngine.otherStore("org.fdroid.fdroid", "https://f-droid.org/repo/a_1.apk"))
+        assertEquals("Morphe", DeviceScannerEngine.otherStore("app.morphe.manager", "https://github.com/a/b.apk"))
+        assertEquals("", DeviceScannerEngine.otherStore("app.handset.store", "https://github.com/a/b.apk"))
+        assertEquals("", DeviceScannerEngine.otherStore(null, "https://github.com/a/b.apk"))
+    }
+
+    @Test
+    fun copiesNoBuildFits_stillShowTheirNewerVersion() {
+        val official = fakeApp("libre", "LibreTorrent", "org.libre", UpgradeCategory.OPEN_SOURCE).copy(version = "4.2.1")
+        val patched = fakeApp("libre-morphe", "Libre Morphe", "org.libre", UpgradeCategory.PRIVACY, TrustTier.UNOFFICIAL).copy(version = "9.0")
+        fun offered(installed: String, vararg builds: HandsetAppItem) =
+            DeviceScannerEngine.replacement(builds.toList(), installed) { it.version }?.id
+        assertEquals("libre", offered("4.1.1", patched, official))
+        assertNull(offered("4.2.1", patched, official))
+        // A date says nothing about a numbered version.
+        assertNull(offered("4.1.1", official.copy(version = "2026-12-26")))
+        assertTrue(InstalledAppMatch(official, "4.1.1", "4.2.1", hasUpdate = true).fitsCopy)
+        assertFalse(InstalledAppMatch(official, "4.1.1", "4.2.1", hasUpdate = true, otherKey = true).fitsCopy)
+    }
+
+    @Test
+    fun patchChoices_readPlainly_andSwitchTheWholeApp() {
+        fun maker(name: String, patches: Int = 2, more: Int = 0) = app.handset.store.data.model.PatchChoice(
+            key = name.lowercase(), by = name, apk = "https://e.org/$name.apk", version = "2", packageName = "a.$name",
+            patches = List(patches) { "p$it" }, more = more,
+        )
+        val makers = listOf("Morphe", "Piko", "Hush", "Fel", "Two").map { maker(it) }
+        assertEquals("p0, p1, p2, p3 and 12 more", app.handset.store.ui.screens.whatItChanges(maker("X", patches = 8, more = 8)))
+        val usual = fakeApp("insta", "Instagram", "com.instagram", UpgradeCategory.PRIVACY, TrustTier.UNOFFICIAL)
+        val piko = usual.withPatch(makers[1])
+        assertEquals(listOf("https://e.org/Piko.apk", "a.Piko", "2", "piko"), listOf(piko.downloadUrl, piko.packageName, piko.version, piko.patchKey))
+    }
+
+    private val swapFinder by lazy {
+        app.handset.store.data.repo.SwapFinder(
+            HttpClientProvider.json.decodeFromString(java.io.File("src/main/assets/jobs.json").readText()),
+            HttpClientProvider.json.decodeFromString(java.io.File("src/main/assets/originals.json").readText()),
+        )
+    }
+
+    /** The real catalog, as far as finding a swap needs it. */
+    private val swapApps by lazy {
+        HttpClientProvider.json.decodeFromString<List<CatalogAppRecord>>(java.io.File("src/main/assets/catalog.json").readText()).map {
+            val tier = if (it.id.endsWith("-morphe") || it.id.endsWith("-reseam")) TrustTier.UNOFFICIAL else TrustTier.VERIFIED_SOURCE
+            fakeApp(it.id, it.name, it.packageName, UpgradeCategory.OPEN_SOURCE, tier).copy(summary = it.description, stars = it.stars)
+        }
+    }
+
+    private fun shared(pkg: String, name: String, genre: String = "", about: String = "") =
+        app.handset.store.data.repo.SharedApp(pkg, name, about, genre)
+
+    @Test
+    fun sharedApp_isReadFromPlayLinksForumLinksAndWords() {
+        fun read(text: String) = swapFinder.read(text, swapApps)?.packageName
+        assertEquals("com.strava", read("Check this out https://play.google.com/store/apps/details?id=com.strava&hl=en"))
+        assertEquals("com.strava", read("market://details?id=com.strava"))
+        assertEquals("org.videolan.vlc", read("https://f-droid.org/en/packages/org.videolan.vlc/"))
+        assertEquals("com.intsig.camscanner", read("https://www.reddit.com/r/androidapps/comments/1abc2/good_camscanner_alternative/"))
+        assertEquals("com.google.android.apps.youtube.music", read("youtube music keeps showing ads"))
+        assertNull(read("https://www.reddit.com/r/androidapps/s/abcdEF"))
+        assertEquals("com.google.android.calculator", read("Google Calculator"))
+        // A word many apps use is a kind of app, not one app.
+        assertEquals("Calculator", swapFinder.read("best calculator without ads?", swapApps)?.name)
+        assertEquals("com.calm.android", read("calm"))
+        assertNull(read("keep calm and carry on"))
+        assertNull(read("just some text"))
+        assertEquals("com.strava", read("https://www.strava.com/subscribe"))
+        assertEquals("com.picsart.studio", read("Picsart is too expensive now\nhttps://www.reddit.com/r/apps/comments/9/picsart/"))
+    }
+
+    @Test
+    fun releaseLinks_areReadStrictly() {
+        fun read(link: String) = ReleaseLink.read(link)
+        fun github(project: String, tag: String = "", file: String = "") = ReleaseLink(LinkHost.GITHUB, project, tag, file)
+        assertEquals(github("ImranR98/Obtainium"), read("https://github.com/ImranR98/Obtainium"))
+        assertEquals(github("ImranR98/Obtainium"), read("https://github.com/ImranR98/Obtainium.git"))
+        assertEquals(github("ImranR98/Obtainium"), read("https://github.com/ImranR98/Obtainium/releases"))
+        assertEquals(github("ImranR98/Obtainium"), read("https://github.com/ImranR98/Obtainium/releases/latest/?ref=reddit#a"))
+        assertEquals(github("a/b.c", tag = "app/v1.0"), read("https://github.com/a/b.c/releases/tag/app%2Fv1.0"))
+        assertEquals(github("a/b", tag = "v1+2", file = "x-arm64.apk"), read("https://github.com/a/b/releases/download/v1+2/x-arm64.apk"))
+        assertEquals(github("a/b", file = "x.apk"), read("https://github.com/a/b/releases/latest/download/x.apk"))
+        assertEquals(ReleaseLink(LinkHost.CODEBERG, "a/b", tag = "2"), read("https://codeberg.org/a/b/releases/tag/2"))
+        assertEquals(ReleaseLink(LinkHost.GITLAB, "AuroraOSS/AuroraStore"), read("https://gitlab.com/AuroraOSS/AuroraStore/-/releases"))
+        assertEquals(ReleaseLink(LinkHost.GITLAB, "a/sub/b", tag = "4.8"), read("https://gitlab.com/a/sub/b/-/releases/4.8"))
+        assertEquals(ReleaseLink(LinkHost.GITLAB, "a/b"), read("https://gitlab.com/a/b/-/releases/permalink/latest"))
+        assertEquals(ReleaseLink(LinkHost.GITLAB, "a/b", tag = "1", file = "x.apk"), read("https://gitlab.com/a/b/-/releases/1/downloads/x.apk"))
+        val vlc = ReleaseLink(LinkHost.FDROID, "org.videolan.vlc")
+        assertEquals(vlc, read("https://f-droid.org/en/packages/org.videolan.vlc/"))
+        assertEquals(vlc, read("https://f-droid.org/packages/org.videolan.vlc"))
+        val izzy = ReleaseLink(LinkHost.IZZY, "com.looker.droidify")
+        assertEquals(izzy, read("https://apt.izzysoft.de/packages/com.looker.droidify/"))
+        assertEquals(izzy, read("https://apt.izzysoft.de/fdroid/index/apk/com.looker.droidify?repo=main"))
+        for (other in listOf(
+            "", "nonsense", "http://github.com/a/b/releases", "https://github.com/a", "https://github.com/a/b/issues/1",
+            "https://github.com/login/device", "https://github.com/settings/profile", "https://github.com/topics/android", "https://gitlab.com/groups/a",
+            "https://github.com.evil.com/a/b/releases", "https://github.com@evil.com/a/b/releases", "https://github.com:8443/a/b/releases",
+            "https://github.com/a/../releases", "https://github.com/a/b/releases/tag/../../x", "https://github.com/a/b/releases/tag/%2E%2E/x",
+            "https://github.com/a/b/releases/new", "https://gitlab.com/a/b/-/issues/2", "https://gitlab.com/a/b/-/tree/main",
+            "https://f-droid.org/packages/", "https://f-droid.org/en/packages/org.x/../y", "https://apt.izzysoft.de/fdroid/index/info", "https://apt.izzysoft.de",
+        )) assertNull(other, read(other))
+        assertEquals(
+            listOf("https://github.com/a/b/releases/tag/v1", "https://codeberg.org/c/d"),
+            ReleaseLink.findAll("New (https://github.com/a/b/releases/tag/v1), [this](https://codeberg.org/c/d) and https://example.com.").map { it.first },
+        )
+        assertEquals("app/v1%2B2%20x", app.handset.store.data.repo.inAddress("app/v1+2 x"))
+        // Radar has to file the same project under the same name.
+        for (link in listOf(vlc, izzy, github("a/b"), ReleaseLink(LinkHost.GITLAB, "a/sub/b"), ReleaseLink(LinkHost.CODEBERG, "a/b"))) {
+            assertEquals(link.project, RadarRepository.parseSlug(link.source))
+            assertEquals(link.host.name, RadarRepository.detectKind(link.source).name)
+        }
+    }
+
+    @Test
+    fun sharedAlone_seesTheLinkInsideWhatAppsPutAroundIt() {
+        val page = "https://f-droid.org/packages/org.x.notes/"
+        assertEquals(page, ReleaseLink.sharedAlone("Notes X (Simple notes, lists and more) - $page"))
+        assertEquals("org.x.notes", ReleaseLink.read("https://f-droid.org/app/org.x.notes")?.project)
+        val repo = "https://github.com/someone/Cool-App"
+        assertEquals(repo, ReleaseLink.sharedAlone(repo))
+        assertEquals(repo, ReleaseLink.sharedAlone("someone/cool-app: Does things, fast\n$repo"))
+        // Posts are still read for the other apps they name.
+        assertNull(ReleaseLink.sharedAlone("I use NewPipe, Seal and this one $repo"))
+        assertNull(ReleaseLink.sharedAlone("$repo and $page"))
+        assertNull(ReleaseLink.sharedAlone("x".repeat(201) + " " + page))
+        assertNull(ReleaseLink.sharedAlone("https://example.com/a"))
+    }
+
+    @Test
+    fun sharedAlone_takesOneLinkSaidTwice() {
+        val repo = "https://github.com/someone/cool-app"
+        assertEquals(repo, ReleaseLink.sharedAlone("$repo\nGitHub - someone/cool-app: Does things\n$repo"))
+        assertTrue(ReleaseLink.read("$repo/releases/latest")!!.isWhole)
+        assertFalse(ReleaseLink.read("$repo/releases/tag/v1")!!.isWhole)
+    }
+
+    private val keyA = "a".repeat(64)
+    private val keyB = "b".repeat(64)
+    private fun fileApp(pkg: String, name: String, version: String = "1.0", key: String = keyA) = app.handset.store.data.repo.FileApp(pkg, name, version, setOf(key))
+
+    @Test
+    fun sideloaded_matchesOnlyFilesSignedWithTheSameKey() {
+        val known = listOf(
+            "org.same\tz\t1.2\t${keyA.take(12)}\tme/same",
+            // F-Droid's own key cannot update a copy that came from the project.
+            "org.other\tf\t2.0\t${keyB.take(12)}\tme/other",
+            "org.current\tf\t1.0\t${keyB.take(12)},${keyA.take(12)}\t",
+        )
+        val apps = listOf(fileApp("org.current", "Current"), fileApp("org.same", "Same"), fileApp("org.other", "Other"), fileApp("org.none", "None"), fileApp("org.listed", "Listed"))
+        val report = app.handset.store.data.repo.Sideloaded.match(apps, setOf("org.listed"), known.asSequence())
+        assertEquals(listOf("https://apt.izzysoft.de/packages/org.same" to true, "https://f-droid.org/packages/org.current" to false), report.sources.map { it.url to it.hasUpdate })
+        assertEquals(listOf("org.none" to "", "org.other" to "me/other"), report.unknown.map { it.first.packageName to it.second })
+        assertEquals(listOf("org.listed"), report.inStore.map { it.packageName })
+        assertEquals(setOf("org.other"), app.handset.store.data.repo.Sideloaded.packagesOf("Me/Other", known.asSequence()))
+        // A renamed project is still the same app.
+        val renamed = fakeApp("a", "A", "a.b", UpgradeCategory.OPEN_SOURCE).copy(repoSlug = "me/old", downloadUrl = "https://github.com/me/new/releases/download/1/a.apk")
+        assertEquals("a", ReleaseLink.read("https://github.com/Me/New")?.listedIn(listOf(renamed))?.id)
+        assertNull(ReleaseLink.read("https://github.com/me/ne")?.listedIn(listOf(renamed)))
+        // The list shipped with the app can be read.
+        val shipped = java.io.File("src/main/assets/known_apps.txt").readLines()
+        assertTrue(shipped.size > 4000 && shipped.all { it.count { c -> c == '\t' } == 4 })
+    }
+
+    @Test
+    fun sideloaded_takesAGithubProjectOnlyWithTheSameKey() = kotlinx.coroutines.runBlocking {
+        fun repo(path: String, stars: Int) = app.handset.store.data.repo.WebApp(path.substringAfter('/'), "", "", "https://github.com/$path", stars)
+        val apps = listOf(fileApp("com.openvuture.palvera", "Palvera") to "", fileApp("x.y", "Borealis!") to "", fileApp("io.github.me.tool", "Tool") to "")
+        val asked = mutableListOf<String>()
+        val answers = java.util.concurrent.ConcurrentHashMap<String, app.handset.store.data.repo.Lookup>()
+        app.handset.store.data.repo.Sideloaded.onGithub(
+            apps = apps,
+            newest = { "2.0" to "$it/a.apk" },
+            signersOf = { if ("open-vuture" in it || "/me/tool" in it) setOf(keyA) else setOf(keyB) },
+            search = { asked += it; listOf(repo("big/palvera", 900), repo("open-vuture/palvera", 3), repo("other/borealis", 5)) },
+            onAnswer = { file, answer -> answers[file.packageName] = answer },
+        )
+        assertEquals(listOf("\"Palvera\" OR \"Borealis\" OR \"Tool\" in:name"), asked)
+        assertEquals(mapOf("com.openvuture.palvera" to "https://github.com/open-vuture/palvera", "io.github.me.tool" to "https://github.com/me/tool"), answers.mapNotNull { (pkg, answer) -> (answer as? app.handset.store.data.repo.Lookup.Found)?.let { pkg to it.source.url } }.toMap())
+        assertEquals(app.handset.store.data.repo.Lookup.None, answers["x.y"])
+        // GitHub refusing to answer is not the same as finding nothing.
+        app.handset.store.data.repo.Sideloaded.onGithub(
+            apps = apps,
+            newest = { if ("palvera" in it) error("HTTP 429") else null },
+            signersOf = { emptySet() },
+            search = { listOf(repo("big/palvera", 900), repo("other/borealis", 5)) },
+            onAnswer = { file, answer -> answers[file.packageName] = answer },
+        )
+        assertEquals(app.handset.store.data.repo.Lookup.Unreached, answers["com.openvuture.palvera"])
+        assertEquals(app.handset.store.data.repo.Lookup.None, answers["x.y"])
+        val page = """<a href="/a/b/releases/download/v2%2B1/b-arm64.apk">b</a><a href="/a/b/releases/download/v2%2B1/b-arm64.apk">b</a><a href="/a/b/archive/v2.zip">x</a>"""
+        assertEquals(listOf("https://github.com/a/b/releases/download/v2%2B1/b-arm64.apk"), app.handset.store.data.repo.GithubPage.files(page).map { it.url })
+    }
+
+    @Test
+    fun sideloaded_asksInFewSearches() {
+        val apps = (1..13).map { fileApp("a.b$it", "Application $it") } + fileApp("a.short", "X")
+        val asked = app.handset.store.data.repo.Sideloaded.questions(apps)
+        assertEquals(4, asked.size)
+        assertEquals(apps.size, asked.sumOf { it.second.size })
+        assertTrue(asked.all { it.first.length <= 256 && it.first.split(" OR ").size <= 6 })
+        assertEquals("", asked.last().first)
+    }
+
+    @Test
+    fun updateSource_keepsToTheKeyOnThePhone() {
+        val piko = fakeApp("twitter-morphe", "X Morphe", "com.twitter.android", UpgradeCategory.OPEN_SOURCE, TrustTier.UNOFFICIAL)
+        val reseam = piko.copy(id = "twitter-reseam")
+        val book = TrustBook(sequenceOf("twitter-morphe\t\t${keyA.take(12)}\tb", "twitter-reseam\t\t${keyB.take(12)}\tbc", "damaged line"))
+        val builds = listOf(reseam, piko)
+        fun pick(chosen: String?, phone: Set<String>) = updateSource(builds, chosen) { book.fits(it, phone) }?.id
+        // A copy signed by Morphe is never offered the other maker's file, not even when that one was picked.
+        assertEquals("twitter-morphe", pick(null, setOf(keyA)))
+        assertEquals("twitter-morphe", pick("twitter-reseam", setOf(keyA)))
+        assertEquals("twitter-reseam", pick(null, setOf(keyB)))
+        assertNull(pick(null, setOf("c".repeat(64))))
+        // With nothing known about the copy, the picked one counts.
+        assertEquals("twitter-morphe", pick("twitter-morphe", emptySet()))
+    }
+
+    @Test
+    fun trust_saysOnlyWhatWasChecked() {
+        val official = fakeApp("a", "A", "a.b", UpgradeCategory.OPEN_SOURCE).copy(downloadUrl = "https://github.com/a/b/releases/download/1/a.apk")
+        assertEquals(listOf("GitHub", "Official"), badgeWords(official, null))
+        val clean = Trust(setOf("x"), signerOnRecord = true, noAds = true, noTrackers = true, adsBlocked = false, trackersBlocked = false)
+        assertEquals(listOf("GitHub", "Official", "No ads", "No trackers"), badgeWords(official, clean))
+        assertEquals(listOf("GitHub", "Community"), badgeWords(official.copy(summary = "A fork of Mihon"), null))
+        val patched = official.copy(id = "a-morphe", trustTier = TrustTier.UNOFFICIAL, author = "A (Piko)")
+        assertEquals(listOf("Morphe", "By Piko", "Ads blocked"), badgeWords(patched, clean.copy(noAds = false, noTrackers = false, adsBlocked = true)))
+        // The list shipped with the app can be read, and nearly every build has its signer.
+        val shipped = java.io.File("src/main/assets/trust.txt").readLines().map { it.split('\t') }
+        assertTrue(shipped.size > 1200 && shipped.all { it.size == 4 })
+        assertTrue(shipped.count { it[2].isNotEmpty() } > shipped.size * 9 / 10)
+    }
+
+    @Test
+    fun feedbackMessage_carriesTopicAndCredit() {
+        assertEquals("[Design] Bigger icons", feedbackMessage("Design", " Bigger icons ", "  "))
+        assertEquals("[New app] Tool\nCredit: sam", feedbackMessage("New app", "Tool", " sam "))
+    }
+
+    @Test
+    fun apkSigners_readsTheCertificateFromTheSigningBlock() {
+        fun little(size: Int) = java.nio.ByteBuffer.allocate(size).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        fun sized(vararg parts: ByteArray) = parts.fold(ByteArray(0)) { all, part -> all + little(4).putInt(part.size).array() + part }
+        fun numbered(id: Int, body: ByteArray) = little(12).putLong(4L + body.size).putInt(id).array() + body
+        val certificate = "certificate".encodeToByteArray()
+        val signed = sized(ByteArray(9), sized(certificate), ByteArray(0))
+        val block = numbered(0x42726577, ByteArray(30)) + numbered(0x7109871a, sized(sized(sized(signed, ByteArray(5), ByteArray(7)))))
+        val wanted = java.security.MessageDigest.getInstance("SHA-256").digest(certificate).joinToString("") { "%02x".format(it) }
+        assertEquals(setOf(wanted), app.handset.store.engine.ApkSigners.inBlock(block))
+        assertEquals(emptySet<String>(), app.handset.store.engine.ApkSigners.inBlock(ByteArray(40)))
+        val end = little(22).putInt(0x06054b50).apply { putInt(16, 1234) }.array()
+        assertEquals(1234L, app.handset.store.engine.ApkSigners.directoryStart(ByteArray(50) + end))
+        // A whole file, once small enough for one read and once with a block that starts before the first one.
+        for ((contents, extra) in listOf(500 to 0, 90_000 to 40_000)) {
+            val parts = numbered(0x42726577, ByteArray(extra)) + block
+            val length = parts.size + 24L
+            val signedBlock = little(8).putLong(length).array() + parts + little(8).putLong(length).array() + "APK Sig Block 42".encodeToByteArray()
+            val directory = contents + signedBlock.size
+            val listing = ByteArray(if (extra == 0) 100 else 60_000)
+            val file = ByteArray(contents) + signedBlock + listing + little(22).putInt(0x06054b50).apply { putInt(16, directory) }.array()
+            val read = app.handset.store.engine.ApkSigners.read(file.size.toLong()) { first, last -> file.copyOfRange(first.toInt(), last.toInt() + 1) }
+            assertEquals(setOf(wanted), read)
+        }
+    }
+
+    @Test
+    fun fdroidRecipe_namesTheBuildForThisPhone() {
+        val pages = app.handset.store.data.remote.FdroidPage
+        fun recipe(vararg builds: Pair<String, String>, version: String = "2.0") =
+            "AutoName: X\n\nBuilds:\n" + builds.withIndex().joinToString("\n") { (n, b) -> "  - versionName: ${b.first}\n    versionCode: ${n + 1}\n    build: ${b.second}\n" } +
+                "\nCurrentVersion: $version\nCurrentVersionCode: 9\n# arm64 x86\n"
+        fun newest(text: String, cpus: List<String>) = pages.newestBuilds(text, cpus).firstOrNull()?.takeIf { it.version == "2.0" }
+        val one = newest(recipe("1.0" to "a", "'2.0'" to "b", "3.0-beta" to "c"), listOf("arm64-v8a"))!!
+        assertEquals(listOf("X", "2.0", "2", "universal"), listOf(one.app, one.version, one.code, one.cpu))
+        val split = recipe("2.0" to "include armeabi-v7a", "2.0" to "--target-platform=android-arm64", "2.0" to "x86", "2.0" to "x86_64")
+        assertEquals("2" to "arm64-v8a", newest(split, listOf("arm64-v8a", "armeabi-v7a"))!!.let { it.code to it.cpu })
+        assertEquals("1", newest(split, listOf("armeabi-v7a"))?.code)
+        assertEquals("4", newest(split, listOf("x86_64"))?.code)
+        // The current version may not be published yet, so the one before it is known too. Betas are not.
+        val history = recipe("1.0" to "a", "1.9" to "b", "2.0-rc1" to "c", "2.0" to "d", "2.1" to "e")
+        assertEquals(listOf("4", "2", "1"), pages.newestBuilds(history, listOf("arm64-v8a")).map { it.code })
+        // Unclear or missing builds are left to F-Droid's own page.
+        assertNull(newest(recipe("2.0" to "a", "2.0" to "b"), listOf("arm64-v8a")))
+        assertNull(newest(recipe("1.0" to "a"), listOf("arm64-v8a")))
+        assertNull(newest(recipe("2.0" to "x86_64"), listOf("arm64-v8a")))
+        assertNull(newest(recipe("2.0" to "a\n    disable: broken"), listOf("arm64-v8a")))
+        assertEquals("https://mirror.fcix.net/fdroid/repo/a_1.apk", pages.mirrorOf("https://f-droid.org/repo/a_1.apk"))
+        assertEquals("", pages.mirrorOf("https://github.com/a/b/releases/download/1/a.apk"))
+    }
+
+    @Test
+    fun firstAnswer_doesNotWaitForASlowSite() = kotlinx.coroutines.runBlocking {
+        val pages = app.handset.store.data.remote.FdroidPage
+        suspend fun slow(): String { kotlinx.coroutines.delay(5_000); return "page" }
+        val started = System.currentTimeMillis()
+        assertEquals("data", pages.firstAnswer(50, { slow() }, { "data" }))
+        assertEquals("data", pages.firstAnswer(50, { error("502") }, { "data" }))
+        var asked = false
+        assertEquals("page", pages.firstAnswer(500, { "page" }, { asked = true; "data" }))
+        assertNull(pages.firstAnswer<String>(500, { null }, { asked = true; "data" }))
+        assertTrue(!asked)
+        assertEquals("late", pages.firstAnswer(20, { kotlinx.coroutines.delay(100); "late" }, { null }))
+        assertEquals("502", runCatching { pages.firstAnswer<String>(20, { error("502") }, { error("404") }) }.exceptionOrNull()?.message)
+        assertTrue(System.currentTimeMillis() - started < 3_000)
+    }
+
+    @Test
+    fun appsInText_findsWhatACommentRecommends() {
+        val apps = HttpClientProvider.json.decodeFromString<List<CatalogAppRecord>>(java.io.File("src/main/assets/catalog.json").readText()).map {
+            val tier = if (it.id.endsWith("-morphe") || it.id.endsWith("-reseam")) TrustTier.UNOFFICIAL else TrustTier.VERIFIED_SOURCE
+            fakeApp(it.id, it.name, it.packageName, UpgradeCategory.OPEN_SOURCE, tier).copy(stars = it.stars, repoSlug = it.repo, downloadUrl = it.downloadUrl)
+        }
+        fun find(text: String) = app.handset.store.data.repo.AppsInText.find(text, apps)
+        fun names(text: String) = find(text).map { it.app?.name ?: it.link?.project }
+        val thread = names("My setup: newpipe for videos, Kvaesitso as launcher, Aegis for 2FA and Seal to download.")
+        assertEquals(thread.toString(), 4, thread.size)
+        assertEquals("NewPipe", thread[0])
+        val links = find(
+            "- [NewPipe](https://github.com/TeamNewPipe/NewPipe)\n- https://f-droid.org/packages/org.videolan.vlc/ (VLC)\n" +
+                "- https://codeberg.org/nobody/unheard-of/releases\n- https://play.google.com/store/apps/details?id=org.thoughtcrime.securesms",
+        )
+        assertEquals(listOf("org.schabi.newpipe", "org.videolan.vlc", null, "org.thoughtcrime.securesms"), links.map { it.app?.packageName })
+        assertEquals("nobody/unheard-of", links[2].link?.project)
+        // AntennaPod's own releases hold no APK, so its F-Droid page stands in. A stranger's project of that name gets nothing.
+        val onFdroid = apps.map { app -> if (app.id == "antennapod") app.copy(author = "AntennaPod") else app }
+        assertEquals("de.danoeh.antennapod", ReleaseLink.read("https://github.com/AntennaPod/AntennaPod/releases")?.onFdroid(onFdroid)?.project)
+        assertNull(ReleaseLink.read("https://github.com/someone/AntennaPod")?.onFdroid(onFdroid))
+        assertNull(ReleaseLink.read("https://github.com/AntennaPod/AntennaPod/releases/tag/3.1")?.onFdroid(onFdroid))
+        // Plain talk about music, notes and files names no app.
+        assertEquals(emptyList<String>(), names("Music and Notes sync fine. My Files are in the Gallery, just seal the box, no signal here. Next, Package it. Grace. I keep Weather and Camera."))
+        assertEquals(emptyList<String>(), names(""))
+        assertTrue(find("CamScanner and Spotify are full of ads").isEmpty())
+        val start = System.nanoTime()
+        find("some long comment about nothing in particular ".repeat(440))
+        assertTrue((System.nanoTime() - start) / 1_000_000 < 2_000)
+    }
+
+    @Test
+    fun fdroidPage_givesTheFileForThisProcessor() {
+        fun version(name: String, code: Int, cpus: List<String>, suggested: Boolean = false) =
+            """<li class="package-version"><b>Version $name</b> ($code)${if (suggested) "<span class=\"suggested-badge\">" else ""}""" +
+                cpus.joinToString("") { """<code class="package-nativecode">$it</code>""" } +
+                """<a href="https://f-droid.org/repo/org.x_$code.apk"> Download APK </a></b> 47 MiB</li>"""
+        val head = """<meta property="og:title" content="X &amp; Y | F-Droid - Free"><div class="new-in-version">New in version 2</div><div dir="auto">Faster<br>- Fixed &lt;b&gt;</div>"""
+        val split = head + version("3-beta", 40, emptyList()) + version("2", 34, listOf("x86_64"), suggested = true) +
+            version("2", 33, listOf("armeabi-v7a")) + version("2", 32, listOf("arm64-v8a")) + version("1", 20, emptyList())
+        fun pick(page: String, vararg cpus: String) = app.handset.store.data.remote.FdroidPage.parse(page, cpus.toList())
+        val arm = pick(split, "arm64-v8a", "armeabi-v7a", "armeabi")!!
+        assertEquals("https://f-droid.org/repo/org.x_32.apk", arm.file.downloadUrl)
+        assertEquals(listOf("X & Y", "47 MB", "2", "arm64-v8a"), listOf(arm.name, arm.sizeLabel, arm.file.versionTag, arm.file.abiMatch))
+        assertTrue(arm.news, arm.news.startsWith("Faster\nFixed"))
+        assertEquals("org.x_33.apk", pick(split, "armeabi-v7a")?.file?.assetName)
+        // Nothing of version 2 runs here, so the newest version that does.
+        assertEquals("org.x_20.apk", pick(split, "riscv64")?.file?.assetName)
+        assertNull(pick(head + version("2", 34, listOf("x86_64"), suggested = true), "arm64-v8a"))
+        assertNull(pick("", "arm64-v8a"))
+        val izzy = """<META property="og:image" content="/fdroid/repo/org.x/icon.png" /><h2>Droid-ify</h2><div class="whatsnew"><p><b>WhatsNew:</b></p><p>Fixed:<br />
+            |- Root</p></div>""".trimMargin() + listOf("2" to "x86_64", "2" to "arm64-v8a", "1" to "").withIndex().joinToString("") { (n, v) ->
+            """<h4 class='toggle' toggle='pkg$n'>Version ${v.first} (2026-09-13)</h4><li>ABIs: ${v.second}</li><a class='paddedlink' href='/fdroid/repo/org.x_$n.apk'>Download</a>"""
+        }
+        val found = app.handset.store.data.remote.FdroidPage.parseIzzy(izzy, listOf("arm64-v8a"))!!
+        assertEquals(listOf("Droid-ify", "2", "https://apt.izzysoft.de/fdroid/repo/org.x_1.apk"), listOf(found.name, found.file.versionTag, found.file.downloadUrl))
+        assertEquals("https://apt.izzysoft.de/fdroid/repo/org.x/icon.png", found.icon)
+        assertEquals("Fixed:\nRoot", found.news)
+    }
+
+    @Test
+    fun swaps_putThePatchedCopyAndOurPicksFirst() {
+        val scan = swapFinder.find(shared("com.intsig.camscanner", "CamScanner"), swapApps)
+        assertEquals(listOf("camscanner-morphe"), scan.patched.map { it.id })
+        assertEquals("oss-documentscanner", scan.others.first().id)
+        // Reseam copies stay in the store, but a swap never offers one.
+        val reseam = swapApps.filter { it.id.endsWith("-reseam") }
+        assertTrue(reseam.isNotEmpty())
+        assertTrue(reseam.none { app -> swapFinder.find(shared(app.packageName, app.name.substringBefore(" (")), swapApps).let { app in it.patched + it.others || app == it.listed } })
+        val music = swapFinder.find(shared("com.spotify.music", "Spotify: Music and Podcasts", "MUSIC_AND_AUDIO"), swapApps)
+        assertTrue(music.others.any { it.id == "bitchord" } || swapFinder.jobOf("bitchord", "BitChord", "A modern YouTube music client")?.job == "Music streaming")
+        // An app we have never heard of is placed by what Play says about it.
+        val unknown = swapFinder.find(shared("x.scan", "Super Scan", "PRODUCTIVITY", "Scan any document to PDF in seconds"), swapApps)
+        assertEquals("Document scanner", unknown.job?.job)
+        // Any calculator is matched by its name, whoever made it.
+        for (app in listOf(shared("com.google.android.calculator", "Calculator", "TOOLS"), shared("x.calc", "CALCU™ Stylish Calculator", "TOOLS"))) {
+            assertEquals(listOf("opencalc", "fossify-calculator-beta"), swapFinder.find(app, swapApps).others.take(2).map { it.id })
+        }
+        assertEquals("Private photo vault", swapFinder.jobFor(shared("x.lock", "Calculator Lock - Hide Photos", "TOOLS"))?.job)
+        assertEquals("PDF reader", swapFinder.read("pdf", swapApps)?.name)
+        assertNull(swapFinder.jobFor(shared("x.kids", "Kids Calculator Math Game", "GAME_EDUCATIONAL")))
+        // Nothing in common at all gives an honest empty answer.
+        assertTrue(swapFinder.find(shared("x.y", "Zzyx", "GAME_CASUAL", "Zzyx qwerty"), swapApps).isEmpty)
+        // An app that is already open source is offered itself.
+        assertEquals("signal-android", swapFinder.find(shared("org.thoughtcrime.securesms", "Signal"), swapApps).listed?.id)
+    }
+
+    private fun newApp(name: String, about: String) =
+        fakeApp("new", name, "x.new", UpgradeCategory.OPEN_SOURCE, TrustTier.VERIFIED_SOURCE).copy(summary = about)
+
+    @Test
+    fun savingsCard_oneStyleForEveryApp() {
+        val str = app.handset.store.data.model.HandsetStrings()
+        fun card(cost: app.handset.store.data.repo.SavingsQuote?, original: app.handset.store.data.repo.Original?, trackers: Int?, patched: Boolean = false, blocks: BlockList? = null) =
+            app.handset.store.ui.screens.savingOf(str, cost, original, trackers, patched, blocks)
+        // Without a checked plan there is no money on the card, however much the other app sells.
+        val evernote = requireNotNull(swapFinder.original("com.evernote"))
+        val notes = requireNotNull(card(null, evernote, 5))
+        assertNull(notes.amount)
+        assertEquals("INSTEAD OF EVERNOTE", notes.title)
+        assertEquals(listOf("Ads gone", "5 trackers gone", "Data sharing gone"), listOf(notes.big) + notes.chips)
+        val yearly = app.handset.store.data.repo.SavingsQuote(1490.0, "", false, "YouTube Premium")
+        val paid = requireNotNull(card(yearly, null, null))
+        assertEquals(listOf("YOU SAVE", "%s a year"), listOf(paid.title, paid.big))
+        assertTrue(paid.line, "YouTube Premium" in paid.line)
+        // A patched copy says only what its own patches do.
+        val blocks = BlockList(ads = listOf("a", "b"), trackers = listOf("c"), extras = listOf("Downloads"), more = 4)
+        val free = requireNotNull(card(null, evernote, 5, true, blocks))
+        assertNull(free.amount)
+        assertEquals("BUILT IN", free.title)
+        assertEquals(listOf("Ads gone", "Tracking blocked", "Downloads", "4 more changes"), listOf(free.big) + free.chips)
+        assertNull(card(null, evernote, 5, patched = true))
+        assertNull(card(null, null, null))
+        // Every Reseam copy in the store has something to show.
+        val shipped = HttpClientProvider.json.decodeFromString<Map<String, BlockList>>(java.io.File("src/main/assets/blocks.json").readText())
+        assertEquals(emptyList<String>(), swapApps.map { it.id }.filter { it.endsWith("-reseam") && it !in shipped })
+    }
+
+    private val shippedPrices by lazy {
+        HttpClientProvider.json.decodeFromString<Map<String, PriceEntry>>(java.io.File("src/main/assets/prices.json").readText())
+    }
+
+    @Test
+    fun prices_areClaimedOnlyByAppsThatReplaceThePlan() {
+        val ids = swapApps.mapTo(HashSet()) { it.id }
+        assertEquals(emptyList<String>(), shippedPrices.values.flatMap { it.saves }.filter { it !in ids })
+        assertEquals(emptyList<String>(), shippedPrices.filterValues { it.app.isEmpty() || it.currencies.isEmpty() }.keys.toList())
+        val paid = shippedPrices.values.flatMapTo(HashSet()) { it.saves }
+        // None of these gives what a paid plan sells, so none may show money.
+        for (id in listOf("image-toolbox", "kodi", "instagram-morphe", "instagram-reseam", "jellyfin-android", "termux", "ente-photos", "signal-android", "fossify-contacts")) {
+            assertFalse(id, id in paid)
+        }
+        assertEquals(listOf("adguard"), shippedPrices.filterValues { "rethink-app" in it.saves }.keys.toList())
+        // Wrong originals must not come back either.
+        fun insteadOf(id: String) = swapApps.first { it.id == id }.let { swapFinder.originalOf(it, swapFinder.jobOf(it.id, it.name, it.summary))?.first }
+        assertNull(insteadOf("image-toolbox"))
+        assertFalse("com.whatsapp" == insteadOf("rethink-app"))
+    }
+
+    @Test
+    fun receipt_pricesALineOnlyForAnAppThatReplacesThePlan() {
+        fun one(id: String, key: String?) = fakeApp(id, id, "x.$id", UpgradeCategory.SUBSCRIPTIONS_MEDIA, savingsKey = key)
+        val apps = listOf(one("newpipe", "youtube"), one("metrolist", "yt_music"), one("spotube", "spotify"), one("image-toolbox", null))
+        val receipt = ReceiptEngine.buildFromPlanApps(apps, shippedPrices, emptyMap(), "INR", includeUnofficial = true)
+        // YouTube Premium includes music, so three music plans are not added up.
+        assertEquals(139.0 * 12, receipt.totalSavedYearly, 0.01)
+        assertEquals(2, receipt.lines.count { it.payoffText == "COUNTED ONCE" })
+        assertNull(receipt.lines.first { it.appId == "image-toolbox" }.yearlySavings)
+    }
+
+    @Test
+    fun jobs_onlyNameAppsAndPricesThatExist() {
+        val jobs = HttpClientProvider.json.decodeFromString<List<app.handset.store.data.repo.SwapJob>>(java.io.File("src/main/assets/jobs.json").readText())
+        val ids = swapApps.mapTo(HashSet()) { it.id }
+        assertEquals(emptyList<String>(), jobs.flatMap { it.best + it.skip + it.partly }.filter { it !in ids })
+        assertEquals("VPN", swapFinder.jobOf("nymvpn", "NymVPN", "Email-free VPN app")?.job)
+        assertEquals(jobs.size, jobs.map { it.job }.toSet().size)
+        // An app nobody has listed yet gets its place from its own words.
+        assertEquals("com.spotify.music", swapFinder.originalOf(newApp("New Tunes", "Free music streaming from YouTube Music"), swapFinder.jobOf("new", "New Tunes", "Free music streaming from YouTube Music"))?.first)
+        assertEquals("com.intsig.camscanner", swapFinder.originalOf(swapApps.first { it.id == "camscanner-morphe" }, null)?.first)
+    }
+
+    @Test
+    fun playPage_givesOnlyWhatItSays() {
+        val page = """<meta property="og:title" content="Strava: Run, Bike &amp; Walk - Apps on Google Play"><meta itemprop="description" content="Track runs">""" +
+            """{"applicationCategory":"HEALTH_AND_FITNESS"} ["₹149.00 - ₹14,000.00 per item"] <span>Contains ads</span><span>In-app purchases</span> This app may share these data types with third parties"""
+        val strava = app.handset.store.data.remote.PlayPage.parse("com.strava", page)!!
+        assertEquals(listOf("Strava: Run, Bike & Walk", "HEALTH_AND_FITNESS"), listOf(strava.name, strava.genre))
+        assertTrue(strava.ads && strava.sharesData)
+        assertNull(app.handset.store.data.remote.PlayPage.parse("x", "<html>Not found</html>"))
+    }
+
+    @Test
+    fun missingMicroG_isOfferedOnlyWhenThatExactOneIsMissing() {
+        val photos = fakeApp("photos", "Photos", "a.photos", UpgradeCategory.PRIVACY, TrustTier.UNOFFICIAL).copy(needs = "app.revanced.android.gms")
+        val seven = fakeApp("microg-7", "MicroG 7.6", "app.revanced.android.gms", UpgradeCategory.OPEN_SOURCE, TrustTier.VERIFIED_SOURCE)
+        val eight = fakeApp("microg-re", "MicroG-RE", "app.morphe.android.gms", UpgradeCategory.OPEN_SOURCE, TrustTier.VERIFIED_SOURCE)
+        val listed = listOf(photos, eight, seven)
+        assertEquals("microg-7", app.handset.store.engine.missingHelper(photos, listed, setOf("app.morphe.android.gms"))?.id)
+        assertNull(app.handset.store.engine.missingHelper(photos, listed, setOf("app.revanced.android.gms")))
+        assertNull(app.handset.store.engine.missingHelper(photos.copy(needs = ""), listed, emptySet()))
+    }
+
+    @Test
+    fun releaseNotes_loseTheirMarkup() {
+        val notes = app.handset.store.data.repo.readableNotes(
+            "## Fixed\n* **Login** works again ([#12](https://x.y/12)) (a1b2c3d4)\nAnko 43721177 defaced\n![shot](https://x.y/a.png)\n<br>\n**Full Changelog**: https://x.y\nhttps://x.y",
+        )
+        assertEquals("Fixed\nLogin works again (#12)\nAnko 43721177 defaced", notes.replace(Regex(" +\n"), "\n").trim())
+    }
+
+    @Test
+    fun releaseNotes_areReadFromTheFeedAndTheChangelog() {
+        fun entry(tag: String, html: String) = "<entry><link href=\"https://github.com/a/b/releases/tag/$tag\"/><content type=\"html\">$html</content></entry>"
+        val feed = "<feed>" + entry("v1.2.3", "&lt;h2&gt;New&lt;/h2&gt;&lt;ul&gt;&lt;li&gt;Cats &amp;amp; dogs&lt;/li&gt;&lt;/ul&gt;") + entry("v1.2", "&lt;p&gt;Old&lt;/p&gt;") + entry("v1", "No content.")
+        assertEquals("New\nCats & dogs", app.handset.store.data.repo.feedNotes(feed, "", "Latest"))
+        assertEquals("Old", app.handset.store.data.repo.feedNotes(feed, "", "1.2"))
+        assertEquals("", app.handset.store.data.repo.feedNotes(feed, "v1", "1.2"))
+        assertEquals("", app.handset.store.data.repo.feedNotes("<feed></feed>", "", "1"))
+        val log = "# Changelog\n\n## Unreleased\n- Soon\n\n## [2.0] - 2026-01-01\n### Added\n- Maps\n\n## 1.9\n- Fixes\n"
+        assertEquals("Fixes", app.handset.store.data.repo.changelogNotes(log, "1.9"))
+        assertEquals("", app.handset.store.data.repo.changelogNotes("Nothing here", "1.9"))
+    }
+
+    @Test
+    fun forgeCard_prefersTheOpenBuild() {
+        fun order(project: String, vararg files: String) = files.sortedBy { CatalogRepository.flavorRank(it, project) }
+        assertEquals("app-foss-arm64.apk", order("app", "app-gplay-universal.apk", "app-arm64.apk", "app-foss-arm64.apk").first())
+        assertEquals("Molly-FOSS.apk", order("Molly", "Molly-gms.apk", "Molly-FOSS.apk").first())
+        assertEquals(listOf("x-arm64.apk", "x-fdroid.apk", "x-play-release.apk"), order("x", "x-play-release.apk", "x-fdroid.apk", "x-arm64.apk"))
+        // The project's own name says nothing about the build.
+        assertEquals(1, CatalogRepository.flavorRank("GooglePlayTool-1.0.apk", "GooglePlayTool"))
+    }
+
+    @Test
+    fun installOrder_startsWithWhatIsMissing() {
+        fun app(id: String, pkg: String, needs: String = "") =
+            fakeApp(id, id, pkg, UpgradeCategory.OPEN_SOURCE, TrustTier.VERIFIED_SOURCE).copy(needs = needs)
+        val microg = app("microg", "app.gms")
+        val apps = listOf(app("notes", "a"), app("youtube", "b", needs = "app.gms"), app("music", "c", needs = "app.gms"))
+        fun order(installed: Set<String>, picked: List<HandsetAppItem> = apps) =
+            app.handset.store.engine.withHelpersFirst(picked, apps + microg, installed).map { it.id }
+        assertEquals(listOf("microg", "notes", "youtube", "music"), order(emptySet()))
+        assertEquals(listOf("notes", "youtube", "music"), order(setOf("app.gms")))
+        assertEquals(listOf("microg", "notes", "youtube", "music"), order(emptySet(), apps + microg))
+    }
+
+    @Test
+    fun projectLink_namesTheRightSite() {
+        val app = fakeApp("a", "A", "a", UpgradeCategory.OPEN_SOURCE, TrustTier.VERIFIED_SOURCE).copy(repoSlug = "comaps/comaps", downloadUrl = "#")
+        assertEquals("https://github.com/comaps/comaps", app.projectUrl)
+        assertEquals("https://codeberg.org/comaps/comaps", app.copy(downloadUrl = "https://codeberg.org/comaps/comaps/x.apk").projectUrl)
+        // Files on the maker's own server say nothing about the project.
+        assertEquals("https://gitlab.com/CoMaps/comaps", app.copy(page = "https://gitlab.com/CoMaps/comaps", downloadUrl = "https://files.example.org/x.apk").projectUrl)
+        assertEquals("https://github.com/comaps/comaps", app.copy(page = "https://example.org/").projectUrl)
+        assertEquals("", app.copy(repoSlug = "").projectUrl)
+    }
+
+    @Test
+    fun redditShare_isSeenAsALinkWithoutWords() {
+        val text = app.handset.store.data.repo.AppsInText
+        listOf(
+            "https://www.reddit.com/r/androidapps/s/AbC123", "Best apps?\nhttps://reddit.com/r/a/comments/1abc/title/xyz/?utm_source=share",
+            "https://redd.it/1abc",
+        ).forEach { assertTrue(it, text.isFromReddit(it)) }
+        listOf("NewPipe and Aegis", "https://notreddit.com/r/a", "https://github.com/a/reddit.com").forEach { assertFalse(it, text.isFromReddit(it)) }
+        val copied = text.withoutReddit("Try NewPipe, see https://www.reddit.com/r/a/s/x and https://github.com/a/b")
+        assertFalse(text.isFromReddit(copied))
+        assertTrue("NewPipe" in copied && "https://github.com/a/b" in copied)
+    }
+
+    @Test
+    fun redditAddress_namesThePostOrTheComment() {
+        val reddit = app.handset.store.data.repo.RedditThread
+        fun of(url: String) = reddit.address(url)?.let { it.path to it.comment }
+        assertEquals("/r/fossdroid/comments/1abc/best_apps" to "", of("https://www.reddit.com/r/fossdroid/comments/1abc/best_apps/?utm_source=share&share_id=x"))
+        assertEquals("/r/fossdroid/comments/1abc/best_apps/k9xyz" to "k9xyz", of("https://old.reddit.com/r/fossdroid/comments/1abc/best_apps/k9xyz/"))
+        assertEquals("/r/fossdroid/comments/1abc/comment/k9xyz" to "k9xyz", of("https://www.reddit.com/r/fossdroid/comments/1abc/comment/k9xyz/"))
+        assertEquals("/comments/1abc" to "", of("https://redd.it/1abc"))
+        listOf(
+            "https://www.reddit.com/r/fossdroid/s/AbC123", "https://www.reddit.com/r/fossdroid/", "https://i.redd.it/pic.png",
+            "https://reddit.com.example.org/r/a/comments/1abc/x/", "https://example.org/comments/1abc", "not a link",
+        ).forEach { assertNull(it, of(it)) }
+    }
+
+    @Test
+    fun redditPage_givesOnlyTheWordsThatWereShared() {
+        val reddit = app.handset.store.data.repo.RedditThread
+        fun comment(id: String, body: String, replies: String = "\"\"") = """{"kind":"t1","data":{"id":"$id","body":"$body","replies":$replies}}"""
+        fun listing(vararg items: String) = """{"kind":"Listing","data":{"children":[${items.joinToString(",")}]}}"""
+        val post = """{"kind":"t3","data":{"id":"1abc","title":"Best apps?","selftext":"I use Aegis","url":"https://www.reddit.com/r/a/comments/1abc/x/"}}"""
+        val meant = comment("two", "[Seal](https://github.com/JunkFood02/Seal) and NewPipe", listing(comment("sub", "Also Kvaesitso", listing(comment("deep", "Far below")))))
+        val page = kotlinx.serialization.json.Json.parseToJsonElement(
+            "[${listing(post)},${listing(comment("one", "AntennaPod", listing(meant)), comment("three", "[deleted]"), """{"kind":"more","data":{"id":"m","count":4}}""")}]",
+        )
+        val one = reddit.words(page, "two")!!
+        assertEquals("[Seal](https://github.com/JunkFood02/Seal) and NewPipe\n\nAlso Kvaesitso", one)
+        assertEquals(listOf("https://github.com/JunkFood02/Seal"), ReleaseLink.findAll(one).map { it.first })
+        assertEquals("Best apps?\n\nI use Aegis\n\n \n\nAntennaPod".replace("\n\n \n\n", "\n\n"), reddit.words(page, "")!!.replace(Regex("\n\\s*\n"), "\n\n"))
+        assertNull(reddit.words(page, "gone"))
+        assertNull(reddit.words(kotlinx.serialization.json.Json.parseToJsonElement("""{"error":403}"""), ""))
+        assertNull(reddit.words(kotlinx.serialization.json.Json.parseToJsonElement("[]"), ""))
+        assertEquals("", reddit.words(kotlinx.serialization.json.Json.parseToJsonElement("[${listing()},${listing(comment("x", "[removed]"))}]"), "x"))
+    }
+
+    @Test
+    fun webPageApps_extractsArticleLinksAcrossPlatforms() {
+        val web = app.handset.store.data.repo.WebPageApps
+        assertEquals(
+            "https://itsfoss.com/open-source-android-apps/",
+            web.findUrl("Check out this guide: https://itsfoss.com/open-source-android-apps/."),
+        )
+        listOf(
+            "https://www.reddit.com/r/fossdroid/s/AbC123",
+            "https://github.com/TeamNewPipe/NewPipe",
+            "https://play.google.com/store/apps/details?id=org.videolan.vlc",
+            "http://127.0.0.1:8080/admin",
+            "http://localhost/test",
+            "https://192.168.1.1/blog",
+        ).forEach { assertNull(it, web.findUrl(it)) }
+
+        val html = """
+            <html>
+              <head><meta property="og:title" content="Top FOSS &amp; Useful Android Apps"></head>
+              <body>
+                <nav><a href="https://github.com/ignored/navbar-repo">Nav Link</a></nav>
+                <article>
+                  <script>var ignored = "https://github.com/bad/script";</script>
+                  <p>Start with <a href="https://www.google.com/url?q=https%3A%2F%2Fgithub.com%2FTeamNewPipe%2FNewPipe">NewPipe</a> for videos.</p>
+                  <p>Install <a href="https://gitlab.com/AuroraOSS/AuroraStore/-/releases">Aurora Store</a> and <a href="https://f-droid.org/packages/org.videolan.vlc">VLC</a>.</p>
+                  <p>Or replace <a href="https://l.facebook.com/l.php?u=https%3A%2F%2Fplay.google.com%2Fstore%2Fapps%2Fdetails%3Fid%3Dcom.intsig.camscanner">CamScanner</a>.</p>
+                  <p>Plus <a href="https://codeberg.org/unlisted/tool/releases">Unlisted Tool</a>.</p>
+                </article>
+              </body>
+            </html>
+        """.trimIndent()
+        val parsed = web.extract(html, "https://blog.example.org/foss-apps")
+        assertEquals("Top FOSS & Useful Android Apps", parsed.title)
+        assertEquals("blog.example.org", parsed.host)
+        assertFalse("navbar-repo" in parsed.text)
+        assertFalse("bad/script" in parsed.text)
+
+        val appsWithRepos = HttpClientProvider.json.decodeFromString<List<CatalogAppRecord>>(java.io.File("src/main/assets/catalog.json").readText()).map {
+            val tier = if (it.id.endsWith("-morphe") || it.id.endsWith("-reseam")) TrustTier.UNOFFICIAL else TrustTier.VERIFIED_SOURCE
+            fakeApp(it.id, it.name, it.packageName, UpgradeCategory.OPEN_SOURCE, tier).copy(summary = it.description, stars = it.stars, repoSlug = it.repo, downloadUrl = it.downloadUrl)
+        }
+        val found = app.handset.store.data.repo.AppsInText.find(parsed.text, appsWithRepos, swapFinder)
+        assertEquals(listOf("newpipe", "aurora-store", "vlc", "camscanner-morphe", "radar:unlisted/tool"), found.map { it.id })
+        assertEquals("GitHub", found[0].via)
+        assertEquals("F-Droid", found[2].via)
+        assertEquals("Instead of CamScanner", found[3].via)
+        assertEquals("Codeberg", found[4].via)
+    }
+
+    @Test
+    fun playApps_installFromPlayAndLiveInRadarOnly() {
+        val radar = app.handset.store.data.radar.RadarRepository
+        val page = "https://play.google.com/store/apps/details?id=org.Example.App&hl=en&gl=US"
+        assertEquals(app.handset.store.data.radar.RadarSourceKind.PLAY, radar.detectKind(page))
+        assertEquals("play:org.Example.App", radar.parseSlug(page))
+        val link = ReleaseLink(LinkHost.PLAY, "org.Example.App")
+        // The same package on F-Droid is signed with another key, so the two must stay apart.
+        assertEquals("radar:play:org.example.app", link.id)
+        assertTrue(link.id != ReleaseLink(LinkHost.FDROID, "org.Example.App").id)
+        assertNull(ReleaseLink.read(page))
+        assertEquals("play:org.Example.App", radar.parseSlug(link.source))
+
+        val free = com.aurora.gplayapi.model.App(
+            packageName = "org.example.app", displayName = "Example", versionName = "2.1", versionCode = 21, isFree = true, size = 5L * 1024 * 1024,
+            fileList = listOf(com.aurora.gplayapi.model.AppFile(name = "base.apk")),
+        )
+        fun refusal(one: com.aurora.gplayapi.model.App) = app.handset.store.data.remote.PlayOffer(one).refusal
+        assertNull(refusal(free))
+        assertEquals(app.handset.store.data.repo.PlayRefusal.PAID, refusal(free.copy(isFree = false)))
+        // An app from another country installs like any other.
+        val abroad = app.handset.store.data.remote.PlayOffer(free.copy(restriction = com.aurora.gplayapi.model.Restriction.UNAVAILABLE_COUNTRY))
+        assertEquals(null to null, abroad.refusal to abroad.caution)
+        val tablet = app.handset.store.data.remote.PlayOffer(free, asTablet = true)
+        assertEquals(null to app.handset.store.data.repo.PlayRefusal.DEVICE, tablet.refusal to tablet.caution)
+        assertNull(app.handset.store.data.remote.PlayOffer(free).caution)
+        // Play sends no version for an app it will not give this phone.
+        assertEquals(app.handset.store.data.repo.PlayRefusal.DEVICE, refusal(free.copy(versionCode = 0, restriction = com.aurora.gplayapi.model.Restriction.UNAVAILABLE_DEVICE_HARDWARE)))
+        for (language in listOf("en", "ja")) assertEquals(app.handset.store.data.repo.PlayRefusal.entries.size, app.handset.store.data.model.LanguageCatalog.stringsFor(language).playRefused.size)
+        val refused = app.handset.store.data.repo.FoundApp(null, link, "Google Play", app.handset.store.data.repo.PlayApp("org.Example.App", "Example", refusal = app.handset.store.data.repo.PlayRefusal.DEVICE))
+        val open = refused.from(ReleaseLink(LinkHost.FDROID, "org.Example.App"))
+        assertEquals(listOf("radar:org.example.app", "Example", "F-Droid", "true"), listOf(open.id, open.name, open.via, "${open.play?.canInstall}"))
+        fun canInstall(one: com.aurora.gplayapi.model.App) = app.handset.store.data.remote.PlayOffer(one).canInstall
+        assertTrue(canInstall(free))
+        assertFalse(canInstall(free.copy(isFree = false)))
+        assertFalse(canInstall(free.copy(isFree = false, restriction = com.aurora.gplayapi.model.Restriction.UNAVAILABLE_COUNTRY)))
+        assertFalse(canInstall(free.copy(restriction = com.aurora.gplayapi.model.Restriction.UNAVAILABLE_REMOVED)))
+        assertFalse(canInstall(free.copy(fileList = listOf(com.aurora.gplayapi.model.AppFile(type = com.aurora.gplayapi.model.AppFile.Type.OBB)))))
+        val entry = app.handset.store.data.remote.PlayOffer(free).entry
+        assertEquals(listOf("radar:play:org.example.app", "2.1", "5.0 MB"), listOf(entry.id, entry.latestVersion, entry.sizeLabel))
+
+        val waiting = app.handset.store.engine.WaitingApp(link.id, "Example", packageName = "org.Example.App", link = link)
+        assertEquals(listOf(waiting), app.handset.store.engine.WifiQueue.decode(app.handset.store.engine.WifiQueue.encode(listOf(waiting))))
+        assertEquals("Example", waiting.playApp()?.name)
+
+        // Play sends a language file for each language Google thinks the phone could want.
+        assertEquals(
+            listOf("base.apk", "config.arm64_v8a.apk", "config.xxhdpi.apk", "config.hi.apk"),
+            app.handset.store.engine.SplitArchiveEngine.select(
+                listOf("config.bn.apk", "base.apk", "config.arm64_v8a.apk", "config.en.apk", "config.hi.apk", "config.xxhdpi.apk"),
+                listOf("arm64-v8a"), 480, listOf("hi"),
+            ),
+        )
+    }
+
+    @Test
+    fun paidPlayApp_hasAnotherFreeAnswer() {
+        val answers = swapFinder.find(app.handset.store.data.repo.SharedApp("com.flyersoft.moonreaderp", "Moon+ Reader Pro"), swapApps).others
+        assertTrue("${answers.map { it.id }}", answers.size > 1 && answers.none { it.trustTier == TrustTier.UNOFFICIAL })
+    }
+
+    @Test
+    fun article_listsEveryPlayLink() {
+        fun play(pkg: String) = "https://play.google.com/store/apps/details?id=$pkg"
+        fun find(text: String) = app.handset.store.data.repo.AppsInText.find(text, swapApps, swapFinder)
+        val found = find("One ${play("org.example.unheard_of")} two ${play("com.spotify.music")} three ${play("org.schabi.newpipe")} again ${play("org.example.unheard_of")} four ${play("com.example.second.android")}")
+        assertEquals(4, found.size)
+        assertEquals("radar:play:org.example.unheard_of" to "Unheard of", found[0].id to found[0].play?.name)
+        assertEquals("Instead of Spotify", found[1].via)
+        assertEquals("Second", found[3].play?.name)
+        // Two apps with one and the same swap: the second still shows.
+        val swap = found[1].app!!
+        assertEquals(2, find("${play("com.spotify.music")} and ${play(swap.packageName + ".x")}").size)
+        val named = find("${swap.name.removeSuffix("*")} is nice. ".repeat(2) + play("com.spotify.music"))
+        assertTrue("${named.map { it.id }}", named.isNotEmpty())
+        // Shops wrap the store's address in their own.
+        val html = """<article>${"Words. ".repeat(40)}<a href="https://go.example.com/?id=9&url=https%3A%2F%2Fplay.google.com%2Fstore%2Fapps%2Fdetails%3Fid%3Dorg.example.wrapped">Get it</a></article>"""
+        // Many draw the button from a script.
+        val widget = """<article>${"Words. ".repeat(40)}<script>w="&lt;a href=\\&quot;https:\\/\\/play.google.com\\/store\\/apps\\/details?id=org.example.scripted\\&quot;"</script><div data-app="https://play.google.com/store/apps/details?hl=en&amp;id=org.example.attribute">x</div></article>"""
+        assertEquals(listOf("radar:play:org.example.scripted", "radar:play:org.example.attribute"), find(app.handset.store.data.repo.WebPageApps.extract(widget, "https://blog.example.org/a").text).map { it.id })
+        // The same app by its project and by Play is one row.
+        assertEquals(1, find("Get it from https://github.com/example/keepnotes or ${play("org.example.keepnotes")}").size)
+        assertEquals(listOf("radar:play:org.example.wrapped"), find(app.handset.store.data.repo.WebPageApps.extract(html, "https://blog.example.org/a").text).map { it.id })
+    }
+
+    @Test
+    fun article_findsPaidAppsNamedWithoutALink() {
+        fun via(text: String) = app.handset.store.data.repo.AppsInText.find(text, swapApps, swapFinder).associate { it.via to it.app?.name }
+        val filler = "Every phone needs a few good tools and we tried many of them. ".repeat(40)
+        val found = via("Best apps. Spotify streams songs. $filler Duolingo teaches words. Share on Facebook, GitHub, Google Play. We play Music.")
+        assertTrue("$found", "Instead of Spotify" in found && "Instead of Duolingo" in found)
+        assertTrue("$found", found.keys.none { "Facebook" in it || "GitHub" in it || "Google Play" in it || "Music" in it })
+        // In a comment, a paid app is the one somebody left.
+        assertEquals(emptyMap<String, String?>(), via("I stopped paying for Spotify last year."))
+    }
+
+    @Test
+    fun webPage_neverContactsAPrivateAddress() {
+        val web = app.handset.store.data.repo.WebPageApps
+        listOf("https://example.org/a", "http://example.org", "https://93.184.216.34/", "https://[2606:4700::1111]/").forEach { assertTrue(it, web.isPublicWebUrl(it)) }
+        listOf(
+            "https://192.168.1.1/", "https://10.0.0.1/", "https://127.0.0.1/", "https://169.254.169.254/", "https://0.0.0.0/", "https://[::1]/",
+            "https://[fd00::1]/", "https://[fe80::1]/", "https://[::ffff:192.168.1.1]/", "https://localhost./", "https://printer.local/", "file:///etc/hosts", "nonsense",
+        ).forEach { assertFalse(it, web.isPublicWebUrl(it)) }
+        fun ip(text: String) = java.net.InetAddress.getByName(text)
+        assertEquals(1, web.publicOnly("a.org", listOf(ip("93.184.216.34"))).size)
+        assertTrue(runCatching { web.publicOnly("a.org", listOf(ip("93.184.216.34"), ip("192.168.0.1"))) }.isFailure)
+
+        // A site that answers each address with the next one, and no real network.
+        fun visit(vararg steps: Pair<String, String>): Pair<Boolean, List<String>> {
+            val asked = mutableListOf<String>()
+            val client = okhttp3.OkHttpClient.Builder().followRedirects(false).addInterceptor { chain ->
+                val url = chain.request().url.toString().also(asked::add)
+                val next = steps.toMap()[url]
+                okhttp3.Response.Builder().request(chain.request()).protocol(okhttp3.Protocol.HTTP_1_1).message("")
+                    .code(if (next == null) 200 else 302).apply { if (next != null) header("Location", next) }.build()
+            }.build()
+            return runCatching { web.open("https://a.org/", client).close() }.isSuccess to asked
+        }
+        assertEquals(true to listOf("https://a.org/", "https://a.org/list", "https://b.org/x"), visit("https://a.org/" to "/list", "https://a.org/list" to "https://b.org/x"))
+        assertEquals(false to listOf("https://a.org/"), visit("https://a.org/" to "https://192.168.1.1/reboot"))
+        assertEquals(false to 6, visit("https://a.org/" to "https://a.org/").let { it.first to it.second.size })
+    }
+
+    @Test
+    fun webPage_readsTheStoryAndNotATeaser() {
+        fun page(html: String) = app.handset.store.data.repo.WebPageApps.extract(html, "https://example.org/best").text
+        val story = "Aegis keeps your codes. ".repeat(30)
+        assertTrue("Aegis" in page("<main><article>${"Teaser. ".repeat(30)}</article><article>$story</article></main>"))
+        assertTrue("Aegis" in page("<main><article>${"Teaser. ".repeat(30)}</article>${"<p>$story</p>".repeat(4)}</main>"))
+        // Long lists are read to the end.
+        assertTrue(page("<article>${"word ".repeat(12_000)} NewPipe</article>").endsWith("NewPipe"))
+    }
+
+    @Test
+    fun linkSetup_makesOwnersLetGoFirst() {
+        val sites = listOf(
+            app.handset.store.engine.LinkSite(listOf("github.com", "gitlab.com"), true, null, ""),
+            app.handset.store.engine.LinkSite(listOf("play.google.com"), false, "com.android.vending", "Google Play"),
+        )
+        assertEquals(
+            listOf(
+                "pm set-app-links-allowed --user 0 --package com.android.vending false",
+                "pm set-app-links-allowed --user 0 --package me true",
+                "pm set-app-links-user-selection --user 0 --package me true github.com gitlab.com play.google.com",
+            ),
+            app.handset.store.engine.LinkSetup.commands(sites, "me", 0).map { it.joinToString(" ") },
+        )
+    }
+
+    @Test
+    fun wifiQueue_survivesARestart() {
+        val items = listOf(
+            app.handset.store.engine.WaitingApp("newpipe", "NewPipe", packageName = "org.schabi.newpipe"),
+            app.handset.store.engine.WaitingApp.of(ReleaseLink(LinkHost.GITLAB, "a/b/c", "v1", "x = 1.apk")).copy(file = "/nowhere/x.apk"),
+        )
+        val queue = app.handset.store.engine.WifiQueue
+        assertEquals(items, queue.decode(queue.encode(items)))
+        assertNull(items[1].ready())
+        assertEquals(emptyList<Any>(), queue.decode(""))
+        assertEquals(emptyList<Any>(), queue.decode("{broken"))
+    }
+
+    @Test
+    fun repositoryLinks_areReadStrictly() {
+        val repo = app.handset.store.data.remote.RepoIndex
+        val key = "3bf0d6abfeae2f401707b6d966be743bf0eee49c2561b9ba39073711f628937a"
+        val izzy = repo.read("fdroidrepos://apt.izzysoft.de/fdroid/repo/?fingerprint=${key.uppercase()}")!!
+        assertEquals("https://apt.izzysoft.de/fdroid/repo", izzy.url)
+        assertEquals(key, izzy.fingerprint)
+        assertEquals("https://example.org:8443/repo", repo.read("fdroidrepo://example.org:8443/repo")?.url)
+        listOf(
+            "https://apt.izzysoft.de/fdroid/repo", "fdroidrepos://user@x.org/repo", "fdroidrepos://x.org/../repo",
+            "fdroidrepos://x.org/repo?fingerprint=123", "fdroidrepos://localhost/repo", "fdroidrepos:///repo",
+        ).forEach { assertNull(it, repo.read(it)) }
+    }
+
+    @Test
+    fun repositoryList_offersOnlyWhatRunsHere() {
+        fun release(code: Int, cpu: String, sdk: Int = 21, channel: String = "") =
+            """"$code$cpu":{"file":{"name":"/a_$code$cpu.apk","size":5},"manifest":{"versionName":"$code","versionCode":$code,"nativecode":[${if (cpu.isEmpty()) "" else "\"$cpu\""}],"usesSdk":{"minSdkVersion":$sdk},"signer":{"sha256":["ff"]}},"releaseChannels":[$channel],"added":1}"""
+        val list = """{"repo":{"name":{"en-US":"Test"},"address":"x"},"packages":{
+            "org.a":{"metadata":{"name":{"en-US":"A"},"summary":{"en-US":"s"},"icon":{"en-US":{"name":"/i.png"}},"lastUpdated":1},"versions":{
+                ${release(9, "arm64-v8a", channel = "\"Beta\"")},${release(8, "", sdk = 99)},${release(7, "x86_64")},${release(6, "armeabi-v7a")},${release(6, "arm64-v8a")}}},
+            "org.b":{"metadata":{"lastUpdated":5},"versions":{${release(1, "")}}},
+            "org.c":{"metadata":{},"versions":{${release(1, "x86")}}}}}"""
+        val repo = app.handset.store.data.remote.RepoIndex.parse(list.byteInputStream(), "https://x.org/repo", listOf("arm64-v8a", "armeabi-v7a"), 35)
+        assertEquals("Test", repo.name)
+        assertEquals(listOf("org.b", "A"), repo.apps.map { it.name })
+        assertEquals("https://x.org/repo/a_6arm64-v8a.apk", repo.apps[1].file.downloadUrl)
+        assertEquals("https://x.org/repo/i.png", repo.apps[1].icon)
+        assertEquals("ff", repo.apps[1].signer)
+    }
+
+    @Test
+    fun webSearch_readsBothPlaces() {
+        val fdroid = app.handset.store.data.repo.WebSearch.readFdroid("""{"apps":[{"name":"A","summary":"s","icon":"i","url":"https://f-droid.org/en/packages/a"}]}""")
+        val github = app.handset.store.data.repo.WebSearch.readGithub("""{"total_count":1,"items":[{"name":"b","description":null,"html_url":"https://github.com/a/b","stargazers_count":1500,"owner":{"avatar_url":"x"}}]}""")
+        assertEquals("A", fdroid.single().name)
+        assertEquals(1500, github.single().stars)
+        assertEquals(listOf("940", "1.5k", "2k", "98k"), listOf(940, 1500, 2000, 98000).map({ app.handset.store.ui.screens.shortCount(it) }))
+    }
+
+    @Test
+    fun pmInstall_abandonsTheSessionWhenAPartFails() {
+        fun run(failOn: String): Pair<String, List<String>> {
+            val asked = mutableListOf<String>()
+            val result = app.handset.store.engine.PmInstaller { argv, input ->
+                input?.close()
+                asked += argv[1]
+                if (argv[1] == failOn) 1 to "Failure" else 0 to if (argv[1] == "install-create") "Success: created install session [42]" else "Success"
+            }.install(listOf(3L, 4L)) { ByteArray(3).inputStream() }
+            return result to asked
+        }
+        assertEquals("" to listOf("install-create", "install-write", "install-write", "install-commit"), run("none"))
+        assertEquals("Failure" to listOf("install-create", "install-write", "install-abandon"), run("install-write"))
+        assertEquals("Failure" to listOf("install-create", "install-write", "install-write", "install-commit", "install-abandon"), run("install-commit"))
+    }
+
+    @Test
+    fun cartridgesWrittenForOlderVersions_stillRead() {
+        val app = HttpClientProvider.json.decodeFromString<CatalogAppRecord>(
+            """{"id":"a","description":"text","downloadUrl":"https://e.org/a.apk","packageName":"a.b","repoUrl":"https://github.com/x/y"}""",
+        )
+        assertEquals(listOf("text", "https://e.org/a.apk", "a.b", "https://github.com/x/y"), listOf(app.description, app.downloadUrl, app.packageName, app.officialSite))
+    }
+
+    @Test
+    fun bundledCatalog_hasLinksAndTheRightPackages() {
+        val apps = HttpClientProvider.json.decodeFromString<List<CatalogAppRecord>>(java.io.File("src/main/assets/catalog.json").readText())
+        assertEquals(emptyList<String>(), apps.filter { !it.downloadUrl.startsWith("https://") }.map { it.id })
+        assertEquals(emptyList<String>(), apps.filter { it.id.endsWith("-reseam") && it.packageName.isBlank() }.map { it.id })
+        assertEquals("de.tutao.tutanota", apps.first { it.id == "tutanota" }.packageName)
     }
 
     @Test
     fun installCacheKey_sanitizesSlashes_andFixedPackageNamesMatch() {
         assertEquals("radar_imranr98_obtainium", ApkDownloadManager.cacheKey("radar:imranr98/obtainium"))
         assertEquals("radar_FossifyOrg_File-Manager", ApkDownloadManager.cacheKey("radar:FossifyOrg/File-Manager"))
-
-        // Verify Handset HS1 catalog & version shard addressing and codecs
-        assertEquals("HS1", CatalogDataPlane.FORMAT)
-        assertTrue(CatalogDataPlane.catalogPath("newpipe").endsWith(".hs1"))
-        assertTrue(CatalogDataPlane.versionsPath("newpipe").endsWith(".json"))
-        val decodedApps = CatalogDataPlane.decodeCatalog(
-            """[{"id":"newpipe","name":"NewPipe","packageName":"org.schabi.newpipe"}]""".toByteArray(),
-        )
-        assertEquals(1, decodedApps.size)
-        assertEquals("newpipe", decodedApps.first().id)
 
         val parsed = HttpClientProvider.json.decodeFromString<List<CatalogAppRecord>>(
             java.io.File("src/main/assets/catalog.json").readText(),
@@ -796,6 +1870,40 @@ class HandsetUnitTest {
     }
 
     @Test
+    fun everyCredit_hasAPersonAndAnIdea() {
+        val people = HttpClientProvider.json.decodeFromString<List<app.handset.store.data.repo.Credit>>(java.io.File("src/main/assets/credits.json").readText())
+        assertTrue(people.isNotEmpty() && people.all { (it.name.isNotBlank() || it.device.isNotBlank()) && it.idea.isNotBlank() })
+        assertEquals(people.size, people.toSet().size)
+    }
+
+    @Test
+    fun appsTheStoreHas_areFoundFromTheirLink() {
+        val aegis = fakeApp("aegis", "Aegis", "com.beem.aegis", UpgradeCategory.entries.first()).copy(page = "https://github.com/Beem/Aegis")
+        val followed = aegis.copy(id = "radar:github:o/r", packageName = "org.o.r", page = "https://github.com/o/r")
+        fun found(link: String, pkg: String = "") = LinkPreview.listed(link, pkg, listOf(followed, aegis))?.id
+        assertEquals("aegis", found("https://github.com/beem/aegis.git"))
+        assertEquals("aegis", found("https://github.com/beem/renamed", "com.beem.aegis"))
+        assertEquals("aegis", found("https://f-droid.org/packages/com.beem.aegis/"))
+        assertNull(found("https://github.com/other/aegis", "com.beem.aegis"))
+        assertNull(found("https://github.com/beem/another"))
+        assertNull(found("https://github.com/o/r", "org.o.r"))
+    }
+
+    @Test
+    fun buildsForWatchesTvsAndStores_loseToThePhoneFile() {
+        fun best(vararg names: String) = CatalogRepository.selectBestApkAsset(
+            names.map { CatalogRepository.CandidateAsset(it, 1L, "https://example.org/$it") }, "", AbiChoice.AUTO, listOf("arm64-v8a", "armeabi-v7a"),
+        )?.name
+        assertEquals("OctoGram_universal.apk", best("OctoGram-Wear_universal.apk", "OctoGram_universal.apk"))
+        assertEquals("GymMane-arm64-v8a.apk", best("GymMane-WearOS.apk", "GymMane-arm64-v8a.apk", "GymMane-x86_64.apk"))
+        assertEquals("Dhizuku_v2.14.0.apk", best("Dhizuku_v2.14.0-testkey.apk", "Dhizuku_v2.14.0.apk"))
+        assertEquals("azahar-vanilla.apk", best("azahar-googleplay.apk", "azahar-vanilla.apk"))
+        assertEquals("app-google-play.apk", best("app-google-play.apk", "app-x86_64.apk"))
+        assertEquals("jellyfin-androidtv.apk", best("jellyfin-androidtv.apk"))
+        assertNull(best("apksim-testapp-0.109.0.apk"))
+    }
+
+    @Test
     fun themeStyles_cachedFilenames_andConflictDetectionWork() {
         assertTrue(AppThemeStyle.fromId("liquid_glass").usesGlassBlur)
         // The Normal theme was removed: a saved choice of it now loads Liquid Glass.
@@ -803,24 +1911,57 @@ class HandsetUnitTest {
         assertFalse(AppThemeStyle.fromId("material").usesGlassBlur)
         assertEquals(AppThemeStyle.LIQUID_GLASS, AppThemeStyle.fromId("unknown"))
 
-        val cachedName = ApkDownloadManager.buildCachedFileName("youtube-revanced", "v20.14.43", "arm64-v8a", "yt-arm64.apk")
-        assertTrue(ApkDownloadManager.matchesCachedFileName(cachedName, "youtube-revanced", "v20.14.43", "arm64-v8a"))
-        assertFalse(ApkDownloadManager.matchesCachedFileName(cachedName, "youtube-revanced", "v20.15.00", "arm64-v8a"))
-        assertFalse(ApkDownloadManager.matchesCachedFileName(cachedName, "youtube-revanced", "v20.14.43", "universal"))
+        val cachedName = ApkDownloadManager.buildCachedFileName("youtube-morphe", "v20.14.43", "arm64-v8a", "yt-arm64.apk")
+        assertTrue(ApkDownloadManager.matchesCachedFileName(cachedName, "youtube-morphe", "v20.14.43", "arm64-v8a"))
+        assertFalse(ApkDownloadManager.matchesCachedFileName(cachedName, "youtube-morphe", "v20.15.00", "arm64-v8a"))
+        assertFalse(ApkDownloadManager.matchesCachedFileName(cachedName, "youtube-morphe", "v20.14.43", "universal"))
 
         val conflict = InstallEvent.Failure("org.example", "INSTALL_FAILED_UPDATE_INCOMPATIBLE", "id", statusCode = 5)
         assertTrue(conflict.isSignatureConflict)
     }
 
     @Test
+    fun scan_offersWhatTheStoreHasForTheAppsOnThePhone() {
+        val prices = HttpClientProvider.json.decodeFromString<Map<String, PriceEntry>>(java.io.File("src/main/assets/prices.json").readText())
+        val byId = swapApps.associateBy { it.id }
+        fun scan(vararg packages: String, originals: Set<String> = packages.toSet(), browser: String? = null) = ReceiptEngine.buildFromScanReport(
+            app.handset.store.engine.DeviceScanReport("other", "", emptyList(), packages.toSet(), browser, "", originals),
+            byId, swapFinder, prices, emptyMap(), "USD", true,
+        )
+        val found = scan("com.truecaller", "com.whatsapp", "com.google.android.calendar", "com.android.vending", "com.example.unknown")
+        assertEquals(listOf("com.truecaller", "com.whatsapp", "com.google.android.calendar"), found.lines.map { it.original })
+        val (caller, chat, calendar) = found.lines
+        assertEquals(ReceiptLineType.MONEY to "truecaller-morphe", caller.type to caller.appId)
+        assertTrue(caller.yearlySavings!! > 0 && caller.options.any { !it.app.id.endsWith("-morphe") })
+        assertEquals("WhatsApp" to ReceiptLineType.PRIVACY, chat.name to chat.type)
+        assertTrue(chat.options.any { it.appId == "whatsapp-morphe" } && chat.options.any { it.appId == "signal-android" })
+        assertTrue(calendar.excludedByUser)
+        assertEquals(2, found.activeLines.size)
+
+        assertEquals(setOf("truecaller-morphe"), caller.options.filter { it.same }.map { it.appId }.toSet())
+        assertTrue(scan("com.netflix.mediaclient").lines.single().options.none { it.same })
+
+        // Patched already, or replaced already.
+        val done = scan("com.truecaller", "com.whatsapp", byId.getValue("signal-android").packageName, originals = setOf("com.whatsapp"))
+        assertEquals(emptyList<String>() to 2, done.lines.map { it.original } to done.alreadyUpgradedCount)
+
+        assertEquals(1, scan("com.android.chrome", browser = "com.android.chrome").lines.size)
+        assertEquals(0, scan("com.android.chrome", browser = "org.mozilla.firefox").lines.size)
+        assertTrue(found.lines.all { line -> line.options.size in 1..4 && line.options.none { it.app.packageName == "com.android.vending" } })
+
+        val picked = ReceiptEngine.buildFromQuiz(QuizInput(setOf("netflix", "spotify"), "samsung", null), byId, swapFinder, prices, emptyMap(), "USD", true)
+        assertEquals(setOf("Netflix", "Spotify", "Samsung Internet"), picked.lines.map { it.name }.toSet())
+    }
+
+    @Test
     fun receiptTrackers_countEachReplacedAppOnce() {
-        fun line(key: String) = ReceiptLine(
-            triggerKey = key, appId = key, fromLabel = key, toLabel = key, type = ReceiptLineType.PRIVACY,
+        fun line(key: String, original: String = "") = ReceiptLine(
+            triggerKey = key, original = original, appId = key, fromLabel = key, toLabel = key, type = ReceiptLineType.PRIVACY,
             payoffText = "", basisText = null, priceKey = null, yearlySavings = null, effortTag = "",
             isUnofficial = false,
             app = fakeApp(key, key, "new.$key", UpgradeCategory.UTILITIES, replacesLabel = "com.google.android.youtube"),
         )
-        val receipt = ReceiptResult(listOf(line("youtube"), line("second"), line("gmail")), 0.0, "USD", false, true, "", null)
+        val receipt = ReceiptResult(listOf(line("youtube"), line("second"), line("gmail", "com.google.android.gm")), 0.0, "USD", false, true, "", null)
         val counted = ReceiptEngine.withTrackerCounts(receipt, mapOf("com.google.android.youtube" to 4))
         assertEquals(4, counted.totalTrackersAvoided)
         val none = ReceiptEngine.toggleLineExclusion(ReceiptEngine.toggleLineExclusion(counted, "youtube"), "second")
@@ -833,15 +1974,42 @@ class HandsetUnitTest {
         assertEquals("", LinkPreview.apkIn("""[{"assets":[]}]"""))
         assertNull(LinkPreview.apkIn("""{"message":"Not Found"}"""))
         assertEquals("github.com" to "a/b", LinkPreview.target("https://github.com/a/b.git/releases"))
+        assertEquals("gitlab.com" to "org/sub/app", LinkPreview.target("https://gitlab.com/org/sub/app/-/releases"))
         assertEquals("f-droid.org" to "org.example", LinkPreview.target("https://f-droid.org/en/packages/org.example/"))
         assertNull(LinkPreview.target("http://github.com/a/b"))
         assertNull(LinkPreview.target("https://evil.example/a/b"))
         val readme = """![build](https://img.shields.io/screenshot.png) ![one](docs/screenshots/1.png)
-            <img src="https://github.com/a/b/blob/main/preview.jpg"> ![logo](logo.png)"""
+            <img src="https://github.com/a/b/blob/main/preview.jpg"> ![logo](logo.png)
+            ## Screenshots
+            ![shot](https://github.com/user-attachments/assets/abc-123)
+            ## Build
+            ![diagram](art/diagram.png)"""
         assertEquals(
-            listOf("https://x.example/r/docs/screenshots/1.png", "https://raw.githubusercontent.com/a/b/main/preview.jpg"),
+            listOf(
+                "https://x.example/r/docs/screenshots/1.png",
+                "https://raw.githubusercontent.com/a/b/main/preview.jpg",
+                "https://github.com/user-attachments/assets/abc-123",
+            ),
             LinkPreview.readmeImages(readme, "https://x.example/r/"),
         )
+        assertEquals(
+            listOf("https://b/fastlane/metadata/android/en-US/images/phoneScreenshots/2.png", "https://b/fastlane/metadata/android/en-US/images/phoneScreenshots/10.png"),
+            LinkPreview.treeShots(
+                listOf(
+                    "src/test/screenshots/bad.png",
+                    "fastlane/metadata/android/en-US/images/phoneScreenshots/10.png",
+                    "fastlane/metadata/android/en-US/images/phoneScreenshots/2.png",
+                ),
+                "https://b/",
+            ),
+        )
+        val fdroidHtml = """<li class="js_slide"><img src="https://f-droid.org/repo/dev.tn3w.shelf/en-US/phoneScreenshots/1_home.jpg" /></li>"""
+        assertEquals(
+            listOf("https://f-droid.org/repo/dev.tn3w.shelf/en-US/phoneScreenshots/1_home.jpg"),
+            LinkPreview.fdroidImages(fdroidHtml, "https://f-droid.org/en/packages/dev.tn3w.shelf/"),
+        )
+        val playHtml = """<img src="https://play-lh.googleusercontent.com/abc123=w526" alt="Screenshot 1 of 5">"""
+        assertEquals(listOf("https://play-lh.googleusercontent.com/abc123=w720"), LinkPreview.playImages(playHtml))
     }
 
     @Test
@@ -931,7 +2099,7 @@ class HandsetUnitTest {
 
     @Test
     fun addedFeed_cannotReplaceAListedApp() {
-        val byId = mapOf("brave" to "curated")
+        val byId = mapOf("brave-browser" to "curated")
         val byPackage = mapOf("com.brave.browser" to "curated")
         fun overlay(feed: String?) =
             CatalogRepository.overlayFor(feed, "feed:brave", "com.brave.browser", byId, byPackage)
@@ -982,7 +2150,7 @@ class HandsetUnitTest {
     @Test
     fun shippedCatalog_takesPatchedBuildsFromTheCurrentSourceOnly() {
         val catalog = java.io.File("src/main/assets/catalog.json").readText()
-        assertTrue(catalog.contains("\"githubRepo\":\"${CatalogRepository.DEFAULT_MORPHE_BUILDS_REPO}\""))
+        assertTrue(catalog.contains("\"repo\":\"${CatalogRepository.DEFAULT_MORPHE_BUILDS_REPO}\""))
         CatalogRepository.RETIRED_BUILD_REPOS.forEach { assertFalse(it, catalog.lowercase().contains(it)) }
         assertTrue(MorpheCatalog.matchesMorpheNaming("waze", "Waze", CatalogRepository.DEFAULT_MORPHE_BUILDS_REPO))
     }
@@ -1084,5 +2252,257 @@ class HandsetUnitTest {
             needsUnknownSourcesPermission = true,
         )
         assertTrue(permFailure.needsUnknownSourcesPermission)
+    }
+
+    @Test
+    fun catalogDates_roundTripPreservesAddedAndUpdatedDates() {
+        val raw = encodeCatalogDates(
+            mapOf("photon-gallery" to ("2026-12-25" to "2026-12-24")),
+            HttpClientProvider.json,
+        )
+        val restored = decodeCatalogDates(raw, HttpClientProvider.json)
+        assertEquals("2026-12-25" to "2026-12-24", restored["photon-gallery"])
+        assertEquals("cdn.jsdelivr.net", HttpClientProvider.hostOf("https://cdn.jsdelivr.net/gh/a/b/"))
+    }
+
+    @Test
+    fun acceptedFdroidApps_keepTheirVersion_andGitlabSubgroupsKeepTheirPath() {
+        val shelf = AcceptedApp(
+            id = "shelf",
+            name = "Shelf",
+            source = AcceptedSource(kind = "fdroid", `package` = "dev.tn3w.shelf"),
+            version = "1.8.0",
+        )
+        assertEquals("1.8.0", acceptedRows(listOf(shelf), emptyList()).single().version)
+        assertEquals("group/sub/app", LinkPreview.target("https://gitlab.com/group/sub/app")?.second)
+    }
+
+    @Test
+    fun treeShots_preferEnglishCopies() {
+        val paths = listOf("a-en", "a-zh", "b-zh-cn", "b-en", "c-de").map { "docs/img/$it.webp" }
+        assertEquals(listOf("x/a-en.webp", "x/b-en.webp", "x/c-de.webp"), LinkPreview.treeShots(paths, "x/").map { it.replace("docs/img/", "") })
+    }
+
+    @Test
+    fun droppedDownloadPart_continuesWhereItStopped() = kotlinx.coroutines.runBlocking {
+        val asked = mutableListOf<Long>()
+        resumeUntilComplete(10, pause = {}) { done, onBytes ->
+            asked += done
+            onBytes(4.coerceAtMost((10 - done).toInt()))
+            if (done == 0L) throw java.io.IOException("reset")
+        }
+        assertEquals(listOf(0L, 4L, 8L), asked)
+
+        var tries = 0
+        val gaveUp = runCatching { resumeUntilComplete(10, pause = {}) { _, _ -> tries++ } }
+        assertTrue(gaveUp.exceptionOrNull() is java.io.IOException)
+        assertEquals(4, tries)
+    }
+
+    @Test
+    fun fileInPieces_arrivesWholeEvenWhenConnectionsDrop() = kotlinx.coroutines.runBlocking {
+        val content = ByteArray(5_300_001) { (it * 31 % 251).toByte() }
+        val pieces = app.handset.store.engine.piecesOf(content.size.toLong())
+        assertEquals(content.size.toLong(), pieces.sumOf { it.last - it.first + 1 })
+        assertTrue(pieces.zipWithNext().all { (a, b) -> a.last + 1 == b.first })
+        val asked = java.util.concurrent.atomic.AtomicInteger()
+        val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        server.executor = java.util.concurrent.Executors.newCachedThreadPool()
+        server.createContext("/") { call ->
+            val (from, to) = call.requestHeaders.getFirst("Range").removePrefix("bytes=").split('-').map { it.toInt() }
+            call.sendResponseHeaders(206, (to - from + 1).toLong())
+            // Every third answer stops halfway.
+            val end = if (asked.incrementAndGet() % 3 == 0) (from + to) / 2 else to + 1
+            runCatching { call.responseBody.write(content, from, end - from) }
+            call.close()
+        }
+        server.start()
+        val file = java.io.File.createTempFile("pieces", ".apk")
+        try {
+            var last = 0L
+            app.handset.store.engine.downloadPieces(
+                HttpClientProvider.apkOkHttpClient, "http://127.0.0.1:${server.address.port}/a.apk", file, content.size.toLong(),
+            ) { done, _ -> last = done }
+            assertArrayEquals(content, file.readBytes())
+            assertEquals(content.size.toLong(), last)
+        } finally {
+            server.stop(0)
+            file.delete()
+        }
+    }
+
+    @Test
+    fun onlyReleaseListings_useTheServerCopy() {
+        val server = "https://s.example"
+        assertEquals("$server/gh/a/b/releases", HandsetApi.releaseCache("https://api.github.com/repos/a/b/releases?per_page=8", server))
+        assertEquals("$server/gh/a/b/releases/latest", HandsetApi.releaseCache("https://api.github.com/repos/a/b/releases/latest", server))
+        assertNull(HandsetApi.releaseCache("https://api.github.com/repos/a/b/git/trees/HEAD", server))
+        assertNull(HandsetApi.releaseCache("https://gitlab.com/api/v4/projects/a/releases", server))
+    }
+
+    @Test
+    fun failures_neverShowCodesOrAddresses() {
+        val busy = friendlyError(IllegalStateException("HTTP 403 for https://api.github.com/x"), "f")
+        assertEquals("The site is busy. Try again in a few minutes.", busy)
+        assertEquals("f", friendlyError(IllegalStateException("Too many active sessions for UID 11712"), "f"))
+        assertEquals("f", friendlyError(IllegalStateException("HTTP 500"), "f"))
+        assertTrue(friendlyError(java.net.UnknownHostException("api.example"), "f").startsWith("The connection dropped"))
+        assertEquals("That username is taken", friendlyError(IllegalStateException("That username is taken"), "f"))
+    }
+
+    @Test
+    fun downgrade_stillOffersACleanReinstall() {
+        val failure = app.handset.store.engine.InstallEvent.Failure(
+            "a.b",
+            "A newer version is already installed.",
+            detail = "INSTALL_FAILED_VERSION_DOWNGRADE: Downgrade detected",
+        )
+        assertTrue(failure.isSignatureConflict)
+    }
+
+    @Test
+    fun cpuNames_areReadHoweverTheyAreWritten() {
+        val cpus = app.handset.store.data.repo.ReleaseAssetNames::cpus
+        listOf("app-arm64.apk", "app-arm64-v8a.apk", "AutoPie-aarch64.apk", "app_v8a.apk", "ARMSX3-armv8.2.apk", "Bravearm64Universal.apk").forEach {
+            assertEquals(it, setOf("arm64-v8a"), cpus(it))
+        }
+        listOf("app-armeabi-v7a.apk", "app-armv7.apk", "hiddify-arm7.apk", "jelly-arm32.apk", "arm_ChromePublic.apk").forEach {
+            assertEquals(it, setOf("armeabi-v7a"), cpus(it))
+        }
+        listOf("x64_ChromePublic.apk", "app-x86_64.apk", "app-amd64.apk").forEach { assertEquals(it, setOf("x86_64"), cpus(it)) }
+        assertEquals(setOf("x86"), cpus("app-x86.apk"))
+        assertEquals(setOf("riscv64"), cpus("app-riscv64.apk"))
+        listOf("harmonymusic-1.0.apk", "Infinity-v8.4.1.apk", "commitment-lock-v8.apk", "Arman-VPN-universal.apk", "alarm.apk", "amber-v7.2.0.apk").forEach {
+            assertEquals(it, emptySet<String>(), cpus(it))
+        }
+    }
+
+    @Test
+    fun autoCpu_picksTheFileForThisPhone() {
+        fun pick(phone: List<String>, vararg files: String) = CatalogRepository.selectBestApkAsset(
+            files.map { CatalogRepository.CandidateAsset(it, 1L, "https://x.y/$it") }, "", AbiChoice.AUTO, phone,
+        )?.name
+        val new = listOf("arm64-v8a", "armeabi-v7a", "armeabi")
+        val old = listOf("armeabi-v7a", "armeabi")
+        assertEquals("app-arm64.apk", pick(new, "app-armv7.apk", "app-arm64.apk", "app-x64.apk"))
+        assertEquals("app-armv7.apk", pick(old, "app-arm64.apk", "app-armv7.apk", "app-x64.apk"))
+        assertEquals("arm64_ChromePublic.apk", pick(new, "arm_ChromePublic.apk", "arm64_ChromePublic.apk", "x64_ChromePublic.apk"))
+        assertEquals("gproxy-android-aarch64.apk", pick(new, "gproxy-linux-aarch64-musl.apk", "gproxy-android-aarch64.apk"))
+        assertEquals("muslim-prayer.apk", pick(new, "muslim-prayer.apk"))
+        assertEquals("SFA-arm64-v8a.apk", pick(new, "sing-box_1.14_openwrt_aarch64_generic.apk", "sing-box_1.14_linux_aarch64.apk", "SFA-arm64-v8a.apk"))
+        assertEquals("BraveMonoarm.apk", pick(old, "Bravearm64Universal.apk", "BraveMonoarm.apk", "BraveMonoarm64.apk"))
+        assertEquals("g-fdroid-universal.apk", pick(old, "g-fdroid-universal.apk", "g-android-aarch64.apk"))
+        assertEquals("openwrt_manager.apk", pick(new, "openwrt_manager.apk"))
+        val fit = { file: String, phone: List<String> -> app.handset.store.data.radar.RadarRepository.cpuFit(file, phone) }
+        assertEquals("a-arm7.apk", listOf("a-arm64.apk", "a-arm7.apk", "a-x86.apk").maxByOrNull { fit(it, old) })
+        assertEquals("a-universal.apk", listOf("a-arm7.apk", "a-universal.apk").maxByOrNull { fit(it, new) })
+        val radar = app.handset.store.data.radar.RadarRepository::bestFile
+        assertEquals("a-fdroid-arm64-v8a.apk", radar(listOf("a-x86_64.apk", "a-fdroid-arm64-v8a.apk"), new))
+        assertEquals("a-arm64.apk", radar(listOf("a-fdroid-arm64.apk", "a-arm64.apk"), new))
+        assertEquals("BraveMonoarm.apk", radar(listOf("Bravearm64Universal.apk", "BraveMonoarm.apk"), old))
+        assertNull(radar(emptyList(), new))
+    }
+
+    @Test
+    fun cachedFiles_belongToOneAppOnly() {
+        val name = ApkDownloadManager.buildCachedFileName("com.foo_bar", "1.0", "auto", "a.apk")
+        assertTrue(ApkDownloadManager.matchesCachedFileName(name, "com.foo_bar"))
+        assertFalse(ApkDownloadManager.matchesCachedFileName(name, "com.foo"))
+    }
+
+    @Test
+    fun fdroidAddressWithoutAnApp_isNotAnApp() {
+        val slug = app.handset.store.data.radar.RadarRepository::parseSlug
+        assertNull(slug("https://f-droid.org/"))
+        assertEquals("org.x.y", slug("https://f-droid.org/en/packages/org.x.y/"))
+    }
+
+    @Test
+    fun qrCode_givesUpOnAPlanThatIsTooLong() {
+        assertNull(app.handset.store.ui.scanner.QrGenerator.createThermalQrBitmap("x".repeat(5000)))
+    }
+
+    @Test
+    fun settingsCopy_bringsEverySettingBack() {
+        val copy = mapOf("sound" to true, "count" to 3, "volume" to 0.5f, "theme" to "material", "seen" to setOf("a", "b"))
+        val back = app.handset.store.data.local.preferencesFrom(copy).asMap().mapKeys { it.key.name }
+        assertEquals(copy, back)
+    }
+
+    @Test
+    fun wrongFile_isNamedAsWrong() {
+        val error = runCatching { app.handset.store.data.cards.ShareCards.parse("not a card") }.exceptionOrNull()!!
+        assertEquals("That is not a Handset share card", friendlyError(error, "f"))
+    }
+
+    @Test
+    fun zangetsuWatchwaveNiagaraAndFutureApps_showMoneySavingsAcrossCurrencies() {
+        val str = app.handset.store.data.model.HandsetStrings()
+        val jobs = HttpClientProvider.json.decodeFromString<List<app.handset.store.data.repo.SwapJob>>(java.io.File("src/main/assets/jobs.json").readText())
+        val planOf = buildMap { shippedPrices.forEach { (k, v) -> v.saves.forEach { putIfAbsent(it, k) } } }
+
+        assertEquals("crunchyroll", planOf["zangetsu"])
+        assertEquals("netflix", planOf["watchwave"])
+        assertEquals("netflix", planOf["cloudstream"])
+        assertEquals("netflix", planOf["nuvio"])
+        assertEquals("niagara", planOf["niagara-launcher-morphe"])
+        assertEquals("duolingo", planOf["duolingo-morphe"])
+        assertEquals("solid_explorer", planOf["solid-explorer-morphe"])
+
+        // WatchWave / CloudStream / Nuvio are full streaming replacements, not partial server clients.
+        val moviesJob = jobs.first { it.job == "Movies and series" }
+        assertEquals("netflix", moviesJob.plan)
+        assertFalse("watchwave" in moviesJob.partly)
+        assertFalse("cloudstream" in moviesJob.partly)
+        assertFalse("nuvio" in moviesJob.partly)
+        assertTrue("jellyfin-android" in moviesJob.partly)
+
+        // Anime job credits future anime streaming apps automatically to Crunchyroll.
+        val animeJob = jobs.first { it.job == "Anime" }
+        assertEquals("crunchyroll", animeJob.plan)
+        assertTrue("zangetsu" in animeJob.best)
+
+        // Currency fallback works in every direction (USD-only -> INR, INR-only -> USD/EUR).
+        val inrOnly = PriceEntry(
+            serviceLabel = "Test INR Plan",
+            app = "test.inr",
+            lastVerifiedDate = java.time.LocalDate.now().toString(),
+            currencies = mapOf("INR" to CurrencyPrice(annual = 420.0, oneTime = true, planBasis = "₹420 once")),
+        )
+        val usdOnly = PriceEntry(
+            serviceLabel = "Test USD Plan",
+            app = "test.usd",
+            lastVerifiedDate = java.time.LocalDate.now().toString(),
+            currencies = mapOf("USD" to CurrencyPrice(annual = 10.0, planBasis = "$10 a year")),
+        )
+        assertNotNull(ReceiptEngine.computeSavingsDetail(inrOnly, "USD"))
+        assertNotNull(ReceiptEngine.computeSavingsDetail(usdOnly, "INR"))
+        assertNotNull(ReceiptEngine.computeSavingsDetail(shippedPrices["niagara"], "USD"))
+        assertNotNull(ReceiptEngine.computeSavingsDetail(shippedPrices["niagara"], "INR"))
+        assertNotNull(ReceiptEngine.computeSavingsDetail(shippedPrices["crunchyroll"], "USD"))
+        assertNotNull(ReceiptEngine.computeSavingsDetail(shippedPrices["netflix"], "USD"))
+
+        // Zangetsu card shows Crunchyroll savings, not just "Ads gone".
+        val zQuote = requireNotNull(ReceiptEngine.computeSavingsDetail(shippedPrices["crunchyroll"], "USD"))
+        val zCard = requireNotNull(app.handset.store.ui.screens.savingOf(str, zQuote, swapFinder.original("com.crunchyroll.crunchyroid"), 3, false, null))
+        assertEquals("YOU SAVE", zCard.title)
+        assertEquals(zQuote.amount, zCard.amount!!, 0.01)
+
+        // Patched builds auto-match money only when patches unlock the paid plan, and fall back to a Pro chip when unpriced.
+        assertTrue(CatalogRepository.patchedUnlocksPlan("Duolingo with Morphe patches: Enable Premium.", shippedPrices["duolingo"]!!))
+        assertFalse(CatalogRepository.patchedUnlocksPlan("ChatGPT with Morphe patches: Copy answers, Export chats as Markdown.", shippedPrices["chatgpt"]!!))
+        val fallbackPro = requireNotNull(
+            app.handset.store.ui.screens.savingOf(
+                str,
+                cost = null,
+                original = null,
+                trackers = null,
+                patched = true,
+                blocks = null,
+                patchedSummary = "SomeApp with Morphe patches: Unlock Pro.",
+            ),
+        )
+        assertEquals("BUILT IN", fallbackPro.title)
+        assertEquals("Pro features unlocked", fallbackPro.big)
     }
 }

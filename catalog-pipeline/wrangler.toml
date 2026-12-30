@@ -1,0 +1,9 @@
+# The second copy of the catalog, at the address installed apps already know. There is no code here on
+# purpose: Cloudflare serves plain files without counting them towards the daily limit.
+# publish_mirror.sh fills the folder and deploys it.
+name = "handset-catalog"
+compatibility_date = "2026-12-01"
+workers_dev = true
+
+[assets]
+directory = "../dist"

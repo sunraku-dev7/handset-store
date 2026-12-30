@@ -1,149 +1,40 @@
-name: Refresh catalog
+name: Copy catalog to Cloudflare
 
-# Builds the catalog data files from upstream releases and pushes them to the
-# `data` branch, which the app reads via jsDelivr:
-#   https://cdn.jsdelivr.net/gh/<owner>/<repo>@data/
-#
-# Run manually when needed to refresh catalog assets on the `data` branch.
+# handset-data builds and publishes the catalog every 6 hours. This copies what it published, and the newest APK,
+# to handset-catalog.handset-store.workers.dev, then looks for dead links.
 on:
   workflow_dispatch:
   release:
     types: [published]
-  push:
-    branches:
-      - main
-    paths:
-      - "catalog-pipeline/sources.json"
-      - "catalog-pipeline/build_catalog.py"
-      - "catalog-pipeline/feedback.json"
-      - "catalog-pipeline/controls.json"
-      - "catalog-pipeline/prompts.json"
   schedule:
-    - cron: "0 4 * * *"
+    - cron: "17 3 * * *"
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
-  group: catalog-refresh
+  group: catalog-copy
   cancel-in-progress: false
 
 jobs:
-  refresh:
+  copy:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      - name: Build data plane
+      - name: Publish the Cloudflare copy
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          HANDSET_REPO: ${{ github.repository }}
-          HANDSET_API_URL: ${{ vars.HANDSET_API_URL }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
-          python3 catalog-pipeline/build_catalog.py --out dist --min-apps 80
-          for extra in feedback.json controls.json prompts.json; do
-            if [ -f "catalog-pipeline/$extra" ]; then
-              cp "catalog-pipeline/$extra" "dist/$extra"
-            fi
-          done
-          python3 - << 'PY'
-          import json, os, urllib.request
-          repo = os.environ["HANDSET_REPO"]
-          token = os.environ.get("GITHUB_TOKEN", "")
-          req = urllib.request.Request(
-              f"https://api.github.com/repos/{repo}/releases/latest",
-              headers={"Accept": "application/vnd.github+json", "Authorization": f"Bearer {token}", "User-Agent": "handset-catalog-bot"},
-          )
-          try:
-              with urllib.request.urlopen(req, timeout=20) as resp:
-                  rel = json.loads(resp.read())
-              apk = next((a for a in rel.get("assets", []) if a.get("name", "").endswith(".apk") and "debug" not in a.get("name", "").lower()), None)
-              if apk:
-                  meta = {
-                      "tag_name": rel.get("tag_name", ""),
-                      "body": (rel.get("body") or "").strip(),
-                      "asset_name": apk.get("name", ""),
-                      "download_url": apk.get("browser_download_url", ""),
-                      "fallback_download_url": "https://handset-catalog.handset-store.workers.dev/handset-store-latest.apk",
-                      "size": int(apk.get("size") or 0),
-                  }
-                  with open("dist/release.json", "w") as f:
-                      json.dump(meta, f, indent=2)
-                  print("Wrote dist/release.json for", meta["tag_name"])
-          except Exception as exc:
-              print("release.json warning:", exc)
-          PY
+          if [ -z "$CLOUDFLARE_API_TOKEN" ]; then
+            echo "::warning::CLOUDFLARE_API_TOKEN is not set, so handset-catalog keeps its last copy."
+            exit 0
+          fi
+          catalog-pipeline/publish_mirror.sh
 
-      - name: Publish to data branch
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          for doc in LICENSE NOTICE README.md; do
-            if [ -f "$doc" ]; then
-              cp "$doc" "dist/$doc"
-            fi
-          done
-          cd dist
-          git init -q
-          git config user.name "handset-catalog-bot"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -A
-          git commit -qm "catalog: refresh $(date -u +%FT%TZ)"
-          git push -f \
-            "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" \
-            HEAD:data
-
-      - name: Purge jsDelivr CDN cache
-        if: success()
-        env:
-          REPO_SLUG: ${{ github.repository }}
-        run: |
-          python3 - << 'PY'
-          import json, os, time, urllib.request
-          time.sleep(5)
-          repo = os.environ["REPO_SLUG"]
-          primary = [
-              f"/gh/{repo}@data/apps.json",
-              f"/gh/{repo}@data/index.json",
-              f"/gh/{repo}@data/feedback.json",
-              f"/gh/{repo}@data/release.json",
-              f"/gh/{repo}@data/controls.json",
-              f"/gh/{repo}@data/prompts.json",
-              f"/gh/{repo}@data/votes.json",
-          ]
-          paths = [f"/gh/{repo}@data/versions/{i:02x}.json" for i in range(256)] \
-            + [f"/gh/{repo}@data/catalog/{i:02x}.hs1" for i in range(256)]
-          for batch in [primary] + [paths[s:s + 50] for s in range(0, len(paths), 50)]:
-              req = urllib.request.Request(
-                  "https://purge.jsdelivr.net/",
-                  data=json.dumps({"path": batch}).encode("utf-8"),
-                  headers={"Content-Type": "application/json", "User-Agent": "handset-catalog-bot"},
-                  method="POST",
-              )
-              try:
-                  with urllib.request.urlopen(req, timeout=20) as resp:
-                      print("Purged batch", len(batch), resp.status)
-              except Exception as exc:
-                  print("Purge warning:", exc)
-          PY
-
-      - name: Warm Cloudflare backup mirror
-        if: success()
-        run: curl -fsS -A "handset-catalog-bot" "https://handset-catalog.handset-store.workers.dev/__sync" || true
-
-      # Runs after publishing, so a dead link never holds back the refresh.
+      # Runs last, so a dead link never holds back the copy.
       - name: Check download and logo links
-        run: python3 catalog-pipeline/check_links.py dist/apps.json
-
-      - name: Upload build artefacts
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: catalog-manifest
-          path: dist/catalog-manifest.json
-          if-no-files-found: ignore
+        run: |
+          curl -fsSL --retry 3 -o apps.json https://raw.githubusercontent.com/sunraku-dev7/handset-data/data/apps.json
+          python3 catalog-pipeline/check_links.py apps.json

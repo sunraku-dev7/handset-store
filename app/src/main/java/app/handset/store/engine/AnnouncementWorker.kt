@@ -1,5 +1,8 @@
 package app.handset.store.engine
 
+import app.handset.store.data.repo.DevsChat
+import app.handset.store.ui.theme.HandsetColors
+import androidx.compose.ui.graphics.toArgb
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -16,15 +19,19 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import app.handset.store.BuildConfig
-import app.handset.store.MainActivity
+import app.handset.store.StoreActivity
 import app.handset.store.R
 import app.handset.store.data.local.HandsetDatabase
 import app.handset.store.data.local.UserPreferences
+import app.handset.store.data.remote.CommunityPost
+import app.handset.store.data.remote.CommunityRequest
 import app.handset.store.data.remote.HandsetApi
+import app.handset.store.data.remote.MyRequest
 import app.handset.store.data.remote.beforeInstall
 import app.handset.store.data.remote.installDay
 import app.handset.store.data.remote.isLive
 import app.handset.store.data.repo.CatalogRepository
+import app.handset.store.data.repo.NewsBoard
 import app.handset.store.data.repo.listedAs
 import kotlinx.coroutines.flow.first
 import java.util.concurrent.TimeUnit
@@ -39,16 +46,31 @@ class AnnouncementWorker(
 ) : CoroutineWorker(appContext, params) {
 
     private val repo by lazy { CatalogRepository(applicationContext, HandsetDatabase.get(applicationContext).dao()) }
+    private val account by lazy { applicationContext.getSharedPreferences("handset_account", Context.MODE_PRIVATE) }
     private val store by lazy { applicationContext.getSharedPreferences("handset_announcements", Context.MODE_PRIVATE) }
 
     override suspend fun doWork(): Result {
         // Each on its own, so one server hiccup does not hold back the rest.
         runCatching { announcements() }
-        // shortcut: up to four requests per phone each run; look less often as phones near the server's daily limit.
         if (HandsetApi.configured) {
-            runCatching { blogPosts() }
-            runCatching { newRequests() }
-            runCatching { listedApps() }
+            runCatching { devsMessages() }
+            // The notices say it all, so none of these ask the server.
+            if (repo.hasNewsBoard) runCatching { repo.latestNews() }.getOrNull()?.let { news ->
+                val sent = account.getStringSet("sent", emptySet()).orEmpty()
+                val voted = account.getStringSet("voted", emptySet()).orEmpty()
+                runCatching { blogPosts(news.posts) }
+                runCatching { newRequests(news.requests.filter { it.id.toString() !in sent }) }
+                runCatching { listedApps(news.listed.filter { it.id.toString() in sent }, news.listed.filter { it.id.toString() in voted }) }
+            } else {
+                val token = account.getString("token", "").orEmpty()
+                val device = account.getString("device", "").orEmpty()
+                runCatching { blogPosts(HandsetApi.posts()) }
+                runCatching { newRequests(HandsetApi.requests(token, device)) }
+                if (device.isNotBlank()) runCatching {
+                    val mine = HandsetApi.mine(token, device)
+                    listedApps(mine.submitted.filter { it.status == "approved" }, mine.voted.filter { it.status == "approved" })
+                }
+            }
         }
         return Result.success()
     }
@@ -56,22 +78,38 @@ class AnnouncementWorker(
     private suspend fun announcements() {
         val context = applicationContext
         val told = store.getStringSet("notified", emptySet()).orEmpty()
-        val live = repo.fetchPrompts().filter { it.isLive(BuildConfig.VERSION_CODE) }
+        val live = repo.fetchPrompts()?.prompts.orEmpty().filter { it.isLive(BuildConfig.VERSION_CODE) }
         val handled = UserPreferences(context).handledPromptIds() + beforeInstall(live, context.installDay())
         // Each one once, and only the last few. A new phone is not told about what came before it.
-        val new = live.filter { it.id !in told && it.id !in handled }.takeLast(3)
+        // The others only add to the count on Profile.
+        val new = live.filter { it.popsUp && it.id !in told && it.id !in handled }.takeLast(3)
         if (new.isEmpty()) return
         new.forEach { notify("handset_announcements", "Announcements", it.id.hashCode(), it.title, it.body, link = null) }
         // Only the ids still on the server are kept.
         store.edit().putStringSet("notified", live.map { it.id }.toSet()).apply()
     }
 
-    private suspend fun blogPosts() {
-        val posts = HandsetApi.posts()
+    private suspend fun devsMessages() {
+        val chat = DevsChat(applicationContext)
+        if (!chat.mayHaveMail) return
+        val feed = repo.fetchPrompts() ?: return
+        // Nobody has written since the last look.
+        if (chat.lastWritten(feed) <= chat.lookedAt) return
+        val new = chat.read().filter { !it.mine && it.id > maxOf(chat.seenId, chat.toldId) }
+        chat.lookedAt = chat.lastWritten(feed)
+        val last = new.lastOrNull() ?: return
+        val title = if (new.size == 1) "The devs wrote to you" else "The devs sent you ${new.size} messages"
+        notify("handset_devs", "Devs messages", "devs".hashCode(), title, last.body, "handset://messages")
+        chat.toldId = last.id
+    }
+
+    private fun blogPosts(posts: List<CommunityPost>) {
         val seen = store.getStringSet("posts", null)
-        val me = applicationContext.getSharedPreferences("handset_account", Context.MODE_PRIVATE).getString("username", "")
-        // The first look only takes note, so a new install is not told about old posts.
-        val new = if (seen == null) emptyList() else posts.filter { it.id.toString() !in seen && it.author != me }
+        val me = account.getString("username", "")
+        // The first look only takes note, so a new install is not told about old posts. An older post
+        // that moves up the list when another is deleted is not new either.
+        val oldest = seen?.mapNotNull { it.toLongOrNull() }?.minOrNull() ?: 0
+        val new = if (seen == null) emptyList() else posts.filter { it.id.toString() !in seen && it.id > oldest && it.author != me }
         new.maxByOrNull { it.id }?.let { post ->
             val more = if (new.size > 1) " and ${new.size - 1} more" else ""
             val by = "by ${post.authorName.ifBlank { post.author }}$more"
@@ -80,9 +118,7 @@ class AnnouncementWorker(
         store.edit().putStringSet("posts", posts.map { it.id.toString() }.toSet()).apply()
     }
 
-    private suspend fun newRequests() {
-        val account = applicationContext.getSharedPreferences("handset_account", Context.MODE_PRIVATE)
-        val requests = HandsetApi.requests(account.getString("token", "").orEmpty(), account.getString("device", "").orEmpty())
+    private fun newRequests(requests: List<CommunityRequest>) {
         // Only the highest id is kept: the list is ordered by votes, and old ones must not count as new.
         val last = store.getLong("request_last", -1)
         val new = if (last < 0) emptyList() else requests.filter { it.id > last && !it.mine }
@@ -94,12 +130,9 @@ class AnnouncementWorker(
         store.edit().putLong("request_last", maxOf(last, requests.maxOfOrNull { it.id } ?: 0)).apply()
     }
 
-    private suspend fun listedApps() {
-        val account = applicationContext.getSharedPreferences("handset_account", Context.MODE_PRIVATE)
-        val device = account.getString("device", "").orEmpty()
-        if (device.isBlank()) return
-        val mine = HandsetApi.mine(account.getString("token", "").orEmpty(), device)
-        val accepted = (mine.submitted + mine.voted).filter { it.status == "approved" }.distinctBy { it.id }
+    /** Both lists hold only what was accepted. */
+    private suspend fun listedApps(submitted: List<MyRequest>, voted: List<MyRequest>) {
+        val accepted = (submitted + voted).distinctBy { it.id }
         val told = store.getStringSet("listed", null)
         if (accepted.isEmpty()) {
             if (told == null) store.edit().putStringSet("listed", emptySet()).apply()
@@ -110,7 +143,7 @@ class AnnouncementWorker(
         // Only what can be opened in the store is announced. The others are tried again next time.
         val arrived = accepted.filter { listedAs(it.url, apps) != null }
         if (told != null) {
-            val sent = mine.submitted.map { it.id }.toSet()
+            val sent = submitted.map { it.id }.toSet()
             arrived.filter { it.id.toString() !in told }.take(3).forEach { request ->
                 val why = if (request.id in sent) "You asked for it." else "You voted for it."
                 val link = "handset://listed?url=${Uri.encode(request.url)}"
@@ -126,13 +159,14 @@ class AnnouncementWorker(
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             manager.createNotificationChannel(NotificationChannel(channel, channelName, NotificationManager.IMPORTANCE_DEFAULT))
         }
-        val open = Intent(context, MainActivity::class.java)
+        val open = Intent(context, StoreActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         if (link != null) open.data = Uri.parse(link)
         manager.notify(
             id,
             NotificationCompat.Builder(context, channel)
-                .setSmallIcon(R.drawable.ic_announcement)
+                .setSmallIcon(R.drawable.ic_notification_handset)
+                .setColor(HandsetColors.BrandBlue.toArgb())
                 .setContentTitle(title)
                 .setContentText(text)
                 .setStyle(NotificationCompat.BigTextStyle().bigText(text))
@@ -144,8 +178,8 @@ class AnnouncementWorker(
 
     companion object {
         fun schedule(context: Context) {
-            // 15 minutes is the shortest Android allows.
-            val request = PeriodicWorkRequestBuilder<AnnouncementWorker>(15, TimeUnit.MINUTES)
+            // Without the notices every look costs the server several requests, and it has a daily limit.
+            val request = PeriodicWorkRequestBuilder<AnnouncementWorker>(if (NewsBoard.configured) 15 else 120, TimeUnit.MINUTES)
                 .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
                 .build()
             WorkManager.getInstance(context)
