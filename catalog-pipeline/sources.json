@@ -15252,7 +15252,7 @@
       "package": "com.klyx",
       "category": "development",
       "author": "klyx-dev",
-      "icon": "https://raw.githubusercontent.com/klyx-dev/klyx/HEAD/app/android/src/main/res/mipmap-xxxhdpi/ic_launcher.png",
+      "icon": "https://raw.githubusercontent.com/klyx-dev/klyx/HEAD/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png",
       "summary": "A lightweight, high-performance code editor for Android.",
       "license": "",
       "trust": "VERIFIED_SOURCE",
