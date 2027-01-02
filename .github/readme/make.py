@@ -9,7 +9,7 @@ from fontTools.pens.svgPathPen import SVGPathPen
 from fontTools.pens.transformPen import TransformPen
 from fontTools.ttLib import TTFont
 from fontTools.varLib.instancer import instantiateVariableFont
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw
 
 OUT = Path(__file__).parent
 ROOT = OUT.parents[1]
@@ -143,44 +143,6 @@ def hero():
         + lines(TEXT, "Handset finds free apps that can\nreplace the ones you pay for, and\nkeeps them up to date.", 26, 240, 18, BLACK) + "</g>", css, title)
 
 
-# ---- TV and computer: the address is typed on the laptop, then the page with the button opens ----
-
-def devices(x, y, scale):
-    address, css = "192.168.1.3:33175", []
-    step = MONO.width("0", 15)
-    typed = []
-    for i, c in enumerate(address):
-        at = 12 + i * 1.6
-        typed.append(f'<g class="k{i}">' + MONO.draw(c, 92 + i * step, 46, 15, BLACK) + "</g>")
-        css.append(f"@keyframes k{i}{{0%,{at:.1f}%{{opacity:0}}{at + .1:.1f}%,100%{{opacity:1}}}}.k{i}{{animation:k{i} 10s linear infinite}}")
-    opened = 46
-    css.append(f"@keyframes page{{0%,{opened}%{{opacity:0;transform:translateY(14px)}}{opened + 4}%,100%{{opacity:1;transform:none}}}}.page{{animation:page 10s {ease} infinite}}")
-    css.append("@keyframes press{0%,64%,70%,100%{transform:none}67%{transform:scale(.94)}}.press{transform-origin:205px 196px;animation:press 10s ease-in-out infinite}")
-    css.append("@keyframes bar{0%,68%{transform:scaleX(0)}88%,100%{transform:scaleX(1)}}.bar{transform-origin:125px 0;animation:bar 10s ease-out infinite}")
-    laptop = (rect(0, 0, 410, 262, 18, BLACK) + rect(12, 12, 386, 238, 8, WHITE) + rect(24, 24, 362, 34, 17, "#E8EAEE")
-              + '<circle cx="46" cy="41" r="5" fill="#9AA1AC"/><circle cx="62" cy="41" r="5" fill="#9AA1AC"/>' + "".join(typed)
-              + '<g class="page">' + mark(176, 78, 58) + BOLD.draw("LocalSend", 205, 162, 18, BLACK, "middle")
-              + '<g class="press">' + rect(125, 176, 160, 40, 20, BLUE) + BOLD.draw("Download", 205, 201, 15, WHITE, "middle") + "</g>"
-              + rect(125, 228, 160, 5, 2.5, "#DDE1E8") + f'<g class="bar">{rect(125, 228, 160, 5, 2.5, BLUE)}</g></g>'
-              + f'<path d="M-34 262H444V270Q444 284 430 284H-20Q-34 284 -34 270Z" fill="#D5DAE3"/>')
-    phone = (rect(-64, 96, 128, 226, 24, BLACK) + rect(-56, 104, 112, 210, 17, "#1C1C1E")
-             + lines(TEXT, "On your\ncomputer, type", 0, 152, 12, "#C9CCD3", anchor="middle") + rect(-48, 186, 96, 34, 9, WHITE)
-             + MONO_BOLD.draw(address, 0, 207, 8.6, BLACK, "middle") + BOLD.draw("Done", 0, 286, 13, WHITE, "middle"))
-    return f'<g transform="translate({x} {y}) scale({scale})">{laptop}<g transform="translate(-4 0)">{phone}</g></g>', "".join(css)
-
-
-def screens():
-    title = "Free apps for your TV and computer. Type the short address from your phone, and the download page opens."
-    art, css = devices(470, 84, 0.9)
-    svg("screens.svg", 900, 430, rect(0, 0, 900, 430, 32, BLUE)
-        + lines(BOLD, "Your TV and\ncomputer too", 48, 110, 46, WHITE, lead=1.08, track=-0.035)
-        + lines(TEXT, "Pick an app, tap Send, and type\nthe short address on the other\nscreen. Its download page opens.\nNo cable needed.", 48, 212, 19, WHITE) + art, css, title)
-    art, css = devices(82, 290, 0.66)
-    svg("screens-phone.svg", 400, 540, rect(0, 0, 400, 540, 28, BLUE)
-        + lines(BOLD, "Your TV and\ncomputer too", 26, 66, 44, WHITE, lead=1.06, track=-0.035)
-        + lines(TEXT, "Pick an app, tap Send, and type the\nshort address on the other screen.\nNo cable needed.", 27, 160, 17.5, WHITE) + art, css, title)
-
-
 # ---- bar at the top and the buttons ----
 
 def bar():
@@ -205,49 +167,21 @@ def buttons():
             svg(f"{name}-{tone}.svg", 200, 72, rect(0, 0, 200, 72, 36, fill) + BOLD.draw(label, 100, 42, 17, ink, "middle"), title=label)
 
 
-def closing():
-    title = "Get Handset Store. Free, open source, for Android 8 and newer."
-    svg("end.svg", 900, 250, rect(0, 0, 900, 250, 32, LIME) + lines(BOLD, "Get Handset", 48, 128, 82, "#121600", track=-0.045)
-        + TEXT.draw("Free and open source, for Android 8 and newer.", 51, 184, 21, "#121600") + mark(684, 41, 168), title=title)
-    svg("end-phone.svg", 400, 330, rect(0, 0, 400, 330, 28, LIME) + mark(26, 30, 84) + BOLD.draw("Get Handset", 24, 192, 60, "#121600", track=-0.045)
-        + lines(TEXT, "Free and open source,\nfor Android 8 and newer.", 26, 236, 19, "#121600"), title=title)
+# ---- real screenshots, whole, with round corners ----
+
+def rounded(picture, name, width, radius):
+    picture = picture.convert("RGB").resize((width, round(width * picture.height / picture.width)), Image.LANCZOS)
+    mask = Image.new("L", (picture.width * 4, picture.height * 4))
+    ImageDraw.Draw(mask).rounded_rectangle((0, 0, mask.width - 1, mask.height - 1), radius * 4, fill=255)
+    picture.putalpha(mask.resize(picture.size, Image.LANCZOS))
+    picture.save(OUT / f"{name}.webp", quality=88, method=6)
 
 
-# ---- cards with a screenshot ----
-
-def card(name, shot, colour, ink, head, say):
-    s, w, h = 2, 440, 560  # drawn at twice the size it is shown at
-    def font(weight, size):
-        face = ImageFont.truetype(str(FONTS / "plus_jakarta_var.ttf"), size * s)
-        face.set_variation_by_axes([weight])
-        return face
-    def rounded(size, radius):
-        big = Image.new("L", (size[0] * 2, size[1] * 2))
-        ImageDraw.Draw(big).rounded_rectangle((0, 0, size[0] * 2 - 1, size[1] * 2 - 1), radius * 2, fill=255)
-        return big.resize(size, Image.LANCZOS)
-    page = Image.new("RGB", (w * s, h * s), colour)
-    draw = ImageDraw.Draw(page)
-    draw.multiline_text((30 * s, 26 * s), head, ink, font(600, 33), spacing=2 * s)
-    draw.multiline_text((31 * s, 122 * s), say, ink, font(500, 16.5), spacing=5 * s)
-    pw = 316
-    screen = Image.open(SHOTS / shot).convert("RGB")
-    ph = round(pw * screen.height / screen.width)
-    body = Image.new("RGB", ((pw + 18) * s, (ph + 18) * s), BLACK)
-    small = screen.resize((pw * s, ph * s), Image.LANCZOS)
-    body.paste(small, (9 * s, 9 * s), rounded(small.size, 30 * s))
-    page.paste(body, ((w - pw - 18) * s // 2, 196 * s), rounded(body.size, 38 * s))
-    page.putalpha(rounded(page.size, 32 * s))
-    page.save(OUT / f"{name}.webp", quality=88, method=6)
-
-
-def cards():
-    card("save", "01_home_savings.png", PINK, WHITE, "See what you\ncould save", "It looks at the apps you have and adds it\nup. The scan stays on your phone.")
-    card("app", "02_app_page.png", SKY, BLACK, "Know what an\napp changes", "What it saves, what it takes out, and\nwhere the file comes from.")
-    card("stores", "04_stores.png", ORANGE, BLACK, "Patched apps,\nkept up to date", "Morphe, Reseam and Shizuku each have\ntheir own page.")
-    card("phone", "05_my_phone.png", YELLOW, BLACK, "Swap several\napps at once", "Starter kits for privacy, or for leaving\nGoogle's apps behind.")
+def screenshots():
+    for name, shot in (("home", "01_home_savings"), ("app", "02_app_page"), ("phone", "05_my_phone"), ("tv", "03_tv_and_pc")):
+        rounded(Image.open(SHOTS / f"{shot}.png"), name, 540, 40)
 
 
 if __name__ == "__main__":
-    for draw_part in (hero, screens, bar, buttons, closing, cards):
+    for draw_part in (hero, bar, buttons, screenshots):
         draw_part()
-    print(f"{sum(f.stat().st_size for f in OUT.iterdir()) / 1e6:.1f} MB in {len(list(OUT.iterdir()))} files")
