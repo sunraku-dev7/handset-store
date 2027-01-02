@@ -15,23 +15,16 @@
 <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-1463FF?labelColor=17171A&style=flat-square" alt="GPL-3.0 license"></a>
 </p>
 
-## What it looks like
-
-Home adds up the paid apps on your phone and shows what you could save. The scan stays on the phone. An app's page says what it replaces and what was changed in it. On My Phone you can swap several apps in one go.
-
 <p align="center">
-<a href="fastlane/metadata/android/en-US/images/phoneScreenshots/01_home_savings.png"><img src=".github/readme/home.webp" width="32%" alt="Home: the paid apps on this phone and what they cost in a year"></a>
-<a href="fastlane/metadata/android/en-US/images/phoneScreenshots/02_app_page.png"><img src=".github/readme/app.webp" width="32%" alt="The page of YouTube Morphe: size, version, what it saves and what was changed"></a>
-<a href="fastlane/metadata/android/en-US/images/phoneScreenshots/05_my_phone.png"><img src=".github/readme/phone.webp" width="32%" alt="My Phone: the swap plan and the starter kits"></a>
+<img src=".github/readme/card-save.webp" width="404" alt="See what you could save. Home adds up the paid apps on your phone. The scan stays on the phone.">
+<img src=".github/readme/card-app.webp" width="404" alt="Know what an app changes. The page of an app shows what it saves, what it takes out and where the file comes from.">
 </p>
 
-## Apps for your TV and computer
-
-Pick an app, tap Send, and type the short address on the other screen. Its download page opens there, so you don't need a cable. On the right is that page on a computer, for [LocalSend](https://handset-api.handset-store.workers.dev/pc/localsend).
+<p align="center"><picture><source media="(max-width: 600px)" srcset=".github/readme/screens-phone.webp"><img src=".github/readme/screens.webp" width="100%" align="top" alt="Your TV and computer too. Pick an app, tap Send, and type the short address on the other screen. Its download page opens."></picture></p>
 
 <p align="center">
-<a href="fastlane/metadata/android/en-US/images/phoneScreenshots/03_tv_and_pc.png"><img src=".github/readme/tv.webp" width="24%" alt="The TV and PC page in the app"></a>
-<a href="https://handset-api.handset-store.workers.dev/pc/localsend"><img src=".github/readme/computer.webp" width="74%" alt="The download page of LocalSend on a computer, with buttons for Linux, Windows and Mac"></a>
+<img src=".github/readme/card-stores.webp" width="404" alt="Patched apps, kept up to date. Morphe, Reseam and Shizuku each have their own page.">
+<img src=".github/readme/card-phone.webp" width="404" alt="Swap several apps at once, with starter kits for privacy or for leaving Google's apps behind.">
 </p>
 
 ## Everything it does
@@ -125,6 +118,10 @@ node worker/test.mjs
 - `worker/` - Cloudflare Worker and Turso (`libSQL`) / `handset-news` static-pulse backend for Community posts, comments, accounts, app submissions, share cards, and remote notices
 
 </details>
+
+<br>
+
+<p align="center"><a href="https://github.com/sunraku-dev7/handset-store/releases/latest"><picture><source media="(max-width: 600px)" srcset=".github/readme/end-phone.svg"><img src=".github/readme/end.svg" width="100%" align="top" alt="Get Handset. Free and open source, for Android 8 and newer."></picture></a></p>
 
 ## License and credits
 

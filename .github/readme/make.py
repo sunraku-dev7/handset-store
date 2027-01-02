@@ -9,7 +9,7 @@ from fontTools.pens.svgPathPen import SVGPathPen
 from fontTools.pens.transformPen import TransformPen
 from fontTools.ttLib import TTFont
 from fontTools.varLib.instancer import instantiateVariableFont
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFont
 
 OUT = Path(__file__).parent
 ROOT = OUT.parents[1]
@@ -167,21 +167,80 @@ def buttons():
             svg(f"{name}-{tone}.svg", 200, 72, rect(0, 0, 200, 72, 36, fill) + BOLD.draw(label, 100, 42, 17, ink, "middle"), title=label)
 
 
-# ---- real screenshots, whole, with round corners ----
-
-def rounded(picture, name, width, radius):
-    picture = picture.convert("RGB").resize((width, round(width * picture.height / picture.width)), Image.LANCZOS)
-    mask = Image.new("L", (picture.width * 4, picture.height * 4))
-    ImageDraw.Draw(mask).rounded_rectangle((0, 0, mask.width - 1, mask.height - 1), radius * 4, fill=255)
-    picture.putalpha(mask.resize(picture.size, Image.LANCZOS))
-    picture.save(OUT / f"{name}.webp", quality=88, method=6)
+def closing():
+    title = "Get Handset Store. Free, open source, for Android 8 and newer."
+    svg("end.svg", 900, 250, rect(0, 0, 900, 250, 32, LIME) + lines(BOLD, "Get Handset", 48, 128, 82, "#121600", track=-0.045)
+        + TEXT.draw("Free and open source, for Android 8 and newer.", 51, 184, 21, "#121600") + mark(684, 41, 168), title=title)
+    svg("end-phone.svg", 400, 330, rect(0, 0, 400, 330, 28, LIME) + mark(26, 30, 84) + BOLD.draw("Get Handset", 24, 192, 60, "#121600", track=-0.045)
+        + lines(TEXT, "Free and open source,\nfor Android 8 and newer.", 26, 236, 19, "#121600"), title=title)
 
 
-def screenshots():
-    for name, shot in (("home", "01_home_savings"), ("app", "02_app_page"), ("phone", "05_my_phone"), ("tv", "03_tv_and_pc")):
-        rounded(Image.open(SHOTS / f"{shot}.png"), name, 540, 40)
+# ---- cards with real screenshots, drawn at twice the size they are shown at ----
+
+S = 2
+
+
+def font(weight, size):
+    face = ImageFont.truetype(str(FONTS / "plus_jakarta_var.ttf"), size * S)
+    face.set_variation_by_axes([weight])
+    return face
+
+
+def rounded(size, radius):
+    big = Image.new("L", (size[0] * 2, size[1] * 2))
+    ImageDraw.Draw(big).rounded_rectangle((0, 0, big.width - 1, big.height - 1), radius * 2, fill=255)
+    return big.resize(size, Image.LANCZOS)
+
+
+def sheet(w, h, colour, ink, head, head_at, head_size, say, say_at, say_size):
+    page = Image.new("RGB", (w * S, h * S), colour)
+    draw = ImageDraw.Draw(page)
+    draw.multiline_text((head_at[0] * S, head_at[1] * S), head, ink, font(600, head_size), spacing=2 * S)
+    draw.multiline_text((say_at[0] * S, say_at[1] * S), say, ink, font(500, say_size), spacing=5 * S)
+    return page
+
+
+def place(page, screen, x, y, width, edge, radius):
+    """Puts a screenshot on the page with a black edge around it."""
+    screen = screen.convert("RGB").resize((width * S, round(width * S * screen.height / screen.width)), Image.LANCZOS)
+    frame = Image.new("RGB", (screen.width + 2 * edge * S, screen.height + 2 * edge * S), BLACK)
+    frame.paste(screen, (edge * S, edge * S), rounded(screen.size, (radius - edge) * S))
+    page.paste(frame, (x * S, y * S), rounded(frame.size, radius * S))
+
+
+def save(page, name, radius=32):
+    page.putalpha(rounded(page.size, radius * S))
+    page.save(OUT / f"{name}.webp", quality=88, method=6)
+
+
+def card(name, shot, colour, ink, head, say):
+    page = sheet(440, 560, colour, ink, head, (30, 26), 33, say, (31, 122), 16.5)
+    place(page, Image.open(SHOTS / shot), 53, 196, 316, 9, 38)
+    save(page, f"card-{name}")
+
+
+def cards():
+    card("save", "01_home_savings.png", PINK, WHITE, "See what you\ncould save", "It looks at the apps you have and adds it\nup. The scan stays on your phone.")
+    card("app", "02_app_page.png", SKY, BLACK, "Know what an\napp changes", "What it saves, what it takes out, and\nwhere the file comes from.")
+    card("stores", "04_stores.png", ORANGE, BLACK, "Patched apps,\nkept up to date", "Morphe, Reseam and Shizuku each have\ntheir own page.")
+    card("phone", "05_my_phone.png", YELLOW, BLACK, "Swap several\napps at once", "Starter kits for privacy, or for leaving\nGoogle's apps behind.")
+
+
+def screens():
+    """The TV page of the app, and computer.webp: the page that opens on a computer, taken in a browser."""
+    phone = Image.open(SHOTS / "03_tv_and_pc.png")
+    computer = Image.open(OUT / "computer.webp").crop((140, 30, 900, 610))
+    head = "Your TV and\ncomputer too"
+    page = sheet(900, 430, BLUE, WHITE, head, (48, 56), 44, "Pick an app, tap Send, and type\nthe short address on the other\nscreen. Its download page opens.\nNo cable needed.", (49, 186), 18)
+    place(page, computer, 442, 44, 404, 8, 20)
+    place(page, phone, 364, 116, 156, 6, 24)
+    save(page, "screens")
+    page = sheet(400, 560, BLUE, WHITE, head, (26, 24), 42, "Pick an app, tap Send, and type the\nshort address on the other screen.\nNo cable needed.", (27, 142), 17)
+    place(page, computer, 82, 250, 284, 7, 18)
+    place(page, phone, 24, 322, 116, 5, 20)
+    save(page, "screens-phone", 28)
 
 
 if __name__ == "__main__":
-    for draw_part in (hero, bar, buttons, screenshots):
+    for draw_part in (hero, bar, buttons, closing, cards, screens):
         draw_part()
