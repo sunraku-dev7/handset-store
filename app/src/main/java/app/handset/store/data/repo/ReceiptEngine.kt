@@ -16,6 +16,23 @@ import kotlin.math.roundToLong
 
 enum class ReceiptLineType { MONEY, PRIVACY, BLOAT }
 
+// What most people watch and listen to comes first. Few people give up a chat assistant, so those come last.
+private val WATCH_AND_LISTEN = listOf(
+    "netflix", "youtube", "spotify", "yt_music", "prime_video", "hotstar", "sonyliv", "crunchyroll",
+    "apple_music", "soundcloud", "pandora", "audible", "pocket_casts",
+)
+private val ASSISTANTS = setOf("chatgpt", "claude", "gemini")
+
+/** Few people would give one of these up, so they are left out where there is room for only a few. */
+internal fun isAssistant(plan: String?): Boolean = plan in ASSISTANTS
+
+/** Where a paid plan goes in a list: lower comes first. [plan] is its key in prices.json. */
+internal fun planOrder(plan: String?): Int = when (plan) {
+    in WATCH_AND_LISTEN -> WATCH_AND_LISTEN.indexOf(plan)
+    in ASSISTANTS -> WATCH_AND_LISTEN.size + 1
+    else -> WATCH_AND_LISTEN.size
+}
+
 data class ReceiptOption(
     val appId: String,
     val label: String,
@@ -389,7 +406,7 @@ object ReceiptEngine {
                 name = label,
             )
             if (type == ReceiptLineType.MONEY) repriced(line, first, prices, currency) else line
-        }.sortedWith(compareBy<ReceiptLine> { it.type }.thenByDescending { it.yearlySavings ?: 0.0 }.thenBy { it.name.lowercase(Locale.ROOT) })
+        }.sortedWith(compareBy<ReceiptLine> { it.type }.thenBy { planOrder(it.plan ?: it.priceKey) }.thenByDescending { it.yearlySavings ?: 0.0 }.thenBy { it.name.lowercase(Locale.ROOT) })
 
         val already = swapped.size
         val moneyCount = lines.count { it.yearlySavings != null }

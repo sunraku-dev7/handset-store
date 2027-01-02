@@ -1,5 +1,14 @@
 package app.handset.store
 
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
+import app.handset.store.data.repo.isFor
+import app.handset.store.ui.components.strongestColor
+import app.handset.store.data.repo.installedAs
+import app.handset.store.data.repo.with
+import app.handset.store.ui.screens.with
 import app.handset.store.data.catalog.Shelf
 import app.handset.store.data.remote.friendlyError
 import app.handset.store.data.remote.HandsetApi
@@ -29,6 +38,7 @@ import app.handset.store.ui.theme.renderCue
 import app.handset.store.ui.theme.HandsetSoundEvent
 import app.handset.store.ui.theme.SoundStyle
 import org.junit.Assert.assertNull
+import app.handset.store.ui.screens.doneLines
 import app.handset.store.data.repo.LinkPreview
 import app.handset.store.data.repo.acceptedRows
 import app.handset.store.data.repo.AcceptedSource
@@ -388,6 +398,34 @@ class HandsetUnitTest {
     }
 
     @Test
+    fun launcherIcons_areNeverDrawnWithPainterResource() {
+        // They are adaptive icons since Android 8, and painterResource crashes on those.
+        val adaptive = java.io.File("src/main/res/drawable-anydpi-v26").list().orEmpty().map { it.removeSuffix(".xml") }
+        assertTrue("ic_launcher_handset" in adaptive)
+        val wrong = java.io.File("src/main/java").walk().filter { it.extension == "kt" }
+            .filter { file -> file.readText().let { text -> adaptive.any { "painterResource(R.drawable.$it)" in text } } }.map { it.name }.toList()
+        assertEquals(emptyList<String>(), wrong)
+    }
+
+    @Test
+    fun firstStarts_askForOneThingAtATime() {
+        val star = app.handset.store.data.remote.Prompt(id = "star", title = "star", priority = "important")
+        fun popsUp(opens: Int) = app.handset.store.data.remote.pickPrompt(listOf(star), emptySet(), 9, opens) != null
+        assertEquals(listOf(false, false, true), (1..3).map(::popsUp))
+        val urgent = star.copy(priority = "blocking", ctaUrl = "https://example.org")
+        assertEquals("star", app.handset.store.data.remote.pickPrompt(listOf(urgent), emptySet(), 9, 1)?.id)
+
+        fun ask(opens: Int, noAccount: Boolean = true, tipSeen: Boolean = false, notified: Boolean = false) =
+            app.handset.store.data.remote.nextAsk(opens, noAccount, tipSeen, notified)?.name
+        assertEquals(null, ask(1))
+        assertEquals("ACCOUNT", ask(2))
+        assertEquals(null, ask(2, noAccount = false))
+        assertEquals("SHARE_TIP", ask(3, noAccount = false))
+        assertEquals("NOTIFICATIONS", ask(4, noAccount = false, tipSeen = true))
+        assertEquals(null, ask(9, noAccount = false, tipSeen = true, notified = true))
+    }
+
+    @Test
     fun remotePrompts_respectVersionExpiryAndHandledIds() {
         val today = java.time.LocalDate.of(2027, 1, 10)
         fun prompt(id: String, priority: String = "normal", cta: String = "", expires: String = "", max: Int = 100) =
@@ -395,7 +433,7 @@ class HandsetUnitTest {
                 id = id, title = id, priority = priority, ctaUrl = cta, expiresAt = expires, maxVersionCode = max,
             )
         fun pick(vararg prompts: app.handset.store.data.remote.Prompt, handled: Set<String> = emptySet()) =
-            app.handset.store.data.remote.pickPrompt(prompts.toList(), handled, 9, 1, today)?.id
+            app.handset.store.data.remote.pickPrompt(prompts.toList(), handled, 9, 3, today)?.id
 
         assertEquals("b", pick(prompt("a"), prompt("b", "blocking", "https://example.org")))
         assertEquals("b", pick(prompt("b", "blocking", "https://example.org"), handled = setOf("b")))
@@ -410,6 +448,34 @@ class HandsetUnitTest {
         assertEquals(null, pick(prompt("a"), prompt("b").copy(type = "poll", options = listOf("x", "y"), endpointUrl = "https://example.org")))
         val dated = listOf(prompt("a").copy(createdAt = "2027-01-01"), prompt("b").copy(createdAt = "2027-01-09"), prompt("c"))
         assertEquals(setOf("a"), app.handset.store.data.remote.beforeInstall(dated, java.time.LocalDate.of(2027, 1, 5)))
+    }
+
+    @Test
+    fun popUps_repeatDailyAndOnlyHaveButtonsThatWork() {
+        val today = java.time.LocalDate.of(2027, 1, 10)
+        fun button(to: String) = app.handset.store.data.remote.PromptButton("Go", to)
+        val tip = app.handset.store.data.remote.Prompt(id = "tip", title = "tip", priority = "important", repeat = "daily", createdAt = "2027-01-01")
+        fun pick(handled: Collection<String>, day: java.time.LocalDate, vararg more: app.handset.store.data.remote.Prompt) =
+            app.handset.store.data.remote.pickPrompt(listOf(tip) + more, handled.toSet(), 14, 3, day)?.id
+        val closed = tip.marks(used = false, today)
+        assertEquals(null, pick(closed, today))
+        assertEquals("tip", pick(closed, today.plusDays(1)))
+        // Reading it in the list does not stop it. Pressing its button does.
+        assertEquals("tip", pick(listOf("tip"), today))
+        assertEquals(null, pick(tip.marks(used = true, today), today.plusDays(1)))
+        // A newer one that was seen does not hold it back.
+        assertEquals("tip", pick(listOf("new"), today, tip.copy(id = "new", repeat = "")))
+        val later = java.time.LocalDate.of(2027, 1, 5)
+        assertEquals(setOf("tip", "tip@done"), app.handset.store.data.remote.beforeInstall(listOf(tip), later))
+        assertEquals(emptySet<String>(), app.handset.store.data.remote.beforeInstall(listOf(tip.copy(newcomers = true)), later))
+
+        val mixed = tip.copy(buttons = listOf(button("place:share"), button("place:later-version"), button("http://example.org"), button("app:aegis"), button("close")))
+        assertEquals(listOf("place:share", "app:aegis", "close"), mixed.actions.map { it.to })
+        assertEquals(listOf("https://example.org"), tip.copy(ctaUrl = "https://example.org").actions.map { it.to })
+        // The dashboard offers exactly the places this version can open.
+        val offered = java.io.File("../worker/src/prompts.js").readText().substringAfter("PLACES = {").substringBefore("};")
+        val names = Regex("(?m)^ {2}(\\w+):").findAll(offered).map { it.groupValues[1].uppercase() }.toSet()
+        assertEquals(app.handset.store.data.remote.Place.entries.map { it.name }.toSet(), names)
     }
 
     @Test
@@ -460,6 +526,8 @@ class HandsetUnitTest {
             LinkPreview.readmeIcon("![Build](https://img.shields.io/icon.svg)\n<img src=\"art/logo.png\" width=80>\n![shot](one.png)", "https://x.example/r/"),
         )
         assertEquals("", LinkPreview.readmeIcon("![shot](one.png) ![x](https://f-droid.org/badge/get-it-on.png)", "https://x.example/r/"))
+        assertEquals("https://x.example/r/main.png", LinkPreview.readmeIcon("![App logo](main.png)", "https://x.example/r/"))
+        assertEquals("app/ic_launcher_round.webp", LinkPreview.iconIn(listOf("app/ic_launcher_round.webp", "art/photo.png")))
         assertEquals("assets/idroid-logo.svg", LinkPreview.iconIn(listOf("docs/logo.png", "assets/idroid-logo.svg"), "idroid"))
     }
 
@@ -509,6 +577,81 @@ class HandsetUnitTest {
             """{"apps":[{"id":"kite","name":"Kite","added_at":"2026-01-31"}]}""",
         )
         assertEquals("2026-01-31", sent.apps.single().addedAt)
+    }
+
+    @Test
+    fun acceptedApps_bringTheirDevicesPlanAndTheDevelopersOwnPage() {
+        val sent = kotlinx.serialization.json.Json.decodeFromString<app.handset.store.data.repo.AcceptedList>(
+            """{"apps":[{"id":"tune","name":"Tune","tv":true,"pc":["windows"],"plan":"poweramp"},{"id":"kite","name":"Kite","plan":""},{"id":"reef","name":"Reef"}],
+               "edits":[{"id":"tune","name":"Tune Pro","description":"Plays every song.","category":"music","icon":"https://github.com/tune.png"}]}""",
+        )
+        fun listed(id: String, name: String = id) = fakeApp(id, name, "org.$id", UpgradeCategory.CUSTOMIZATION, savingsKey = "spotify").with(
+            sent.apps.firstOrNull { it.id == id }, sent.edits.firstOrNull { it.id == id },
+        )
+        val tune = listed("tune")
+        assertEquals(listOf("Tune Pro", "Plays every song.", "https://github.com/tune.png", "poweramp"), listOf(tune.name, tune.summary, tune.iconUrl, tune.savingsKey))
+        assertEquals(app.handset.store.data.model.StoreCategory.MUSIC, tune.category)
+        assertEquals("a patched build keeps its mark", "Tune Pro*", listed("tune", "Tune*").name)
+        assertEquals("read, and it replaces no plan", null, listed("kite").savingsKey)
+        assertEquals("nobody looked yet", "spotify", listed("reef").savingsKey)
+        val edit = sent.edits.single().copy(page = "https://github.com/maker/tune")
+        assertTrue(edit.isFor(tune.copy(repoSlug = "maker/tune")))
+        assertFalse("a fork with the same name", edit.isFor(tune.copy(repoSlug = "fork/tune")))
+        assertFalse(edit.isFor(tune.copy(repoSlug = "")))
+        val platforms = app.handset.store.ui.screens.Platforms(tv = setOf("old"), pc = mapOf("old" to listOf("linux")))
+        val now = platforms.with(listOf(tune, listed("kite")))
+        assertEquals(setOf("old", "tune"), now.tv)
+        assertEquals(mapOf("old" to listOf("linux"), "tune" to listOf("windows")), now.pc)
+    }
+
+    @Test
+    fun logoColour_isOneThatIsInTheLogo() {
+        val yellow = 0xFFFFCC00.toInt()
+        val blue = 0xFF3366FF.toInt()
+        val white = 0xFFFFFFFF.toInt()
+        // Mixed, these two would be green.
+        assertEquals(Color(yellow), strongestColor(IntArray(256) { if (it < 100) yellow else if (it < 170) blue else white }))
+        assertEquals(Color(blue), strongestColor(IntArray(256) { if (it < 60) yellow else if (it < 200) blue else 0 }))
+        assertEquals(null, strongestColor(IntArray(256) { if (it < 5) blue else white }))
+    }
+
+    @Test
+    fun installedApp_keepsThePackageItReallyHas() {
+        val unnamed = fakeApp("idroid", "iDroid", "", UpgradeCategory.CUSTOMIZATION)
+        assertEquals("com.real.app", unnamed.installedAs("com.real.app").packageName)
+        assertTrue(unnamed.installedAs("com.real.app") in OnPhone(setOf("com.real.app")))
+        assertEquals("", unnamed.installedAs(null).packageName)
+        val wrong = unnamed.copy(packageName = "com.listed.app")
+        assertEquals("com.real.app", wrong.installedAs("com.real.app").packageName)
+        assertEquals("each patch has its own", "com.listed.app", wrong.copy(trustTier = TrustTier.UNOFFICIAL).installedAs("com.real.app").packageName)
+    }
+
+    @Test
+    fun cards_areBrightAndEasyToReadInEveryColour() {
+        val c = app.handset.store.ui.theme.HandsetColors
+        fun contrast(a: Color, b: Color): Float {
+            val (low, high) = listOf(a.luminance(), b.luminance()).sorted()
+            return (high + 0.05f) / (low + 0.05f)
+        }
+        val logos = (0..360 step 5).flatMap { hue -> listOf(0f, 0.8f, 1f).map { c.brightCard(hue.toFloat(), it) } }
+        for (card in logos + listOf(c.CardMoney, c.CardGive, c.CardShare, c.CardClean, c.CardScreen, c.CardFresh, c.CardPlain)) {
+            val ink = c.cardInk(card)
+            // Both ends of the card, with and without the patch behind small things.
+            for (end in listOf(card, lerp(card, Color.Black, 0.08f))) for (back in listOf(end, c.cardWell(ink).compositeOver(end))) {
+                assertTrue("$card: ${contrast(back, ink)}", contrast(back, ink) >= 4.5f)
+            }
+        }
+        assertTrue(contrast(c.TileScreen, c.OnTileScreen) >= 4.5f)
+    }
+
+    @Test
+    fun developersPage_saysWhatIsMissingBeforeItIsSent() {
+        val page = app.handset.store.data.remote.PageDetails("Tune", "Plays every song on your phone.", "music", "", "https://github.com/tune.png")
+        assertEquals(null, app.handset.store.ui.screens.pageProblem(page))
+        assertEquals(null, app.handset.store.ui.screens.pageProblem(page.copy(website = "https://tune.example/app")))
+        assertEquals("The website must start with https://", app.handset.store.ui.screens.pageProblem(page.copy(website = "tune.example")))
+        assertEquals("Add an icon", app.handset.store.ui.screens.pageProblem(page.copy(icon = "")))
+        assertEquals("Write a little more about the app", app.handset.store.ui.screens.pageProblem(page.copy(description = "Music")))
     }
 
     @Test
@@ -966,6 +1109,41 @@ class HandsetUnitTest {
         assertNull(offered("4.1.1", official.copy(version = "2026-12-26")))
         assertTrue(InstalledAppMatch(official, "4.1.1", "4.2.1", hasUpdate = true).fitsCopy)
         assertFalse(InstalledAppMatch(official, "4.1.1", "4.2.1", hasUpdate = true, otherKey = true).fitsCopy)
+    }
+
+    @Test
+    fun onlyOneWayToInstall_isShownAsChosen() {
+        fun way(shizuku: Boolean = false, root: Boolean = false, installer: String = "") =
+            app.handset.store.ui.HandsetUiState(useShizuku = shizuku, useRoot = root, installerApp = installer).installWay
+        assertEquals("", way())
+        assertEquals("org.other.installer", way(installer = "org.other.installer"))
+        assertEquals("root", way(root = true))
+        // Before 2.0.5 both switches could be on, and Shizuku went first.
+        assertEquals("shizuku", way(shizuku = true, root = true))
+    }
+
+    @Test
+    fun skippingTheWait_goesOneStepAtATime() {
+        fun step(installed: Boolean, running: Boolean, on: Boolean) = app.handset.store.ui.screens.waitStep(installed, running, on).name
+        assertEquals("GET", step(installed = false, running = false, on = false))
+        assertEquals("START", step(installed = true, running = false, on = false))
+        assertEquals("ALLOW", step(installed = true, running = true, on = false))
+        assertEquals("DONE", step(installed = false, running = false, on = true))
+    }
+
+    @Test
+    fun copyOfAMakerWhoStopped_isOfferedTheStoresUsualPick() {
+        fun maker(name: String, version: String) = app.handset.store.data.model.PatchChoice(key = name, by = name, apk = "https://e.org/$name.apk", version = version)
+        val insta = fakeApp("insta-morphe", "Insta Morphe", "com.insta", UpgradeCategory.PRIVACY, TrustTier.UNOFFICIAL)
+            .copy(version = "439.0.0.37", patchKey = "old", patchChoices = listOf(maker("usual", "458.0.0.58"), maker("old", "439.0.0.37")))
+        fun offered(installed: String, build: HandsetAppItem = insta, fitting: String = "old") =
+            DeviceScannerEngine.newerMaker(listOf(build), "com.insta", installed) { it.patchKey == fitting }
+        assertEquals("usual", offered("439.0.0.37")?.patchKey)
+        assertEquals("458.0.0.58", offered("439.0.0.37")?.version)
+        assertNull("already newer", offered("460.0.0.45"))
+        assertNull("same key, so the maker was chosen", DeviceScannerEngine.newerMaker(listOf(insta), "com.insta", "439.0.0.37") { true })
+        assertNull("a date says nothing", offered("439.0.0.37", insta.copy(version = "2026-12-28", patchChoices = emptyList())))
+        assertNull("not a patched app", offered("1.0", insta.copy(trustTier = TrustTier.VERIFIED_SOURCE)))
     }
 
     @Test
@@ -1870,6 +2048,22 @@ class HandsetUnitTest {
     }
 
     @Test
+    fun licenses_keepEveryWordAndFitAPhone() {
+        val words = Regex("\\s+")
+        listOf("NOTICE", "LICENSE").forEach { name ->
+            val text = java.io.File("../$name").readText()
+            val shown = app.handset.store.ui.screens.licenseParts(text)
+            assertEquals(text.trim().split(words).filterNot { word -> word.length > 9 && word.all { it == '-' } }, shown.flatMap { it.split(words) })
+        }
+        val notice = java.io.File("../NOTICE").readText()
+        listOf("Google Inc.", "QOS.ch", "RikkaW", "Copyright 2025 Kyant", "APACHE LICENSE", "SIL OPEN FONT LICENSE").forEach { assertTrue(it, it in notice) }
+        val parts = app.handset.store.ui.screens.licenseParts(notice)
+        val retired = parts.indexOfFirst { it.startsWith("Retired: catalog data up to version 2.0.3, and early inspiration\n") }
+        assertTrue("after every other credit", retired > parts.indexOfFirst { it.startsWith("Bundled fonts") })
+        assertEquals(listOf("One\nhttps://a.test"), app.handset.store.ui.screens.licenseParts("One\n    https://a.test\n"))
+    }
+
+    @Test
     fun everyCredit_hasAPersonAndAnIdea() {
         val people = HttpClientProvider.json.decodeFromString<List<app.handset.store.data.repo.Credit>>(java.io.File("src/main/assets/credits.json").readText())
         assertTrue(people.isNotEmpty() && people.all { (it.name.isNotBlank() || it.device.isNotBlank()) && it.idea.isNotBlank() })
@@ -2122,6 +2316,7 @@ class HandsetUnitTest {
             .map { it.groupValues[1].replace(":", "") }
             .toList()
         assertTrue(pins.isNotEmpty())
+        assertFalse("icons come from the catalog alone", "IconUrl" in java.io.File("src/main/assets/handset_overlay.json").readText())
         assertTrue(pins.all { it.isEmpty() || it.matches(Regex("[0-9A-Fa-f]{64}")) })
     }
 
@@ -2378,6 +2573,15 @@ class HandsetUnitTest {
     }
 
     @Test
+    fun tvFiles_areToldFromPhoneFiles() {
+        val names = app.handset.store.data.repo.ReleaseAssetNames
+        listOf("AnantPlay-TV.apk", "Mizuki-tv-armeabi-v7a.apk", "app-androidtv.apk").forEach { assertTrue(it, names.isForTv(it)) }
+        listOf("cleanmytv.apk", "App-arm64.apk", "activity.apk").forEach { assertFalse(it, names.isForTv(it)) }
+        val files = listOf("tv-arm64-v8a.apk", "tv-armeabi-v7a.apk").map { CatalogRepository.CandidateAsset(it, 1L, "https://x.y/$it") }
+        assertEquals("tv-armeabi-v7a.apk", CatalogRepository.selectBestApkAsset(files, "", AbiChoice.ARMV7, listOf("arm64-v8a", "armeabi-v7a"))?.name)
+    }
+
+    @Test
     fun autoCpu_picksTheFileForThisPhone() {
         fun pick(phone: List<String>, vararg files: String) = CatalogRepository.selectBestApkAsset(
             files.map { CatalogRepository.CandidateAsset(it, 1L, "https://x.y/$it") }, "", AbiChoice.AUTO, phone,
@@ -2504,5 +2708,303 @@ class HandsetUnitTest {
         )
         assertEquals("BUILT IN", fallbackPro.title)
         assertEquals("Pro features unlocked", fallbackPro.big)
+    }
+
+    @Test
+    fun apkIcon_readsOnlyTheFilesItNeeds() {
+        val picture = ByteArray(3_000) { (it * 7).toByte() }
+        val packed = java.io.ByteArrayOutputStream().also { out ->
+            java.util.zip.ZipOutputStream(out).use { zip ->
+                zip.putNextEntry(java.util.zip.ZipEntry("lib/big.so"))
+                zip.write(kotlin.random.Random(1).nextBytes(300_000))
+                zip.closeEntry()
+                zip.putNextEntry(java.util.zip.ZipEntry("res/icon.png"))
+                zip.write(picture)
+                zip.closeEntry()
+            }
+        }.toByteArray()
+        var asked = 0L
+        fun open(file: ByteArray) = app.handset.store.data.repo.ApkIcon.RemoteZip(file.size.toLong()) { from, until ->
+            asked += until - from
+            file.copyOfRange(from.toInt(), until.toInt())
+        }
+        assertTrue(picture.contentEquals(open(packed).read("res/icon.png")))
+        assertTrue("read $asked of ${packed.size}", asked < 80_000)
+        assertEquals(null, open(packed).read("res/other.png"))
+
+        // What goes back into the small APK stays whole and starts on a multiple of four.
+        val small = app.handset.store.data.repo.ApkIcon.zipOf(mapOf("a" to byteArrayOf(1, 2, 3), "res/icon.png" to picture))
+        assertTrue(picture.contentEquals(open(small).read("res/icon.png")))
+        val at = String(small, Charsets.ISO_8859_1).indexOf(String(picture, Charsets.ISO_8859_1))
+        assertEquals(0, at % 4)
+    }
+
+    @Test
+    fun crowd_countsAndLevels() {
+        assertEquals(null, app.handset.store.data.remote.AppCrowd(n = 2, sum = 10).average)
+        assertEquals(4.0, app.handset.store.data.remote.AppCrowd(n = 3, sum = 12).average!!, 0.001)
+        assertEquals(50 to "Helper", app.handset.store.data.remote.nextLevel(0))
+        assertEquals(250 to "Expert", app.handset.store.data.remote.nextLevel(50))
+        assertEquals(null, app.handset.store.data.remote.nextLevel(750))
+        assertEquals(9L, app.handset.store.data.repo.noticedAt("", mapOf("a" to 4L, "b" to 9L)))
+        assertEquals(0L, app.handset.store.data.repo.noticedAt("c", mapOf("a" to 4L)))
+    }
+
+    @Test
+    fun devPanel_countsGithubDownloads() {
+        val releases = """[{"assets":[{"download_count":5},{"download_count":7}]},{"assets":[]},{}]"""
+        assertEquals(12L, app.handset.store.ui.screens.githubDownloads(releases))
+    }
+
+    @Test
+    fun recap_coversTheMonthBefore() {
+        val zone = java.time.ZoneOffset.UTC
+        val (from, until, name) = app.handset.store.ui.screens.lastMonth(java.time.LocalDate.of(2027, 1, 15), zone, java.util.Locale.ENGLISH)
+        assertEquals("December", name)
+        assertEquals(java.time.Instant.parse("2026-12-01T00:00:00Z").toEpochMilli(), from)
+        assertEquals(java.time.Instant.parse("2027-01-01T00:00:00Z").toEpochMilli(), until)
+    }
+
+    @Test
+    fun linkServer_sendsVisitorsToTheFileAndNowhereElse() {
+        val target = "https://example.com/app.apk"
+        val server = requireNotNull(app.handset.store.engine.LinkServer.open(target, host = "127.0.0.1"))
+        server.use {
+            val call = java.net.URL("http://${it.address}/anything").openConnection(java.net.Proxy.NO_PROXY) as java.net.HttpURLConnection
+            call.instanceFollowRedirects = false
+            assertEquals(302, call.responseCode)
+            assertEquals(target, call.getHeaderField("Location"))
+        }
+        assertEquals(null, app.handset.store.engine.LinkServer.open("http://example.com/a", host = "127.0.0.1"))
+        assertEquals(null, app.handset.store.engine.LinkServer.open("https://example.com/a\r\nX: y", host = "127.0.0.1"))
+    }
+
+    @Test
+    fun platforms_listOnlyAppsInTheCatalog() {
+        val file = java.io.File("src/main/assets/platforms.json")
+        val platforms = kotlinx.serialization.json.Json.decodeFromString<app.handset.store.ui.screens.Platforms>(file.readText())
+        val catalog = java.io.File("src/main/assets/catalog.json").readText()
+        (platforms.tv + platforms.pc.keys).forEach { assertTrue("$it is not in the catalog", "\"id\": \"$it\"" in catalog || "\"id\":\"$it\"" in catalog) }
+        assertTrue(platforms.tv.size > 20 && platforms.pc.size > 20)
+        assertTrue(platforms.pc.values.all { it.isNotEmpty() && app.handset.store.ui.screens.systemNames(it).isNotEmpty() })
+    }
+
+    @Test
+    fun savedSoFarSaysMoneyAdsAndTrackers() {
+        val saved = app.handset.store.ui.screens.SavedSoFar(apps = 4, plans = 1, worth = 120.0, currency = "USD", adFree = 3, trackers = 1)
+        assertEquals(3, saved.lines().size)
+        assertTrue(saved.lines()[0].contains("120") && saved.lines()[0].endsWith("1 paid plan"))
+        assertEquals("Ads gone from 3 apps", saved.lines()[1])
+        assertEquals("1 tracker left behind", saved.lines()[2])
+        assertTrue(saved.copy(worth = 0.0, adFree = 0, trackers = 0).lines().isEmpty())
+    }
+
+    @Test
+    fun nextTitleIsSaidAsThingsToDo() {
+        assertEquals("50 points to Helper: 10 reviews or 1 app you suggest", app.handset.store.ui.screens.wayToNext(0))
+        assertEquals("1 point to Helper: 1 review or 1 app you suggest", app.handset.store.ui.screens.wayToNext(49))
+        assertEquals("200 points to Expert: 40 reviews or 4 apps you suggest", app.handset.store.ui.screens.wayToNext(50))
+        assertEquals(null, app.handset.store.ui.screens.wayToNext(750))
+    }
+
+    @Test
+    fun badgesCountOnlyWhatWasDone() {
+        val saved = app.handset.store.ui.screens.SavedSoFar(apps = 9, plans = 2, worth = 1.0, currency = "USD", adFree = 7, trackers = 0)
+        val shelf = app.handset.store.ui.screens.badges(app.handset.store.ui.AccountUiState(phoneVotes = setOf("1")), saved).associateBy { it.name }
+        assertEquals(setOf("First swap", "Quiet phone"), shelf.values.filter { it.earned }.map { it.name }.toSet())
+        assertEquals(2, shelf.getValue("Saver").have)
+        assertEquals(1, shelf.getValue("Voice").have)
+        assertEquals(5, shelf.getValue("Quiet phone").have)
+    }
+
+    @Test
+    fun weeksInARow_surviveOneMissedWeek() {
+        val monday = java.time.LocalDate.of(2026, 12, 28)
+        val week = app.handset.store.data.repo.weekOf(monday)
+        assertEquals(week, app.handset.store.data.repo.weekOf(monday.plusDays(6)))
+        assertEquals(week + 1, app.handset.store.data.repo.weekOf(monday.plusDays(7)))
+        val first = app.handset.store.data.repo.WeekRun().openedIn(week)
+        assertEquals(1, first.weeks)
+        assertEquals(first, first.openedIn(week))
+        // A phone whose clock went back does not lose its weeks.
+        assertEquals(first, first.openedIn(week - 3))
+        assertEquals(2, first.openedIn(week + 1).weeks)
+        assertEquals(2, first.openedIn(week + 2).weeks)
+        assertEquals(1, first.openedIn(week + 3).weeks)
+    }
+
+    private fun paidLine(plan: String, yearly: Double, changed: Boolean = false) = ReceiptLine(
+        triggerKey = plan, appId = "free-$plan", fromLabel = plan.uppercase(), toLabel = "FREE", type = ReceiptLineType.MONEY, name = plan,
+        payoffText = "", basisText = null, priceKey = plan, plan = plan, yearlySavings = yearly, effortTag = "", isUnofficial = changed,
+        app = fakeApp("free-$plan", "Free $plan", "org.free.$plan", UpgradeCategory.UTILITIES),
+    )
+
+    @Test
+    fun firstResult_startsEasyAndAddsUpOnlyWhatTheyPayFor() {
+        val receipt = ReceiptEngine.recalculateTotals(
+            ReceiptResult(listOf(paidLine("big", 200.0, changed = true), paidLine("small", 10.0), paidLine("middle", 50.0)), 0.0, "USD", true, true, "", null),
+        )
+        assertEquals(listOf("middle", "small", "big"), app.handset.store.ui.screens.easiestFirst(receipt).map { it.plan })
+        assertEquals(260.0, receipt.totalSavedYearly, 0.01)
+        assertEquals(60.0, app.handset.store.ui.screens.onlyThese(receipt, setOf("small", "middle")).totalSavedYearly, 0.01)
+    }
+
+    @Test
+    fun homeCards_offerSwapsForWhatIsOnThePhone() {
+        val phone = app.handset.store.data.model.OnPhone(
+            setOf("com.google.android.youtube", "com.spotify.music", "com.android.chrome", "com.google.android.calculator", "com.google.android.gm", "com.google.android.apps.photos", "com.unknown.thing"),
+            setOf("com.google.android.youtube", "com.spotify.music"),
+        )
+        fun ideas(phone: app.handset.store.data.model.OnPhone, fromFile: Set<String> = emptySet()) =
+            app.handset.store.ui.screens.swapIdeas(phone, swapFinder, swapApps, { it in fromFile }) { _, _, app -> "x".takeIf { app.id != "ironfox" } }
+        val found = ideas(phone)
+        assertTrue(found.any { it.packageName == "com.google.android.youtube" })
+        assertTrue(found.none { it.packageName == "com.unknown.thing" })
+        // Whoever has a swap already is not offered another.
+        val browser = found.first { it.packageName == "com.android.chrome" }
+        assertTrue(ideas(phone.copy(packages = phone.packages + browser.app.packageName)).none { it.packageName == browser.packageName })
+
+        assertTrue("an app without a reason is skipped", found.none { it.app.id == "ironfox" })
+        val patch = swapApps.first { it.id == "spotify-morphe" }
+        fun why(offer: HandsetAppItem, cost: app.handset.store.data.repo.SavingsQuote?, blocks: app.handset.store.ui.screens.BlockList?) =
+            app.handset.store.ui.screens.swapReason("Spotify", offer, cost, "USD", blocks)
+        val ads = app.handset.store.ui.screens.BlockList(ads = listOf("Hide ads"))
+        assertNull("a patch that leaves the ads in is no reason", why(patch, null, null))
+        assertEquals("The same Spotify, but *without the ads*. It is free.", why(patch, null, ads))
+        assertNull("another free app needs a price to beat", why(swapApps.first { it.id == "vlc" }, null, null))
+
+        // A copy that came from a file may be the patched one.
+        assertTrue(ideas(phone, setOf("com.google.android.youtube")).none { it.packageName == "com.google.android.youtube" })
+
+        val recap = app.handset.store.ui.screens.SavedSoFar(apps = 4, plans = 1, worth = 120.0, currency = "USD", adFree = 0, trackers = 0)
+        fun kinds(day: Long, swaps: Int, nothingLeft: Boolean = false) =
+            app.handset.store.ui.screens.homeCards(day, 0, found.take(swaps), recap.takeIf { nothingLeft }, nothingLeft).map { it::class.simpleName }
+        assertEquals(listOf("CouldSave", "Today", "Submit", "Swap"), kinds(0, 4))
+        assertEquals(listOf("CouldSave", "Today", "Submit", "Share"), kinds(1, 1))
+        assertEquals("four things take turns", 4, (0L..3L).map { kinds(it, 0).last() }.toSet().size)
+        assertEquals(listOf("CouldSave", "Today", "Submit", "Share"), kinds(0, 0))
+        assertTrue("streaming before the rest", app.handset.store.data.repo.planOrder("netflix") < app.handset.store.data.repo.planOrder("chatgpt") && app.handset.store.data.repo.isAssistant("chatgpt") && !app.handset.store.data.repo.isAssistant("netflix"))
+        assertEquals(listOf("Saved", "Today", "Submit", "Share"), kinds(0, 0, nothingLeft = true))
+        // Every idea gets its turn.
+        val seen = found.indices.flatMap { app.handset.store.ui.screens.homeCards(it * 2L, 0, found, null, false) }.filterIsInstance<app.handset.store.ui.screens.HomeCard.Swap>().map { it.idea }.toSet()
+        assertEquals(found.toSet(), seen)
+    }
+
+    @Test
+    fun claimable_listsTheStoreByName() {
+        val all = app.handset.store.ui.screens.claimable(swapApps, "")
+        assertEquals(swapApps.size, all.size)
+        assertEquals("VLC", app.handset.store.ui.screens.claimable(swapApps, " vlc ").first().name)
+        assertTrue(app.handset.store.ui.screens.claimable(listOf(swapApps.first().copy(id = "radar:x")), "").isEmpty())
+    }
+
+    @Test
+    fun stories_fillThirtyDays() {
+        val stories = app.handset.store.ui.screens.STORIES
+        assertEquals(30, stories.size)
+        assertEquals(30, stories.map { it.title }.toSet().size)
+        val ids = java.io.File("src/main/assets/catalog.json").readText()
+        stories.forEach { story ->
+            assertEquals(story.title, 0, story.text.count { c -> c == '*' } % 2)
+            assertTrue("too long to read at a glance: ${story.title}", story.text.length <= 120 && story.title.length <= 60)
+            assertTrue(story.appId, Regex("\"id\":\\s*\"${story.appId}\"").containsMatchIn(ids))
+            if (story.answers.isNotEmpty()) assertTrue(story.title, story.answers.size == 2 && story.right in 0..1)
+        }
+        // One for each day the app is opened, then from the start again.
+        fun at(last: Int, lastDay: Long, today: Long) = app.handset.store.ui.screens.storyAt(last, lastDay, today)
+        assertEquals(0, at(-1, 0, 20_000))
+        assertEquals(0, at(0, 20_000, 20_000))
+        assertEquals(1, at(0, 20_000, 20_009))
+        assertEquals(0, at(29, 20_000, 20_001))
+        assertEquals("no ads at all" to listOf(0..1, 7..12), app.handset.store.ui.screens.marked("*no* ads *at all*"))
+    }
+
+    @Test
+    fun updateAlert_namesTheApps() {
+        fun both(vararg names: String) = app.handset.store.engine.updateTitle(names.toList()) to app.handset.store.engine.updateText(names.toList())
+        assertEquals("Aves has an update" to "Tap to install it.", both("Aves"))
+        assertEquals("2 apps have updates" to "Aves and Kiss", both("Aves", "Kiss"))
+        assertEquals("5 apps have updates" to "A, B and 3 more", both("A", "B", "C", "D", "E"))
+    }
+
+    @Test
+    fun sundayNote_needsSomethingNew() {
+        val note = app.handset.store.engine.WeekSummary
+        val saved = app.handset.store.ui.screens.SavedSoFar(apps = 4, plans = 1, worth = 120.0, currency = "USD", adFree = 0, trackers = 0)
+        assertNull("the same saving every week is no news", note.noteOf(saved, 0, 0, null))
+        val updated = requireNotNull(note.noteOf(saved, 3, 1, null))
+        assertEquals("3 apps updated this week", updated.title)
+        assertTrue("120" in updated.text && "1 more is waiting." in updated.text)
+        assertEquals("handset://updates", updated.link)
+        val fresh = fakeApp("fresh", "Fresh", "org.fresh", UpgradeCategory.UTILITIES, TrustTier.VERIFIED_SOURCE).copy(addedAt = "2027-01-01", replaces = listOf("com.old"), stars = 5)
+        assertEquals("New this week: Fresh", note.noteOf(null, 0, 0, fresh)?.title)
+        assertEquals("handset://app/fresh", note.noteOf(null, 2, 0, fresh)?.link)
+
+        val phone = OnPhone(packages = setOf("com.old", "org.mine"))
+        val apps = listOf(fresh, fresh.copy(id = "stale", packageName = "org.stale", addedAt = "2026-11-01", stars = 99), fresh.copy(id = "mine", packageName = "org.mine", stars = 99))
+        assertEquals("fresh", note.pickNew(apps, phone, "2026-12-27")?.id)
+        assertNull(note.pickNew(apps, phone, "2027-01-02"))
+    }
+
+    @Test
+    fun swapDone_asksToCancelOnlyWhatIsPaid() {
+        fun lines(pays: Boolean, once: Boolean = false) = app.handset.store.ui.screens.SwapDone(
+            "Free", "Old", originalHasAds = true, trackers = 1,
+            price = app.handset.store.data.repo.SavingsQuote(30.0, "", once, "Old Plus"), pays = pays, currency = "USD",
+        ).lines()
+        assertTrue("cancel Old Plus" in lines(pays = true)[0])
+        assertFalse("cancel" in lines(pays = false)[0])
+        assertFalse("nothing to cancel after paying once", "cancel" in lines(pays = true, once = true)[0])
+        assertEquals(3, lines(pays = true).size)
+    }
+
+    @Test
+    fun whatPeopleWatchComesFirstAndAssistantsLast() {
+        val receipt = ReceiptEngine.recalculateTotals(
+            ReceiptResult(
+                listOf(paidLine("chatgpt", 240.0), paidLine("canva", 120.0), paidLine("spotify", 130.0), paidLine("youtube", 160.0, changed = true), paidLine("netflix", 90.0)),
+                0.0, "USD", true, true, "", null,
+            ),
+        )
+        assertEquals(listOf("netflix", "youtube", "spotify", "canva", "chatgpt"), app.handset.store.ui.screens.easiestFirst(receipt).map { it.plan })
+        val prices = java.io.File("src/main/assets/prices.json").readText()
+        listOf("netflix", "youtube", "spotify", "yt_music", "chatgpt", "claude", "gemini").forEach { assertTrue(it, "\"$it\"" in prices) }
+    }
+
+    @Test
+    fun theDoneCardSaysNothingAboutMoney() {
+        val saved = app.handset.store.ui.screens.SavedSoFar(apps = 4, plans = 3, worth = 300.0, currency = "USD", adFree = 2, trackers = 1)
+        assertEquals("You replaced 3 paid apps" to "2 without ads · 1 tracker gone", saved.doneLines())
+        assertEquals("Your swaps are working" to "2 without ads", saved.copy(plans = 0, worth = 0.0, trackers = 0).doneLines())
+    }
+
+    @Test
+    fun madeUpLoginsFitTheServerAndDiffer() {
+        val easy = app.handset.store.data.repo.EasyAccount
+        val names = List(3000) { easy.username() } + List(3000) { easy.username(longer = true) }
+        assertEquals("only plain letters", emptyList<String>(), names.filterNot { Regex("[a-z]{5,24}").matches(it) })
+        val passwords = List(500) { easy.password() }
+        assertTrue(passwords.all { Regex("([a-zA-Z2-9!@#%*+=?]{4}-){3}[a-zA-Z2-9!@#%*+=?]{4}").matches(it) })
+        assertTrue(passwords.all { made -> made.any(Char::isDigit) && made.any(Char::isUpperCase) && made.any(Char::isLowerCase) && made.any { it in "!@#%*+=?" } })
+        assertTrue(passwords.none { made -> made.any { it in "0O1lI" } })
+        assertEquals(500, passwords.toSet().size)
+    }
+
+    @Test
+    fun aSavedLoginNeverPrintsItsPassword() {
+        val login = app.handset.store.data.repo.SavedLogin("calmfox1234", "abcd-EFGH-2345-jkmn", "KEY-1")
+        assertFalse("abcd" in login.toString() || "KEY-1" in login.toString())
+        assertTrue("abcd-EFGH-2345-jkmn" in login.note && "KEY-1" in login.note)
+        assertFalse("Recovery" in login.copy(recoveryKey = "").note)
+    }
+
+    @Test
+    fun earnNoteSaysWhatThePointsBring() {
+        fun note(points: Int?, adding: Int) = app.handset.store.ui.screens.earnNote(points, adding)
+        assertTrue("free account" in note(null, 50))
+        assertTrue(note(0, 50).startsWith("That makes you Helper"))
+        assertTrue(note(10, 5).startsWith("40 points to Helper"))
+        assertTrue("gold app icon" in note(240, 10))
+        assertTrue("highest" in note(750, 5))
     }
 }

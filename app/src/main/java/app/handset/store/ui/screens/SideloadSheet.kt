@@ -84,20 +84,26 @@ fun SideloadSheet(
         onLookOnGithub(open) { app, answer -> answers[app.packageName] = answer }
     }
 
-    fun followable(source: UpdateSource) = Entry(
-        source.app,
-        if (source.hasUpdate) Found.READY else Found.CURRENT,
-        if (source.hasUpdate) "${versionStep(source.app.version, source.latest)} · ${source.place}" else "Up to date · ${source.place}",
-        source,
-    )
+    // What is found goes into Radar by itself. Only an app that was taken out of Radar before can still be picked.
+    fun followable(source: UpdateSource): Entry {
+        val added = source.app.packageName in inRadar
+        val place = if (added) "In your Radar" else source.place
+        return Entry(
+            source.app,
+            if (source.hasUpdate) Found.READY else if (added) Found.KEPT else Found.CURRENT,
+            if (source.hasUpdate) "${versionStep(source.app.version, source.latest)} · $place" else "Up to date · $place",
+            source.takeIf { !added },
+        )
+    }
     val rows = (
         report.sources.map(::followable) + report.inStore.map { app ->
             val match = kept[app.packageName]
             val place = if (app.packageName in inRadar) "In your Radar" else "In the store"
             Entry(app, Found.KEPT, if (match?.hasUpdate == true) "${versionStep(app.version, match.latestVersion)} · $place" else place)
         } + report.unknown.map { (app, _) ->
-            if (app.packageName in inRadar) return@map Entry(app, Found.KEPT, "In your Radar")
-            when (val answer = answers[app.packageName]) {
+            val answer = answers[app.packageName]
+            if (answer !is Lookup.Found && app.packageName in inRadar) return@map Entry(app, Found.KEPT, "In your Radar")
+            when (answer) {
                 is Lookup.Found -> followable(answer.source)
                 Lookup.None -> Entry(app, Found.MISSING, "No project found with the same key")
                 Lookup.Unreached -> Entry(app, Found.MISSING, "GitHub did not answer")
@@ -169,7 +175,7 @@ fun SideloadSheet(
             }
             if (report.unknown.isNotEmpty()) item("privacy") {
                 Text(
-                    "App names are looked up on GitHub. Only files signed with the same key as your copy count, because Android refuses any other.",
+                    "Radar adds every app it can update by itself. App names are looked up on GitHub. Only files signed with the same key as your copy count, because Android refuses any other.",
                     style = HandsetType.BodySmall,
                     color = HandsetColors.InkSecondary,
                     modifier = Modifier.padding(top = 12.dp),
@@ -188,7 +194,7 @@ fun SideloadSheet(
             }
             if (attempt == 0 && waiting > 0 && sources.isNotEmpty()) SheetLink("Check the other $waiting") { attempt++ }
             if (unreached > 0 && !looking) SheetLink("Try the other $unreached again") { attempt++ }
-            SheetLink(if (sources.isEmpty()) "Close" else "Not now", onClose)
+            if (sources.isEmpty() && !(attempt == 0 && waiting > 0)) WideButton("Done", onClick = onClose) else SheetLink("Not now", onClose)
         }
     }
     linking?.let { app ->
@@ -228,6 +234,12 @@ private fun AppRow(row: Entry, on: Boolean, spinning: Boolean, onToggle: () -> U
             )
         }
         when {
+            row.source == null && row.found in setOf(Found.READY, Found.KEPT) -> Icon(
+                Icons.Rounded.CheckCircle,
+                contentDescription = null,
+                tint = HandsetColors.TrustVerified,
+                modifier = Modifier.size(24.dp),
+            )
             row.source != null -> Icon(
                 if (on) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
                 contentDescription = null,

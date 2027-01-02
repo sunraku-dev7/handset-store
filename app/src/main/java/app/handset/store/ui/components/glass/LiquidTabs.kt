@@ -6,19 +6,10 @@
  */
 package app.handset.store.ui.components.glass
 
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.RoundRect
-import androidx.compose.ui.graphics.ClipOp
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.drawscope.clipPath
-import app.handset.store.ui.theme.LocalAppThemeStyle
-import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.layout.wrapContentSize
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.EaseOut
 import androidx.compose.animation.core.spring
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -29,8 +20,10 @@ import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Badge
 import androidx.compose.material3.Icon
@@ -49,9 +42,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -59,6 +58,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -67,8 +67,10 @@ import androidx.compose.ui.util.fastRoundToInt
 import androidx.compose.ui.util.lerp
 import app.handset.store.ui.components.GlassNavTabSpec
 import app.handset.store.ui.components.LocalReducedMotion
+import app.handset.store.ui.components.pop
 import app.handset.store.ui.theme.HandsetColors
 import app.handset.store.ui.theme.HandsetType
+import app.handset.store.ui.theme.LocalAppThemeStyle
 import com.kyant.backdrop.Backdrop
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberCombinedBackdrop
@@ -159,13 +161,17 @@ fun <T> LiquidTabBar(
             }
         }
 
-        val items: @Composable RowScope.(Float) -> Unit = { pressScale ->
+        val items: @Composable RowScope.(Float, Boolean) -> Unit = { pressScale, tinted ->
             tabs.forEachIndexed { index, tab ->
+                // The tinted copy is one colour all over, so a filled tab would be a blot there.
+                val filled = tab.highlighted && !tinted
+                val ink = if (filled) HandsetColors.OnTileScreen else HandsetColors.InkPrimary
                 Column(
                     Modifier
                         .weight(1f)
                         .fillMaxHeight()
                         .clip(CircleShape)
+                        .then(if (filled) Modifier.background(HandsetColors.cardFill(HandsetColors.TileScreen)) else Modifier)
                         .clickable(interactionSource = null, indication = null, role = Role.Tab) {
                             // Tapping the current tab again is passed on; the screen decides what it means.
                             if (index == currentIndex) choose(tab.value) else currentIndex = index
@@ -182,8 +188,8 @@ fun <T> LiquidTabBar(
                     verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    Icon(tab.icon, contentDescription = null, tint = HandsetColors.InkPrimary, modifier = Modifier.size(22.dp))
-                    Text(tab.label, style = HandsetType.TileLabel, color = HandsetColors.InkPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Icon(tab.icon, contentDescription = null, tint = ink, modifier = Modifier.pop(index == external).size(22.dp))
+                    Text(tab.label, style = HandsetType.TileLabel, color = ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
         }
@@ -228,7 +234,7 @@ fun <T> LiquidTabBar(
                     clipPath(droplet, ClipOp.Difference) { this@drawWithContent.drawContent() }
                 },
             verticalAlignment = Alignment.CenterVertically,
-        ) { items(1f) }
+        ) { items(1f, false) }
 
         // An unseen copy tinted with the accent; the droplet refracts it.
         Row(
@@ -257,7 +263,7 @@ fun <T> LiquidTabBar(
                 .padding(horizontal = 4.dp)
                 .graphicsLayer(colorFilter = ColorFilter.tint(accent)),
             verticalAlignment = Alignment.CenterVertically,
-        ) { items(1.2f) }
+        ) { items(1.2f, true) }
 
         // The droplet.
         Box(

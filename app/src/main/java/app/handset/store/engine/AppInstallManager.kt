@@ -7,11 +7,14 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInstaller
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -184,6 +187,7 @@ class InstallResultReceiver : BroadcastReceiver() {
 object AppInstallManager {
     const val EXTRA_APP_ID = "app.handset.store.extra.APP_ID"
     const val EXTRA_APP_NAME = "app.handset.store.extra.APP_NAME"
+    private const val APK_TYPE = "application/vnd.android.package-archive"
 
     /** Ids of sessions abandoned here, so their results are ignored. */
     internal val dropped: MutableSet<Int> = ConcurrentHashMap.newKeySet()
@@ -286,12 +290,14 @@ object AppInstallManager {
     /**
      * Launches Android's standard Package Installer activity via FileProvider for a single APK.
      * Useful when PackageInstaller sessions are suppressed or fail silently on some OEM ROMs.
+     * With [installer] the file goes to that app instead, which also takes split archives.
      */
     fun installWithSystemInstaller(
         context: Context,
         apkFile: File,
         appId: String = "",
         knownPackage: String = "",
+        installer: String = "",
     ): Boolean {
         if (!apkFile.exists() || apkFile.length() <= 0L) return false
         return runCatching {
@@ -300,8 +306,9 @@ object AppInstallManager {
                 foregroundResumed && !it.isFinishing && !it.isDestroyed
             }
             val intent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(uri, "application/vnd.android.package-archive")
+                setDataAndType(uri, if (SplitArchiveEngine.isSingleApkFile(apkFile.name)) APK_TYPE else "application/octet-stream")
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                if (installer.isNotBlank()) setPackage(installer)
                 if (act == null) {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
@@ -309,11 +316,31 @@ object AppInstallManager {
             val packageName = knownPackage.ifBlank {
                 context.packageManager.getPackageArchiveInfo(apkFile.absolutePath, 0)?.packageName.orEmpty()
             }
+            if (installer.isNotBlank() && intent.resolveActivity(context.packageManager) == null) return false
             InstallWatcher.expect(context, appId, packageName, usedSystemScreen = true)
             (act ?: context).startActivity(intent)
             true
         }.getOrDefault(false)
     }
+
+    /** Apps made to install others. App stores answer the same request, so only the ones named here count. */
+    private val INSTALLER_APPS = setOf(
+        "com.rosan.installer.x.revived", "app.pwhs.universalinstaller", "dev.zwander.installwithoptions", "dev.sanmer.pi",
+        "io.github.vvb2060.packageinstaller", "com.aefyr.sai", "com.aefyr.sai.fdroid",
+    )
+
+    /** The installer apps on this phone that take a file from here, by package and name. */
+    fun otherInstallers(context: Context): List<Pair<String, String>> = runCatching {
+        val pm = context.packageManager
+        val asked = Intent(Intent.ACTION_VIEW)
+            .setDataAndType(Uri.parse("content://${context.packageName}.fileprovider/apks/app.apk"), APK_TYPE)
+        pm.queryIntentActivities(asked, PackageManager.MATCH_DEFAULT_ONLY)
+            .map { it.activityInfo }
+            .filter { it.exported && it.packageName in INSTALLER_APPS }
+            .distinctBy { it.packageName }
+            .map { it.packageName to it.applicationInfo.loadLabel(pm).toString() }
+            .sortedBy { it.second.lowercase() }
+    }.getOrDefault(emptyList())
 
     suspend fun installApk(
         context: Context,
@@ -321,6 +348,7 @@ object AppInstallManager {
         expectedPackage: String,
         useShizuku: Boolean = false,
         useRoot: Boolean = false,
+        installerApp: String = "",
         appId: String = "",
         appName: String = "",
         preferSystemUi: Boolean = false,
@@ -353,6 +381,16 @@ object AppInstallManager {
                         }
                         return@runCatching
                     }
+                }
+
+                if (installerApp.isNotBlank()) {
+                    // Android opens another app only from a visible one. A tapped notification needs a moment to get there.
+                    if (withTimeoutOrNull(1_500) { while (!foregroundResumed) delay(50) } == null) {
+                        // The note that the file is ready is already up.
+                        InstallEvents.emit(InstallEvent.PendingUserAction(resolvedPackage, appId, backgroundNotificationPosted = true))
+                        return@runCatching
+                    }
+                    if (installWithSystemInstaller(context, apkFile, appId, resolvedPackage, installerApp)) return@runCatching
                 }
 
                 if (!canRequestPackageInstalls(context)) {
@@ -431,7 +469,9 @@ object AppInstallManager {
 
     fun openApp(context: Context, packageName: String): Boolean {
         if (packageName.isBlank()) return false
-        val launchIntent = context.packageManager.getLaunchIntentForPackage(packageName) ?: return false
+        val launchIntent = context.packageManager.getLaunchIntentForPackage(packageName)
+            ?: context.packageManager.getLeanbackLaunchIntentForPackage(packageName)
+            ?: return false
         launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         return runCatching {
             context.startActivity(launchIntent)

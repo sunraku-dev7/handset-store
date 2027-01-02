@@ -2735,7 +2735,7 @@
       "category": "utility",
       "author": "alpersamur3",
       "icon": "https://avatars.githubusercontent.com/u/85391235?u=974fe17bd06b7d0d4d93b82fd0c44aa5900a8fc6&v=4",
-      "summary": "iOS in an Android app, Thats it :)",
+      "summary": "Run iOS 27, macOS and watchOS on an Android phone, on its own chip. No PC, no root.",
       "license": "",
       "trust": "VERIFIED_SOURCE",
       "screenshots": [],
@@ -14026,7 +14026,7 @@
     {
       "id": "installerx-revived",
       "name": "InstallerX-Revived",
-      "package": "com.rosan.installer",
+      "package": "com.rosan.installer.x.revived",
       "category": "utility",
       "author": "wxxsfxyzm",
       "icon": "https://avatars.githubusercontent.com/u/65166044?u=01c221fcc47de2af3d2182031167e2ed74bd7d3a&v=4",
@@ -36184,7 +36184,7 @@
       "category": "customization",
       "author": "T31n",
       "icon": "https://f-droid.org/repo/com.eblan.launcher/en-US/icon_XX9cRpPcrV6o3Lg9QxKbzXfLbWeq4L7_n1B-gSE9MpY%3D.png",
-      "summary": "Stock Android Launcher From Scratch",
+      "summary": "Android launcher in Kotlin and Jetpack Compose.",
       "license": "GPL-3.0-only",
       "trust": "VERIFIED_SOURCE",
       "screenshots": [

@@ -1,0 +1,9 @@
+# Compiled when the app is installed, so that the first start is not slower than the later ones.
+HSPLapp/handset/store/**->**(**)**
+Lapp/handset/store/**;
+HSPLcoil3/**->**(**)**
+HSPLcom/kyant/backdrop/**->**(**)**
+HSPLdev/chrisbanes/haze/**->**(**)**
+HSPLkotlinx/serialization/**->**(**)**
+HSPLokhttp3/**->**(**)**
+HSPLokio/**->**(**)**

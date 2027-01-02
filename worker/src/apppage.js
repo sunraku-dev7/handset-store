@@ -3,10 +3,10 @@ import { LOGO } from "./logo.js";
 import { escapeHtml } from "./markup.js";
 
 // Repositories serve SVG as plain text, and screenshots are often huge, so both go through the resizer.
-const resized = (url, size) => `https://wsrv.nl/?output=webp&${size}&url=${encodeURIComponent(url)}`;
-const secure = (url) => String(url ?? "").startsWith("https://");
+export const resized = (url, size) => `https://wsrv.nl/?output=webp&${size}&url=${encodeURIComponent(url)}`;
+export const secure = (url) => String(url ?? "").startsWith("https://");
 
-const CSS = `
+export const CSS = `
 :root{color-scheme:light dark;--bg:#f3f6fc;--card:#fff;--ink:#101528;--soft:#5b6478;--line:#e3e8f2;--brand:#1487fc;--deep:#17224f}
 @media(prefers-color-scheme:dark){:root{--bg:#0a0e1a;--card:#121829;--ink:#eef1f8;--soft:#9aa4bb;--line:#232c44}}
 *{box-sizing:border-box;margin:0}
@@ -35,10 +35,11 @@ footer img{width:28px;height:28px;border-radius:8px}
 @media(prefers-reduced-motion:reduce){.card{animation:none}}
 `;
 
-export function appPage(app, link) {
+/** Without an app, [waiting] says why there is none yet. */
+export function appPage(app, link, waiting = "") {
   const name = app?.name ?? "Handset Store";
   const own = app?.id === "handset-store";
-  let summary = String(app?.summary || app?.description || (app ? "" : "This app isn't listed here."));
+  let summary = String(app?.summary || app?.description || (app ? "" : waiting || "This app isn't listed here."));
   // The catalog cuts long descriptions mid-word.
   if (summary.length > 200 && !/[.!?)]$/.test(summary)) summary = `${summary.slice(0, summary.lastIndexOf(" "))}…`;
   const icon = secure(app?.icon) ? resized(app.icon, "w=256&h=256") : "";
@@ -72,7 +73,7 @@ export function appPage(app, link) {
       meta("og:title", name) + meta("og:description", summary.slice(0, 160)) + meta("og:image", icon) + meta("og:url", link) +
       `<style>${CSS}</style><body>${body}</body></html>`,
     {
-      status: app ? 200 : 404,
+      status: app || waiting ? 200 : 404,
       headers: {
         "content-type": "text/html; charset=utf-8",
         "content-security-policy":

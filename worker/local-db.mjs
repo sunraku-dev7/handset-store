@@ -11,5 +11,5 @@ export function localDb(path = ":memory:") {
     all: async () => ({ results: sqlite.prepare(sql).all(...args) }),
     run: async () => sqlite.prepare(sql).run(...args),
   });
-  return { prepare: (sql) => statement(sql), exec: (sql) => sqlite.exec(sql) };
+  return { batch: (list) => Promise.all(list.map((one) => one.run())), prepare: (sql) => statement(sql), exec: (sql) => sqlite.exec(sql) };
 }

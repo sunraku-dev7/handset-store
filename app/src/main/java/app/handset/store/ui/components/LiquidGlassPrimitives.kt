@@ -1,40 +1,5 @@
 package app.handset.store.ui.components
 
-import androidx.compose.foundation.layout.heightIn
-import app.handset.store.ui.components.glass.LiquidTabBar
-import com.kyant.backdrop.backdrops.rememberCanvasBackdrop
-import androidx.compose.material3.ButtonGroupDefaults
-import androidx.compose.material3.CircularWavyProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.material3.IconButtonDefaults
-import androidx.compose.material3.LoadingIndicator
-import androidx.compose.material3.MaterialShapes
-import androidx.compose.material3.SwitchDefaults
-import androidx.compose.material3.ToggleButton
-import androidx.compose.material3.toShape
-import androidx.compose.material3.Badge
-import androidx.compose.material3.BadgedBox
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilledTonalIconButton
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.ListItem
-import androidx.compose.material3.ListItemDefaults
-import androidx.compose.material3.LocalTextStyle
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.foundation.layout.RowScope
-import app.handset.store.ui.components.glass.LiquidToggle
-import app.handset.store.ui.components.glass.glassRim
-import app.handset.store.ui.components.glass.liquidPress
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Tab
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.ui.unit.IntOffset
-import app.handset.store.ui.theme.HandsetDimens
 import android.graphics.RuntimeShader
 import android.os.Build
 import android.os.SystemClock
@@ -76,6 +41,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
@@ -84,6 +50,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -93,6 +60,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -101,9 +69,35 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ButtonGroupDefaults
+import androidx.compose.material3.CircularWavyProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
+import androidx.compose.material3.LoadingIndicator
+import androidx.compose.material3.LocalTextStyle
+import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
+import androidx.compose.material3.ToggleButton
+import androidx.compose.material3.ToggleButtonDefaults
+import androidx.compose.material3.toShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
@@ -166,6 +160,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
@@ -174,7 +169,12 @@ import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import app.handset.store.data.model.AppThemeStyle
 import app.handset.store.engine.AppInstallProgress
+import app.handset.store.ui.components.glass.LiquidTabBar
+import app.handset.store.ui.components.glass.LiquidToggle
+import app.handset.store.ui.components.glass.glassRim
+import app.handset.store.ui.components.glass.liquidPress
 import app.handset.store.ui.theme.HandsetColors
+import app.handset.store.ui.theme.HandsetDimens
 import app.handset.store.ui.theme.HandsetSoundEvent
 import app.handset.store.ui.theme.HandsetType
 import app.handset.store.ui.theme.LocalAppThemeStyle
@@ -182,6 +182,7 @@ import app.handset.store.ui.theme.LocalHandsetSounds
 import com.kyant.backdrop.Backdrop
 import com.kyant.backdrop.backdrops.LayerBackdrop
 import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberCanvasBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import com.kyant.backdrop.drawBackdrop
 import com.kyant.backdrop.effects.blur
@@ -194,21 +195,21 @@ import dev.chrisbanes.haze.HazeInput
 import dev.chrisbanes.haze.HazePerformanceMode
 import dev.chrisbanes.haze.HazeProgressive
 import dev.chrisbanes.haze.HazeState
-import dev.chrisbanes.haze.rememberHazeState
 import dev.chrisbanes.haze.blur.HazeBlurStyle
 import dev.chrisbanes.haze.blur.HazeColorEffect
 import dev.chrisbanes.haze.blur.hazeBlur
+import dev.chrisbanes.haze.rememberHazeState
+import kotlin.math.abs
+import kotlin.math.hypot
+import kotlin.math.roundToInt
+import kotlin.math.sqrt
+import kotlin.math.tanh
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlin.math.abs
-import kotlin.math.hypot
-import kotlin.math.roundToInt
-import kotlin.math.sqrt
-import kotlin.math.tanh
 
 val LocalScreenBackdrop = compositionLocalOf<LayerBackdrop?> { null }
 
@@ -474,6 +475,8 @@ data class GlassNavTabSpec<T>(
     val label: String,
     val icon: ImageVector,
     val badgeCount: Int = 0,
+    /** Stands out from the other tabs while it is not the chosen one. */
+    val highlighted: Boolean = false,
 )
 
 /* ========================================================================== *
@@ -620,59 +623,59 @@ fun <T> IosCategoryPillRow(
     onSelect: (T) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val sounds = LocalHandsetSounds.current
     LazyRow(
         modifier = modifier.fillMaxWidth(),
         contentPadding = PaddingValues(horizontal = 20.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        items(items, key = { it.label }) { item ->
-            val isSelected = item.value == selected
-            if (LocalAppThemeStyle.current == AppThemeStyle.MATERIAL) {
-                FilterChip(
-                    selected = isSelected,
-                    onClick = {
-                        sounds?.tap()
-                        onSelect(item.value)
-                    },
-                    label = { Text(item.label) },
-                    leadingIcon = { Icon(item.icon, contentDescription = null, modifier = Modifier.size(FilterChipDefaults.IconSize)) },
-                )
-                return@items
-            }
-            val bg = if (isSelected) HandsetColors.Accent else HandsetColors.InkPrimary.copy(alpha = 0.10f)
-            val fg = if (isSelected) HandsetColors.OnAccent else HandsetColors.InkPrimary
-            Row(
-                modifier = Modifier
-                    .height(38.dp)
-                    .liquidPress()
-                    .clip(CircleShape)
-                    .background(bg)
-                    .glassRim(CircleShape)
-                    .clickable {
-                        sounds?.tap()
-                        onSelect(item.value)
-                    }
-                    .padding(horizontal = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(
-                    imageVector = item.icon,
-                    contentDescription = null,
-                    tint = fg,
-                    modifier = Modifier.size(17.dp),
-                )
-                Spacer(Modifier.width(7.dp))
-                Text(
-                    text = item.label,
-                    color = fg,
-                    fontSize = 14.sp,
-                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                    maxLines = 1,
-                    softWrap = false,
-                )
-            }
-        }
+        items(items, key = { it.label }) { item -> IosCategoryPill(item, item.value == selected) { onSelect(item.value) } }
+    }
+}
+
+@Composable
+fun <T> IosCategoryPill(item: IosCategoryPillSpec<T>, isSelected: Boolean, onSelect: () -> Unit) {
+    val sounds = LocalHandsetSounds.current
+    val click = {
+        sounds?.tap()
+        onSelect()
+    }
+    if (LocalAppThemeStyle.current == AppThemeStyle.MATERIAL) {
+        FilterChip(
+            selected = isSelected,
+            onClick = click,
+            label = { Text(item.label) },
+            leadingIcon = { Icon(item.icon, contentDescription = null, modifier = Modifier.size(FilterChipDefaults.IconSize)) },
+        )
+        return
+    }
+    val bg = if (isSelected) HandsetColors.Accent else HandsetColors.InkPrimary.copy(alpha = 0.10f)
+    val fg = if (isSelected) HandsetColors.OnAccent else HandsetColors.InkPrimary
+    Row(
+        modifier = Modifier
+            .height(38.dp)
+            .liquidPress()
+            .clip(CircleShape)
+            .background(bg)
+            .glassRim(CircleShape)
+            .clickable(onClick = click)
+            .padding(horizontal = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            imageVector = item.icon,
+            contentDescription = null,
+            tint = fg,
+            modifier = Modifier.size(17.dp),
+        )
+        Spacer(Modifier.width(7.dp))
+        Text(
+            text = item.label,
+            color = fg,
+            fontSize = 14.sp,
+            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+            maxLines = 1,
+            softWrap = false,
+        )
     }
 }
 
@@ -684,6 +687,8 @@ fun IosSegmentedControl(
     onSelect: (Int) -> Unit,
     icons: List<ImageVector>,
     modifier: Modifier = Modifier,
+    /** One that stands out from the others. */
+    highlighted: Int = -1,
 ) {
     val sounds = LocalHandsetSounds.current
     val select = { index: Int ->
@@ -698,7 +703,7 @@ fun IosSegmentedControl(
             val base = HandsetColors.BgSurface
             val glow = HandsetColors.Accent.copy(alpha = 0.16f)
             LiquidTabBar(
-                tabs = options.mapIndexed { i, label -> GlassNavTabSpec(i, label, icons[i]) },
+                tabs = options.mapIndexed { i, label -> GlassNavTabSpec(i, label, icons[i], highlighted = i == highlighted) },
                 selected = selected,
                 onSelect = select,
                 backdrop = rememberCanvasBackdrop {
@@ -723,6 +728,7 @@ fun IosSegmentedControl(
                         options.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
                         else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
                     },
+                    colors = if (index == highlighted) ToggleButtonDefaults.colors(containerColor = HandsetColors.TileScreen, contentColor = HandsetColors.OnTileScreen) else ToggleButtonDefaults.colors(),
                     contentPadding = PaddingValues(horizontal = 2.dp),
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -751,7 +757,7 @@ fun IosGroupedCard(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .reveal(1)
+            .reveal()
             .clip(shape)
             .background(HandsetColors.BgSurface)
             .then(if (!material && HandsetColors.isLight) Modifier.border(0.5.dp, HandsetColors.BorderHairline, shape) else Modifier),
@@ -871,6 +877,7 @@ fun IosGroupedNavigationRow(
             } else if (icon != null) {
                 Box(
                     modifier = Modifier
+                        .popIn()
                         .size(36.dp)
                         .clip(RoundedCornerShape(10.dp))
                         .background(iconBg ?: HandsetColors.BgElevated),

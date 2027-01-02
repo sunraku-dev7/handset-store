@@ -8,6 +8,8 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.autofill.ContentType
+import androidx.compose.ui.autofill.contentType
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -23,6 +25,9 @@ fun FormField(
     onValueChange: (String) -> Unit,
     password: Boolean = false,
     lines: Int = 1,
+    /** Tells a password manager what belongs here. */
+    fills: ContentType? = null,
+    trailing: @Composable (() -> Unit)? = null,
 ) {
     OutlinedTextField(
         value = value,
@@ -33,7 +38,8 @@ fun FormField(
         textStyle = HandsetType.Body,
         visualTransformation = if (password) PasswordVisualTransformation() else VisualTransformation.None,
         keyboardOptions = if (password) KeyboardOptions(keyboardType = KeyboardType.Password) else KeyboardOptions.Default,
-        modifier = Modifier.fillMaxWidth(),
+        trailingIcon = trailing,
+        modifier = Modifier.fillMaxWidth().then(if (fills != null) Modifier.contentType(fills) else Modifier),
     )
 }
 

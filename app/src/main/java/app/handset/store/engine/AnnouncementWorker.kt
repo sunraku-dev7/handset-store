@@ -1,5 +1,6 @@
 package app.handset.store.engine
 
+import app.handset.store.HandsetApp
 import app.handset.store.data.repo.DevsChat
 import app.handset.store.ui.theme.HandsetColors
 import androidx.compose.ui.graphics.toArgb
@@ -21,7 +22,6 @@ import androidx.work.WorkerParameters
 import app.handset.store.BuildConfig
 import app.handset.store.StoreActivity
 import app.handset.store.R
-import app.handset.store.data.local.HandsetDatabase
 import app.handset.store.data.local.UserPreferences
 import app.handset.store.data.remote.CommunityPost
 import app.handset.store.data.remote.CommunityRequest
@@ -30,8 +30,8 @@ import app.handset.store.data.remote.MyRequest
 import app.handset.store.data.remote.beforeInstall
 import app.handset.store.data.remote.installDay
 import app.handset.store.data.remote.isLive
-import app.handset.store.data.repo.CatalogRepository
 import app.handset.store.data.repo.NewsBoard
+import app.handset.store.data.repo.Notices
 import app.handset.store.data.repo.listedAs
 import kotlinx.coroutines.flow.first
 import java.util.concurrent.TimeUnit
@@ -45,15 +45,19 @@ class AnnouncementWorker(
     params: WorkerParameters,
 ) : CoroutineWorker(appContext, params) {
 
-    private val repo by lazy { CatalogRepository(applicationContext, HandsetDatabase.get(applicationContext).dao()) }
+    private val repo by lazy { (applicationContext as HandsetApp).repo }
     private val account by lazy { applicationContext.getSharedPreferences("handset_account", Context.MODE_PRIVATE) }
     private val store by lazy { applicationContext.getSharedPreferences("handset_announcements", Context.MODE_PRIVATE) }
 
     override suspend fun doWork(): Result {
         // Each on its own, so one server hiccup does not hold back the rest.
         runCatching { announcements() }
+        runCatching {
+            WeekSummary.take(applicationContext, repo)?.let { notify("handset_week", "Sunday summary", "week".hashCode(), it.title, it.text, it.link) }
+        }
         if (HandsetApi.configured) {
             runCatching { devsMessages() }
+            runCatching { forThisPerson() }
             // The notices say it all, so none of these ask the server.
             if (repo.hasNewsBoard) runCatching { repo.latestNews() }.getOrNull()?.let { news ->
                 val sent = account.getStringSet("sent", emptySet()).orEmpty()
@@ -101,6 +105,14 @@ class AnnouncementWorker(
         val title = if (new.size == 1) "The devs wrote to you" else "The devs sent you ${new.size} messages"
         notify("handset_devs", "Devs messages", "devs".hashCode(), title, last.body, "handset://messages")
         chat.toldId = last.id
+    }
+
+    /** Replies to what they wrote, and thanks for what helped. */
+    private suspend fun forThisPerson() {
+        val feed = repo.fetchPrompts() ?: return
+        Notices(applicationContext).fresh(feed).take(3).forEach {
+            notify("handset_replies", "Replies to you", "notice:${it.id}".hashCode(), it.title, it.body, it.link.ifBlank { null })
+        }
     }
 
     private fun blogPosts(posts: List<CommunityPost>) {

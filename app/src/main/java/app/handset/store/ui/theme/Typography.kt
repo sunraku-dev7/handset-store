@@ -8,6 +8,7 @@ import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontVariation
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.core.content.res.ResourcesCompat
 import app.handset.store.R
@@ -71,6 +72,14 @@ object HandsetType {
         fontSize = 34.sp,
         lineHeight = 40.sp,
         letterSpacing = (-0.4).sp,
+    )
+    /** An amount of money that is the point of its card. */
+    val Amount = TextStyle(
+        fontFamily = PlusJakartaFamily,
+        fontWeight = FontWeight.Bold,
+        fontSize = 52.sp,
+        lineHeight = 58.sp,
+        letterSpacing = (-0.04).em,
     )
     val ScreenTitle = TextStyle(
         fontFamily = PlusJakartaFamily,

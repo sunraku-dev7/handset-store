@@ -1,9 +1,12 @@
 package app.handset.store.data.repo
 
+import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.Dispatchers
 import app.handset.store.data.model.HandsetAppItem
 import kotlinx.serialization.json.JsonArray
 import app.handset.store.data.model.StoreCategory
 import app.handset.store.data.network.HttpClientProvider
+import app.handset.store.data.remote.PlayPage
 import io.ktor.client.request.head
 import io.ktor.http.isSuccess
 import kotlinx.coroutines.CancellationException
@@ -28,6 +31,8 @@ data class LinkInfo(
     val icon: String = "",
     /** An APK from a recent release, "" when there is none, null when it could not be checked. */
     val apk: String? = null,
+    /** Where that APK is, when its host says so. */
+    val apkUrl: String = "",
     val packageName: String = "",
     /** The tags the project gives itself. */
     val topics: String = "",
@@ -190,6 +195,15 @@ object LinkPreview {
             .firstOrNull { it.endsWith(".apk", ignoreCase = true) }.orEmpty()
     }.getOrNull()
 
+    /** The address of the newest APK in the same list. Of several, the one for every phone or the smallest. */
+    fun apkUrlIn(releases: String): String = runCatching {
+        Json.parseToJsonElement(releases).jsonArray.firstNotNullOfOrNull { release ->
+            release.jsonObject["assets"]!!.jsonArray.map { it.jsonObject }
+                .filter { it.string("name").endsWith(".apk", ignoreCase = true) }
+                .minByOrNull { it.string("size").toLongOrNull() ?: Long.MAX_VALUE }?.string("browser_download_url")
+        }.orEmpty()
+    }.getOrDefault("")
+
     // The store listing icon first, then the launcher icon from the largest folder. worker/src/owner.js has the same list.
     private val iconFiles = listOf(
         "(^|/)metadata/(android/)?en-US/images/icon\\.(png|webp|jpg)$",
@@ -205,6 +219,9 @@ object LinkPreview {
         "^([^/]+/){0,3}(app[-_]?)?icon\\.(png|webp|svg)$",
         "^([^/]+/){0,3}(app[-_]?)?logo\\.(png|webp|svg)$",
         "(^|/)res/(mipmap|drawable)[^/]*/ic_launcher[^/]*(artwork|foreground)[^/]*\\.(png|webp)$",
+        // Listings in other languages, round launcher icons, and the large copy some tools export.
+        "(^|/)metadata/(android/)?[^/]+/(images/)?icon\\.(png|webp|jpg)$",
+        "(^|/)ic_launcher(-web|[-_]round)?\\.(png|webp)$",
     ).map { Regex(it, RegexOption.IGNORE_CASE) }
 
     // Bundled libraries and their samples bring icons of their own.
@@ -228,17 +245,23 @@ object LinkPreview {
         "logo.png",
     )
 
-    /** The first picture in a readme whose file is named as an icon or logo. */
+    /** The first picture in a readme named as an icon or logo, by its file or by the words that describe it. */
     fun readmeIcon(markdown: String, base: String): String =
-        (markdownImage.findAll(markdown).map { it.range.first to it.groupValues[2] } +
-            htmlImgTag.findAll(markdown).mapNotNull { tag -> attrSrc.find(tag.value)?.let { tag.range.first to it.groupValues[1] } })
+        (markdownImage.findAll(markdown).map { Triple(it.range.first, it.groupValues[1], it.groupValues[2]) } +
+            htmlImgTag.findAll(markdown).mapNotNull { tag ->
+                attrSrc.find(tag.value)?.let { Triple(tag.range.first, attrAlt.find(tag.value)?.groupValues?.get(1).orEmpty(), it.groupValues[1]) }
+            })
             .sortedBy { it.first }
-            .mapNotNull { (_, link) -> runCatching { URI(base).resolve(link.replace(" ", "%20")).toString() }.getOrNull() }
-            .map { it.replace(Regex("github\\.com/([^/]+/[^/]+)/blob/"), "raw.githubusercontent.com/$1/") }
-            .firstOrNull { it.startsWith("https://") && logoName.containsMatchIn(it.substringBefore('?')) && !notALogo.containsMatchIn(it) }
-            .orEmpty()
+            .filterNot { (_, words, link) -> notALogo.containsMatchIn(words) || notALogo.containsMatchIn(link) }
+            .mapNotNull { (_, words, link) -> runCatching { words to URI(base).resolve(link.replace(" ", "%20")).toString() }.getOrNull() }
+            .map { (words, link) -> words to link.replace(Regex("github\\.com/([^/]+/[^/]+)/blob/"), "raw.githubusercontent.com/$1/") }
+            .firstOrNull { (words, link) ->
+                link.startsWith("https://") && (logoName.containsMatchIn(link.substringBefore('?')) || logoWord.containsMatchIn(words) && pictureName.containsMatchIn(link.substringBefore('?')))
+            }?.second.orEmpty()
 
     private val logoName = Regex("(icon|logo|ic_launcher)[^/]*\\.(png|webp|jpe?g|svg)$", RegexOption.IGNORE_CASE)
+    private val logoWord = Regex("\\b(icon|logo|launcher)\\b", RegexOption.IGNORE_CASE)
+    private val pictureName = Regex("\\.(png|webp|jpe?g|svg)$", RegexOption.IGNORE_CASE)
     private val notALogo = Regex("shields\\.io|badge|get-?it|skillicons|ko-fi|paypal|buymeacoffee|f-?droid|play-?store|obtainium", RegexOption.IGNORE_CASE)
 
     /** The app's own icon, or empty. Its owner's picture is never used, because that is a person's face. */
@@ -249,6 +272,15 @@ object LinkPreview {
                 ?.let { return@coroutineScope it }
         }
         readme?.let { readmeIcon(it, base) }.orEmpty()
+    }
+
+    /** What the app's page in F-Droid or on Google Play shows as its icon. */
+    private suspend fun storeIcon(pkg: String): String {
+        if (pkg.isBlank()) return ""
+        val shelf = textOrNull("https://f-droid.org/en/packages/$pkg/")?.let { meta(it, "image") }.orEmpty()
+        // F-Droid's own logo stands in for a missing icon.
+        if (shelf.startsWith("https://") && "/assets/" !in shelf) return shelf
+        return PlayPage.read(pkg)?.icon.orEmpty()
     }
 
     private suspend fun exists(url: String): Boolean = try {
@@ -354,15 +386,18 @@ object LinkPreview {
         return if (text.endsWith(suffix, ignoreCase = true)) text.dropLast(suffix.length) else text
     }
 
-    /** Used when the API refuses: it allows 60 requests an hour per network. The APK stays unchecked. */
-    private suspend fun githubPage(path: String, readme: String?): LinkInfo {
+    /** Used when the API refuses: it allows 60 requests an hour per network. */
+    private suspend fun githubPage(path: String, readme: String?): LinkInfo = coroutineScope {
+        val newest = async { runCatching { runInterruptible(Dispatchers.IO) { GithubPage.release(path) } }.getOrNull()?.second?.firstOrNull() }
         val page = text("https://github.com/$path")
         val base = "https://raw.githubusercontent.com/$path/HEAD/"
         val owner = path.substringBefore('/')
-        return LinkInfo(
+        LinkInfo(
             path.substringAfter('/'), githubDescription(page, path),
             readme?.let { readmeImages(it, base) }.orEmpty(),
             author = owner, icon = iconFrom(emptyList(), base, path.substringAfter('/'), readme),
+            // Only the newest release was looked at, so none there does not mean the project has none.
+            apk = newest.await()?.name, apkUrl = newest.await()?.url.orEmpty(),
         )
     }
 
@@ -511,8 +546,9 @@ object LinkPreview {
         val icon = iconFrom(paths, base, path.substringAfterLast('/'), readme.await())
         basic.copy(
             screenshots = shots,
-            icon = icon.ifEmpty { basic.icon },
+            icon = icon.ifEmpty { storeIcon(pkg) }.ifEmpty { basic.icon },
             apk = release.await()?.let(::apkIn),
+            apkUrl = release.await()?.let(::apkUrlIn).orEmpty(),
             packageName = pkg,
         )
     }
@@ -534,7 +570,7 @@ object LinkPreview {
         val avatar = project.string("avatar_url")
             .ifBlank { namespace?.takeIf { it.string("kind") == "group" }?.string("avatar_url").orEmpty() }
             .let { if (it.startsWith("/")) "https://gitlab.com$it" else it }
-        val icon = iconFrom(paths, base, path.substringAfterLast('/'), null).ifEmpty { avatar }
+        val icon = iconFrom(paths, base, path.substringAfterLast('/'), null).ifEmpty { storeIcon(pkg) }.ifEmpty { avatar }
         LinkInfo(
             project.string("name"), project.string("description"), shots,
             author = namespace?.string("name").orEmpty(), icon = icon,
@@ -561,8 +597,9 @@ object LinkPreview {
             .ifEmpty { fallbackStoreShots(pkg) }
         basic.copy(
             screenshots = shots,
-            icon = iconFrom(paths, base, path.substringAfterLast('/'), readme.await()),
+            icon = iconFrom(paths, base, path.substringAfterLast('/'), readme.await()).ifEmpty { storeIcon(pkg) },
             apk = release.await()?.let(::apkIn),
+            apkUrl = release.await()?.let(::apkUrlIn).orEmpty(),
             packageName = pkg,
         )
     }

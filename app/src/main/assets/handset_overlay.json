@@ -19,8 +19,7 @@
     "fallbackRepo": "ente-io/ente",
     "license": "AGPL-3.0",
     "permissionsNote": "Photos & media access strictly for encrypted backup.",
-    "upgradeCategory": "degoogle",
-    "fallbackIconUrl": "https://play-lh.googleusercontent.com/CfFyMjEYUJEnYKBy1h13-qlLa0Xn2o5Jsh7hIUNOygaH71a57Y2XLrLwQx6V4V3JrLU=w480-h960-rw"
+    "upgradeCategory": "degoogle"
   },
   {
     "appId": "tutanota",
@@ -43,7 +42,6 @@
     "license": "GPL-3.0",
     "permissionsNote": "Notifications only; no Google Play Services dependency.",
     "upgradeCategory": "degoogle",
-    "fallbackIconUrl": "https://raw.githubusercontent.com/tutao/tutanota/master/app-android/app/src/main/ic_logo-playstore.png",
     "fallbackUrl": "https://github.com/tutao/tutanota"
   },
   {
@@ -66,8 +64,7 @@
     "fallbackRepo": "thunderbird/thunderbird-android",
     "license": "Apache-2.0",
     "permissionsNote": "Network & optional Contacts for autocomplete.",
-    "upgradeCategory": "degoogle",
-    "fallbackIconUrl": "https://www.openapk.net/images/icons/thunderbird-free-your-inbox-apk-for-android.png"
+    "upgradeCategory": "degoogle"
   },
   {
     "appId": "organic-maps",
@@ -89,8 +86,7 @@
     "fallbackRepo": "organicmaps/organicmaps",
     "license": "Apache-2.0",
     "permissionsNote": "GPS location used solely on-device while navigating.",
-    "upgradeCategory": "degoogle",
-    "fallbackIconUrl": "https://github.com/organicmaps/organicmaps/blob/master/qt/res/logo.png?raw=true"
+    "upgradeCategory": "degoogle"
   },
   {
     "appId": "brave-browser",
@@ -114,8 +110,7 @@
     "fallbackRepo": "brave/brave-browser",
     "license": "MPL-2.0",
     "permissionsNote": "Standard browser permissions; no Google login required.",
-    "upgradeCategory": "degoogle",
-    "fallbackIconUrl": "https://play-lh.googleusercontent.com/UBrZnuXGb-QACU0uUdF5r_n5nx5oBbdfPyEbtsr0xXv00RN7rpaTVu3GjLeE90aHFmNlbaCmm8vNcmY0eE98U9E=w480-h960-rw"
+    "upgradeCategory": "degoogle"
   },
   {
     "appId": "cromite",
@@ -137,8 +132,7 @@
     "fallbackRepo": "uazo/cromite",
     "license": "GPL-3.0",
     "permissionsNote": "Minimal browser permissions; zero Google telemetry.",
-    "upgradeCategory": "degoogle",
-    "fallbackIconUrl": "https://image2url.com/r2/default/files/1771514632297-5afdb980-8488-46fe-bff1-69cfa1ef5fb4.png"
+    "upgradeCategory": "degoogle"
   },
   {
     "appId": "futo-keyboard",
@@ -160,8 +154,7 @@
     "fallbackRepo": "futo-org/android-keyboard",
     "license": "Source-Available",
     "permissionsNote": "Zero network permission, keystrokes never leave your phone.",
-    "upgradeCategory": "degoogle",
-    "fallbackIconUrl": "https://play-lh.googleusercontent.com/sTw82I2n6RI1SIT18FXcsYvgtPdMTEa37sYOsguCDQcbIRJy7gBTpjL2BdYIOjNSgaw=w480-h960-rw"
+    "upgradeCategory": "degoogle"
   },
   {
     "appId": "nextcloud",
@@ -183,8 +176,7 @@
     "fallbackRepo": "nextcloud/android",
     "license": "GPL-2.0",
     "permissionsNote": "Storage access only for auto-upload folders.",
-    "upgradeCategory": "degoogle",
-    "fallbackIconUrl": "https://raw.githubusercontent.com/nextcloud/android/master/src/generic/fastlane/metadata/en-US/images/icon.png"
+    "upgradeCategory": "degoogle"
   },
   {
     "appId": "youtube-morphe",
@@ -206,8 +198,7 @@
     "fallbackRepo": "nullcpy/rvb",
     "license": "GPL-3.0 (Patcher)",
     "permissionsNote": "Needs MicroG-RE companion APK for Google sign-in.",
-    "upgradeCategory": "subscriptions_media",
-    "fallbackIconUrl": "https://upload.wikimedia.org/wikipedia/commons/0/09/YouTube_full-color_icon_%282017%29.svg"
+    "upgradeCategory": "subscriptions_media"
   },
   {
     "appId": "youtube-music-morphe",
@@ -229,8 +220,7 @@
     "fallbackRepo": "nullcpy/rvb",
     "license": "GPL-3.0 (Patcher)",
     "permissionsNote": "Needs MicroG-RE for library and playlist sync.",
-    "upgradeCategory": "subscriptions_media",
-    "fallbackIconUrl": "https://upload.wikimedia.org/wikipedia/commons/6/6a/Youtube_Music_icon.svg"
+    "upgradeCategory": "subscriptions_media"
   },
   {
     "appId": "newpipe",
@@ -252,8 +242,7 @@
     "fallbackRepo": "TeamNewPipe/NewPipe",
     "license": "GPL-3.0",
     "permissionsNote": "Storage permission only when saving offline videos.",
-    "upgradeCategory": "subscriptions_media",
-    "fallbackIconUrl": "https://newpipe.net/img/logo.svg"
+    "upgradeCategory": "subscriptions_media"
   },
   {
     "appId": "pipepipe",
@@ -275,8 +264,7 @@
     "fallbackRepo": "InfinityLoop1308/PipePipe",
     "license": "GPL-3.0",
     "permissionsNote": "Zero Google Play dependencies.",
-    "upgradeCategory": "subscriptions_media",
-    "fallbackIconUrl": "https://f-droid.org/repo/InfinityLoop1309.NewPipeEnhanced/en-US/icon_CWQFN3-pZavxIDWYPYl4GHg-v7k6uCvk6PkmD9S8gSo=.png"
+    "upgradeCategory": "subscriptions_media"
   },
   {
     "appId": "spotube",
@@ -298,8 +286,7 @@
     "fallbackRepo": "KRTirtho/spotube",
     "license": "BSD-4-Clause",
     "permissionsNote": "Optional Spotify OAuth only for reading your playlists.",
-    "upgradeCategory": "subscriptions_media",
-    "fallbackIconUrl": "https://f-droid.org/repo/oss.krtirtho.spotube/en-US/icon_4QSSIXwcrFRF_Ng5DE6xDL2cV5QFCiKDtR6QecUrmdA=.png"
+    "upgradeCategory": "subscriptions_media"
   },
   {
     "appId": "simpmusic",
@@ -322,8 +309,7 @@
     "fallbackRepo": "maxrave-dev/SimpMusic",
     "license": "GPL-3.0",
     "permissionsNote": "Network and storage permissions for cached audio.",
-    "upgradeCategory": "subscriptions_media",
-    "fallbackIconUrl": "https://f-droid.org/repo/com.maxrave.simpmusic/en-US/icon_NyVM4inJWSfXS6E9jGgs44E0SjRGG5FlWy-EWV6XlEo=.png"
+    "upgradeCategory": "subscriptions_media"
   },
   {
     "appId": "jellyfin-android",
@@ -346,8 +332,7 @@
     "fallbackRepo": "jellyfin/jellyfin-android",
     "license": "GPL-2.0",
     "permissionsNote": "Connects only to the self-hosted server you specify.",
-    "upgradeCategory": "subscriptions_media",
-    "fallbackIconUrl": "https://raw.githubusercontent.com/jellyfin/jellyfin-android/master/fastlane/metadata/android/en-US/images/icon.png"
+    "upgradeCategory": "subscriptions_media"
   },
   {
     "appId": "cloudstream",
@@ -370,8 +355,7 @@
     "fallbackRepo": "recloudstream/cloudstream",
     "license": "GPL-3.0",
     "permissionsNote": "Requires user-configured repositories.",
-    "upgradeCategory": "subscriptions_media",
-    "fallbackIconUrl": "https://static.miraheze.org/cloudstreamwiki/4/48/CloudStream_logo_-_favicon.png"
+    "upgradeCategory": "subscriptions_media"
   },
   {
     "appId": "watchwave",
@@ -393,8 +377,7 @@
     "fallbackRepo": "theSideQuestNPC/WatchWave",
     "license": "Unofficial",
     "permissionsNote": "Network access only.",
-    "upgradeCategory": "subscriptions_media",
-    "fallbackIconUrl": "https://watchwave.pro/assets/icon-1024.png"
+    "upgradeCategory": "subscriptions_media"
   },
   {
     "appId": "sd-maid-se",
@@ -417,7 +400,6 @@
     "license": "GPL-3.0",
     "permissionsNote": "Storage access for CorpseFinder & AppCleaner.",
     "upgradeCategory": "utilities",
-    "fallbackIconUrl": "https://github.com/d4rken-org/sdmaid-se/blob/main/fastlane/metadata/android/en-US/images/icon.png?raw=true",
     "savingsKey": "sd_maid"
   },
   {
@@ -440,8 +422,7 @@
     "fallbackRepo": "bitwarden/android",
     "license": "GPL-3.0",
     "permissionsNote": "Autofill Service only; zero ad trackers.",
-    "upgradeCategory": "privacy",
-    "fallbackIconUrl": "https://raw.githubusercontent.com/bitwarden/brand/main/icons/512x512.png"
+    "upgradeCategory": "privacy"
   },
   {
     "appId": "aegis-authenticator",
@@ -463,8 +444,7 @@
     "fallbackRepo": "beemdevelopment/Aegis",
     "license": "GPL-3.0",
     "permissionsNote": "Camera permission solely for scanning 2FA QR codes.",
-    "upgradeCategory": "privacy",
-    "fallbackIconUrl": "https://raw.githubusercontent.com/beemdevelopment/Aegis/master/metadata/en-US/images/icon.png"
+    "upgradeCategory": "privacy"
   },
   {
     "appId": "keepassdx",
@@ -486,8 +466,7 @@
     "fallbackRepo": "Kunzisoft/KeePassDX",
     "license": "GPL-3.0",
     "permissionsNote": "Zero network permission.",
-    "upgradeCategory": "privacy",
-    "fallbackIconUrl": "https://raw.githubusercontent.com/Kunzisoft/KeePassDX/master/art/icon.png"
+    "upgradeCategory": "privacy"
   },
   {
     "appId": "rethink-app",
@@ -510,8 +489,7 @@
     "fallbackRepo": "celzero/rethink-app",
     "license": "Apache-2.0",
     "permissionsNote": "Local VPN API stays strictly on-device.",
-    "upgradeCategory": "privacy",
-    "fallbackIconUrl": "https://f-droid.org/repo/com.celzero.bravedns/en-US/icon_1LYCbwQOGxYH9GDQZoFTraB2-nClFIEhkveS67mTONQ=.png"
+    "upgradeCategory": "privacy"
   },
   {
     "appId": "mullvad-vpn",
@@ -533,8 +511,7 @@
     "fallbackRepo": "mullvad/mullvadvpn-app",
     "license": "GPL-3.0",
     "permissionsNote": "Android VPN permission only.",
-    "upgradeCategory": "privacy",
-    "fallbackIconUrl": "https://raw.githubusercontent.com/mullvad/mullvadvpn-app/main/android/src/main/play/listings/en-US/graphics/icon/icon.png"
+    "upgradeCategory": "privacy"
   },
   {
     "appId": "fossify-contacts",
@@ -556,8 +533,7 @@
     "fallbackRepo": "FossifyOrg/Contacts",
     "license": "GPL-3.0",
     "permissionsNote": "Zero network permission.",
-    "upgradeCategory": "privacy",
-    "fallbackIconUrl": "https://github.com/FossifyOrg/Contacts/raw/main/graphics/icon.webp"
+    "upgradeCategory": "privacy"
   },
   {
     "appId": "obtainium",
@@ -579,8 +555,7 @@
     "fallbackRepo": "ImranR98/Obtainium",
     "license": "GPL-3.0",
     "permissionsNote": "Checks release APIs directly from your phone.",
-    "upgradeCategory": "open_source",
-    "fallbackIconUrl": "https://f-droid.org/repo/dev.imranr.obtainium.fdroid/en-US/icon_8o6Dm3kPEr-C-8U1QdRd9B6DrkXPqLJQ7or0KN7ut_4=.png"
+    "upgradeCategory": "open_source"
   },
   {
     "appId": "microg-re",
@@ -602,8 +577,7 @@
     "fallbackRepo": "MorpheApp/MicroG-RE",
     "license": "Apache-2.0",
     "permissionsNote": "Used strictly for account tokens inside Morphe* apps.",
-    "upgradeCategory": "open_source",
-    "fallbackIconUrl": "https://raw.githubusercontent.com/microg/GmsCore/HEAD/play-services-core/src/main/res/mipmap-xxxhdpi/ic_app.png"
+    "upgradeCategory": "open_source"
   },
   {
     "appId": "f-droid",
@@ -625,8 +599,7 @@
     "fallbackUrl": "https://f-droid.org/F-Droid.apk",
     "license": "GPL-3.0",
     "permissionsNote": "Install unknown apps permission only.",
-    "upgradeCategory": "open_source",
-    "fallbackIconUrl": "https://gitlab.com/fdroid/fdroidclient/-/raw/master/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png"
+    "upgradeCategory": "open_source"
   },
   {
     "appId": "seal",
@@ -648,8 +621,7 @@
     "fallbackRepo": "JunkFood02/Seal",
     "license": "GPL-3.0",
     "permissionsNote": "Storage access for saved media only.",
-    "upgradeCategory": "subscriptions_media",
-    "fallbackIconUrl": "https://github.com/JunkFood02/Seal/raw/main/fastlane/metadata/android/en-US/images/icon.png"
+    "upgradeCategory": "subscriptions_media"
   },
   {
     "appId": "lawnchair",
@@ -672,8 +644,7 @@
     "fallbackRepo": "lawnchairlauncher/lawnchair",
     "license": "Apache-2.0",
     "permissionsNote": "No internet required.",
-    "upgradeCategory": "customization",
-    "fallbackIconUrl": "https://raw.githubusercontent.com/LawnchairLauncher/lawnchair/refs/heads/15-dev/lawnchair/res/drawable/ic_launcher_home_comp.png"
+    "upgradeCategory": "customization"
   },
   {
     "appId": "kvaesitso",
@@ -695,8 +666,7 @@
     "fallbackRepo": "MM2-0/Kvaesitso",
     "license": "GPL-3.0",
     "permissionsNote": "Local contacts/files only if you enable local search.",
-    "upgradeCategory": "customization",
-    "fallbackIconUrl": "https://raw.githubusercontent.com/MM2-0/Kvaesitso/main/assets/icons/ic_launcher.png"
+    "upgradeCategory": "customization"
   },
   {
     "appId": "arcticons",
@@ -718,8 +688,7 @@
     "fallbackRepo": "Arcticons-Team/Arcticons",
     "license": "CC-BY-SA-4.0",
     "permissionsNote": "Zero network or data permissions.",
-    "upgradeCategory": "customization",
-    "fallbackIconUrl": "https://raw.githubusercontent.com/Arcticons-Team/Arcticons/main/github/arcticons.png"
+    "upgradeCategory": "customization"
   },
   {
     "appId": "breezy-weather",
@@ -741,8 +710,7 @@
     "fallbackRepo": "breezy-weather/breezy-weather",
     "license": "LGPL-3.0",
     "permissionsNote": "Connects only to the weather provider you choose.",
-    "upgradeCategory": "customization",
-    "fallbackIconUrl": "https://raw.githubusercontent.com/breezy-weather/breezy-weather/refs/heads/main/fastlane/metadata/android/en-US/images/icon.png"
+    "upgradeCategory": "customization"
   },
   {
     "appId": "niagara-launcher-morphe",
@@ -765,7 +733,6 @@
     "license": "Unofficial",
     "permissionsNote": "Optional notification access for message previews.",
     "upgradeCategory": "customization",
-    "fallbackIconUrl": "https://play-lh.googleusercontent.com/OVfAnuqb0nILffKpk5YdKS-vxZPtAI3FdZub--pNX6VJ0073lN1uquyGtoxB63auQ1Y=s48-rw",
     "savingsKey": "niagara"
   },
   {
@@ -789,8 +756,7 @@
     "fallbackRepo": "FossifyOrg/Gallery",
     "license": "GPL-3.0",
     "permissionsNote": "Zero network permission.",
-    "upgradeCategory": "utilities",
-    "fallbackIconUrl": "https://play-lh.googleusercontent.com/JYaLiAMhMHnVX7DyxrcWHe1ZO_h_B7nSpBJwyEI3ZUEFmYWwL2jYyObr7Ztk9nBubA=w240-h480-rw"
+    "upgradeCategory": "utilities"
   },
   {
     "appId": "fossify-file-manager",
@@ -812,8 +778,7 @@
     "fallbackRepo": "FossifyOrg/File-Manager",
     "license": "GPL-3.0",
     "permissionsNote": "Zero network permission.",
-    "upgradeCategory": "utilities",
-    "fallbackIconUrl": "https://github.com/FossifyOrg/File-Manager/raw/main/graphics/icon.webp"
+    "upgradeCategory": "utilities"
   },
   {
     "appId": "localsend",
@@ -835,8 +800,7 @@
     "fallbackRepo": "localsend/localsend",
     "license": "MIT",
     "permissionsNote": "Local LAN/Wi-Fi discovery only; zero external servers.",
-    "upgradeCategory": "utilities",
-    "fallbackIconUrl": "https://play-lh.googleusercontent.com/t2xwoWAJPoIHZlYiw82J31fZl40kj962j5DVHohn-Pgn7ZiuoXCl-2_NMyMERa7cCFw=w240-h480-rw"
+    "upgradeCategory": "utilities"
   },
   {
     "appId": "syncthing-android",
@@ -858,8 +822,7 @@
     "fallbackRepo": "researchxxl/syncthing-android",
     "license": "GPL-3.0",
     "permissionsNote": "Storage & local/LAN transfer only.",
-    "upgradeCategory": "utilities",
-    "fallbackIconUrl": "https://raw.githubusercontent.com/researchxxl/syncthing-android/main/app/src/main/play/listings/en-US/graphics/icon/1.png"
+    "upgradeCategory": "utilities"
   },
   {
     "appId": "oss-documentscanner",
@@ -881,8 +844,7 @@
     "fallbackRepo": "ossappscollective/OSS-DocumentScanner",
     "license": "GPL-3.0",
     "permissionsNote": "Camera & local storage only; zero internet required.",
-    "upgradeCategory": "utilities",
-    "fallbackIconUrl": "https://apt.izzysoft.de/fdroid/repo/com.akylas.documentscanner/en-US/icon.png"
+    "upgradeCategory": "utilities"
   },
   {
     "appId": "fossify-notes",
@@ -904,7 +866,6 @@
     "fallbackRepo": "FossifyOrg/Notes",
     "license": "GPL-3.0",
     "permissionsNote": "Zero network permission.",
-    "upgradeCategory": "utilities",
-    "fallbackIconUrl": "https://play-lh.googleusercontent.com/qD-hPvQmz6eKqwoxYlfwjcq3AHvpPEwKyrmF-OVvLfsdkyuT2FQm0AjPSnVXKDnfDHA=w240-h480-rw"
+    "upgradeCategory": "utilities"
   }
 ]

@@ -33,6 +33,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
+import app.handset.store.data.remote.CommunityPost
 import app.handset.store.data.remote.CommunityRequest
 import app.handset.store.data.remote.RequestComment
 import app.handset.store.ui.AccountUiState
@@ -45,9 +46,45 @@ import kotlinx.coroutines.launch
 
 /** What people say about an app somebody asked for. Reading is open; writing needs an account. */
 @Composable
-fun CommentsDialog(request: CommunityRequest, ui: AccountUiState, account: AccountViewModel, onClose: () -> Unit) {
+fun CommentsDialog(request: CommunityRequest, ui: AccountUiState, account: AccountViewModel, onClose: () -> Unit) = CommentsDialog(
+    title = request.name,
+    empty = "No comments yet. Say why it should be in the store.",
+    seen = account.seenComments(request.id),
+    read = { account.comments(request.id) },
+    write = { account.addComment(request.id, it) },
+    delete = account::deleteComment,
+    ui = ui,
+    account = account,
+    onClose = onClose,
+)
+
+@Composable
+fun PostCommentsDialog(post: CommunityPost, ui: AccountUiState, account: AccountViewModel, onClose: () -> Unit) = CommentsDialog(
+    title = "Comments",
+    empty = "No comments yet. Yours can be the first.",
+    seen = null,
+    read = { account.postComments(post.id) },
+    write = { account.addPostComment(post.id, it) },
+    delete = account::deletePostComment,
+    ui = ui,
+    account = account,
+    onClose = onClose,
+)
+
+@Composable
+private fun CommentsDialog(
+    title: String,
+    empty: String,
+    seen: List<RequestComment>?,
+    read: suspend () -> List<RequestComment>,
+    write: suspend (String) -> Unit,
+    delete: suspend (Long) -> Unit,
+    ui: AccountUiState,
+    account: AccountViewModel,
+    onClose: () -> Unit,
+) {
     val scope = rememberCoroutineScope()
-    var comments by remember { mutableStateOf(account.seenComments(request.id)) }
+    var comments by remember { mutableStateOf(seen) }
     var loading by remember { mutableStateOf(true) }
     var words by rememberSaveable { mutableStateOf("") }
     var sending by remember { mutableStateOf(false) }
@@ -57,12 +94,12 @@ fun CommentsDialog(request: CommunityRequest, ui: AccountUiState, account: Accou
     suspend fun load() {
         loading = true
         error = ""
-        runCatching { account.comments(request.id) }
+        runCatching { read() }
             .onSuccess { comments = it }
             .onFailure { error = friendlyError(it, "Couldn't load the comments") }
         loading = false
     }
-    LaunchedEffect(request.id) { load() }
+    LaunchedEffect(Unit) { load() }
 
     fun change(block: suspend () -> Unit) {
         sending = true
@@ -77,13 +114,13 @@ fun CommentsDialog(request: CommunityRequest, ui: AccountUiState, account: Accou
     }
 
     FullScreenDialog(onClose) {
-        DialogHeader(request.name, onClose, onReload = { if (!loading) scope.launch { load() } })
+        DialogHeader(title, onClose, onReload = { if (!loading) scope.launch { load() } })
         if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
         LazyColumn(Modifier.weight(1f)) {
             if (comments?.isEmpty() == true) {
                 item {
                     Text(
-                        "No comments yet. Say why it should be in the store.",
+                        empty,
                         style = HandsetType.Body,
                         color = HandsetColors.InkSecondary,
                         modifier = Modifier.padding(HandsetDimens.ScreenPad),
@@ -106,7 +143,7 @@ fun CommentsDialog(request: CommunityRequest, ui: AccountUiState, account: Accou
                         Text(comment.body, style = HandsetType.Body, color = HandsetColors.InkPrimary)
                     }
                     if (comment.author == ui.username) {
-                        IconButton(enabled = !sending, onClick = { change { account.deleteComment(comment.id) } }) {
+                        IconButton(enabled = !sending, onClick = { change { delete(comment.id) } }) {
                             Icon(Icons.Rounded.Delete, contentDescription = "Delete your comment", tint = HandsetColors.InkSecondary)
                         }
                     }
@@ -138,7 +175,7 @@ fun CommentsDialog(request: CommunityRequest, ui: AccountUiState, account: Accou
                     enabled = !sending && words.isNotBlank(),
                     onClick = {
                         change {
-                            account.addComment(request.id, words.trim())
+                            write(words.trim())
                             words = ""
                         }
                     },
@@ -150,8 +187,8 @@ fun CommentsDialog(request: CommunityRequest, ui: AccountUiState, account: Accou
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Text("Sign in to comment", style = HandsetType.Body, color = HandsetColors.InkPrimary, modifier = Modifier.weight(1f))
-                Button(onClick = { signingIn = true }) { Text("Sign in") }
+                Text("Comment with a free account", style = HandsetType.Body, color = HandsetColors.InkPrimary, modifier = Modifier.weight(1f))
+                Button(onClick = { signingIn = true }) { Text("Continue") }
             }
         }
     }

@@ -1,6 +1,5 @@
 package app.handset.store.ui.screens
 
-import androidx.compose.material3.OutlinedTextField
 import android.text.format.DateUtils
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -18,7 +17,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -39,6 +38,7 @@ import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -66,10 +66,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.handset.store.data.local.RadarRepoEntity
-import app.handset.store.data.repo.FileApp
 import app.handset.store.data.model.HandsetAppItem
 import app.handset.store.data.radar.RadarDiscoveryPreset
 import app.handset.store.data.radar.RadarRepository
+import app.handset.store.data.repo.FileApp
 import app.handset.store.data.repo.ReleaseLink
 import app.handset.store.engine.AppInstallProgress
 import app.handset.store.engine.InstalledAppMatch
@@ -86,6 +86,7 @@ import app.handset.store.ui.components.IosLiquidSwitch
 import app.handset.store.ui.components.IosProgressiveStatusBarBlur
 import app.handset.store.ui.components.StorePtrIndicator
 import app.handset.store.ui.components.TileAction
+import app.handset.store.ui.components.reveal
 import app.handset.store.ui.theme.HandsetColors
 import app.handset.store.ui.theme.HandsetDimens
 import app.handset.store.ui.theme.HandsetType
@@ -187,8 +188,8 @@ fun RadarScreen(
             if (entries.isEmpty()) {
                 item("empty") { NothingFollowed() }
                 item("start") { SectionTitle("Good ones to start with") }
-                items(discoveryPresets, key = { it.repoUrl }) { preset ->
-                    PresetRow(preset) { onAddRepo(preset.repoUrl, preset.name, preset.packageName, false, null) }
+                itemsIndexed(discoveryPresets, key = { _, it -> it.repoUrl }) { at, preset ->
+                    PresetRow(preset, Modifier.reveal()) { onAddRepo(preset.repoUrl, preset.name, preset.packageName, false, null) }
                 }
             } else {
                 item("status") { RadarStatus(entries, state.isRefreshingRadar, onRefreshRadar) }
@@ -208,7 +209,7 @@ fun RadarScreen(
                         val ready = inGroup.mapNotNull { updates[it.id] }
                         SectionTitle("$title · ${inGroup.size}", action = "Update all".takeIf { ready.size > 1 }) { onUpdateAll(ready) }
                     }
-                    items(inGroup, key = { it.id }, contentType = { "app" }) { entry ->
+                    itemsIndexed(inGroup, key = { _, it -> it.id }, contentType = { _, _ -> "app" }) { at, entry ->
                         RadarRow(
                             entry = entry,
                             app = remember(entry) { toAppItem(entry) },
@@ -223,14 +224,14 @@ fun RadarScreen(
                                 removed = entry
                                 onRemoveRepo(entry.id)
                             },
-                            modifier = Modifier.animateItem(),
+                            modifier = Modifier.animateItem().reveal(),
                         )
                     }
                 }
             }
             item("own") {
                 Text(
-                    "Apps you install from a file are added here for you. Handset looks up their names on GitHub.",
+                    "Radar adds the apps on your phone that it can update, even when they are not in the store. To find them, it looks up their names on GitHub.",
                     style = HandsetType.BodySmall,
                     color = HandsetColors.InkSecondary,
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
@@ -357,9 +358,9 @@ private fun NothingFollowed() {
 }
 
 @Composable
-private fun PresetRow(preset: RadarDiscoveryPreset, onFollow: () -> Unit) {
+private fun PresetRow(preset: RadarDiscoveryPreset, modifier: Modifier, onFollow: () -> Unit) {
     Row(
-        Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp).heightIn(min = 56.dp),
+        modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp).heightIn(min = 56.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {

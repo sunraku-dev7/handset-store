@@ -3,87 +3,91 @@ package app.handset.store.ui.screens
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.selection.toggleable
-import androidx.compose.material.icons.rounded.Schedule
-import androidx.compose.material.icons.rounded.Shuffle
-import androidx.compose.runtime.remember
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.style.TextOverflow
-import app.handset.store.ui.components.IosCategoryPillRow
-import app.handset.store.ui.components.IosCategoryPillSpec
-import kotlin.random.Random
-import app.handset.store.ui.components.StorePtrIndicator
-import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
-import androidx.compose.material3.ExperimentalMaterial3Api
-import app.handset.store.ui.components.FastRemoteIcon
-import androidx.compose.material.icons.rounded.Delete
-import app.handset.store.ui.components.HandsetAlertDialog
-import app.handset.store.data.model.HandsetAppItem
-import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.ChatBubbleOutline
-import androidx.compose.material.icons.rounded.OpenInNew
-import androidx.compose.material.icons.rounded.Flag
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.layout.Spacer
-import app.handset.store.ui.components.ActionPillVariant
-import app.handset.store.ui.components.IosAppActionPill
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Article
+import androidx.compose.material.icons.rounded.ChatBubbleOutline
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Flag
 import androidx.compose.material.icons.rounded.HowToVote
+import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.ThumbUp
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import app.handset.store.data.model.HandsetAppItem
 import app.handset.store.data.remote.CommunityPost
 import app.handset.store.data.remote.CommunityRequest
 import app.handset.store.data.remote.HandsetApi
 import app.handset.store.data.repo.PostMarkup
 import app.handset.store.ui.AccountViewModel
+import app.handset.store.ui.components.ActionPillVariant
+import app.handset.store.ui.components.FastRemoteIcon
+import app.handset.store.ui.components.HandsetAlertDialog
+import app.handset.store.ui.components.IosAppActionPill
+import app.handset.store.ui.components.IosCategoryPillRow
+import app.handset.store.ui.components.IosCategoryPillSpec
 import app.handset.store.ui.components.IosSegmentedControl
 import app.handset.store.ui.components.LargeScreenHeader
+import app.handset.store.ui.components.RollingNumber
+import app.handset.store.ui.components.StorePtrIndicator
+import app.handset.store.ui.components.pop
+import app.handset.store.ui.components.reveal
 import app.handset.store.ui.theme.HandsetColors
 import app.handset.store.ui.theme.HandsetDimens
 import app.handset.store.ui.theme.HandsetType
 import coil3.compose.AsyncImage
+import kotlin.random.Random
 
 /** Blogs people write, and the apps people are asking for. */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -213,12 +217,13 @@ fun CommunityScreen(
                 if (HandsetApi.configured && ui.posts.isEmpty() && !ui.loading && ui.communityError.isBlank()) {
                     item("no_posts") { Note("No posts yet. Yours could be the first.") }
                 }
-                items(shown, key = { "post:${it.id}" }) { post ->
+                itemsIndexed(shown, key = { _, it -> "post:${it.id}" }) { at, post ->
                     PostRow(
                         title = post.title,
                         note = PostMarkup.summary(post.body),
                         cover = PostMarkup.cover(post.body),
                         author = post,
+                        modifier = Modifier.reveal(),
                         onOpen = { reading = post.id },
                     )
                 }
@@ -401,7 +406,7 @@ private fun VotePill(request: CommunityRequest, onVote: () -> Unit) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
     ) {
-        Icon(Icons.Rounded.ThumbUp, contentDescription = null, tint = ink, modifier = Modifier.size(18.dp))
-        Text("${request.votes}", style = HandsetType.TileLabel, color = ink)
+        Icon(Icons.Rounded.ThumbUp, contentDescription = null, tint = ink, modifier = Modifier.pop(request.voted).size(18.dp))
+        RollingNumber("${request.votes}", HandsetType.TileLabel, ink, fromZero = false)
     }
 }

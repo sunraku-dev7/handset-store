@@ -6,6 +6,24 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 
+/** Where a button of a pop-up can lead in the app. `worker/src/prompts.js` has the same list. */
+enum class Place {
+    SHARE, SAVINGS, SCAN, PLAN, DEBLOAT, UPDATES, TV, PC, MORPHE, RESEAM, SHIZUKU, RADAR, COMMUNITY, SUBMIT,
+    REWARDS, ACCOUNT, LINKS, NOWAIT, INSTALLS, CREDITS, FEEDBACK, MESSAGES, GUIDE, SETTINGS;
+
+    companion object {
+        /** Null for one that a newer server knows and this version does not. */
+        fun of(to: String): Place? = entries.firstOrNull { to == "place:${it.name.lowercase()}" }
+    }
+}
+
+/** [to] is a web link, `app:<id>`, `place:<name>` or `close`. */
+@Serializable
+data class PromptButton(val label: String = "", val to: String = "") {
+    val works: Boolean
+        get() = label.isNotBlank() && (to == "close" || to.startsWith("https://") || to.length > 4 && to.startsWith("app:") || Place.of(to) != null)
+}
+
 /** One entry of `prompts.json` on the data host. */
 @Serializable
 data class Prompt(
@@ -30,8 +48,36 @@ data class Prompt(
     val ctaUrl: String = "",
     val endpointUrl: String = "",
     val enabled: Boolean = true,
+    val buttons: List<PromptButton> = emptyList(),
+    /** A picture's https link. */
+    val picture: String = "",
+    /** badge has no picture, top has it above the words, picture has only the picture and the buttons. */
+    val layout: String = "badge",
+    /** Small words above the title. */
+    val label: String = "",
+    /** The name of one of the card colours, or empty for the app's own. */
+    val color: String = "",
+    val closeLabel: String = "",
+    /** daily comes back once a day until one of its buttons is pressed. */
+    val repeat: String = "",
+    /** Also for people who install the app after it was sent. */
+    val newcomers: Boolean = false,
 ) {
     val hasCta: Boolean get() = ctaUrl.startsWith("https://")
+
+    /** The buttons this version can follow. Older entries have a single web link. */
+    val actions: List<PromptButton>
+        get() = buttons.filter { it.works }.take(3)
+            .ifEmpty { if (buttons.isEmpty() && hasCta) listOf(PromptButton(ctaLabel.ifBlank { "Open" }, ctaUrl)) else emptyList() }
+
+    val daily: Boolean get() = repeat == "daily"
+
+    /** It need not pop up [today]. A daily one is done for the day, or for good. */
+    fun seenIn(handled: Set<String>, today: LocalDate): Boolean =
+        if (daily) "$id@done" in handled || "$id@$today" in handled else id in handled
+
+    /** What to remember once it was closed, or once it was [used]. Reading it in the list only marks the id. */
+    fun marks(used: Boolean, today: LocalDate): List<String> = if (daily) listOf(id, if (used) "$id@done" else "$id@$today") else listOf(id)
 
     // A blocking notice needs a way forward, or a bad entry would lock people out.
     val isBlocking: Boolean get() = priority == "blocking" && hasCta
@@ -50,6 +96,8 @@ data class PromptFeed(
     val chatAt: Long = 0,
     /** When a developer last wrote to each person, by the tag only that person's phone knows. */
     val chats: Map<String, Long>? = null,
+    /** When something last happened for each person, by the tag only their phone knows. */
+    val notes: Map<String, Long>? = null,
 )
 
 /** Whether this version of the app should show the prompt today. */
@@ -62,7 +110,8 @@ fun Prompt.isLive(versionCode: Int, today: LocalDate = LocalDate.now()): Boolean
         (type != "feedback" || endpointUrl.startsWith("https://"))
 
 /**
- * The prompt to pop up now. A blocking one always wins. Otherwise only the newest important one can, once.
+ * The prompt to pop up now. A blocking one always wins. Otherwise only the newest important one can, once,
+ * or a daily one that waits for its button.
  * All others wait in their lists, so nobody is handed a stack of them.
  */
 fun pickPrompt(
@@ -72,17 +121,33 @@ fun pickPrompt(
     launches: Int,
     today: LocalDate = LocalDate.now(),
 ): Prompt? {
-    val live = prompts.filter { it.isLive(versionCode, today) && launches >= it.minLaunches }
+    val live = prompts.filter { it.isLive(versionCode, today) && launches >= if (it.isBlocking) it.minLaunches else maxOf(it.minLaunches, FIRST_ASK_OPEN) }
     val (questions, news) = live.partition { it.type == "feedback" }
     return live.firstOrNull { it.isBlocking }
-        ?: news.lastOrNull { it.popsUp }?.takeIf { it.id !in handled }
+        ?: news.filter { it.popsUp }.let { all -> all.lastOrNull { (it === all.last() || it.daily) && !it.seenIn(handled, today) } }
         ?: questions.lastOrNull()?.takeIf { it.id !in handled }
+}
+
+/** The first two starts are for looking around, so no message or request pops up before this one. */
+const val FIRST_ASK_OPEN = 3
+
+/** What Handset itself may ask for, one on each start. */
+enum class Ask { ACCOUNT, SHARE_TIP, NOTIFICATIONS }
+
+/** The next thing to ask on start number [opens], when nothing else popped up in it. */
+fun nextAsk(opens: Int, noAccountYet: Boolean, shareTipSeen: Boolean, notificationsAsked: Boolean): Ask? = when {
+    opens < 2 -> null
+    noAccountYet -> Ask.ACCOUNT
+    opens < FIRST_ASK_OPEN -> null
+    !shareTipSeen -> Ask.SHARE_TIP
+    !notificationsAsked -> Ask.NOTIFICATIONS
+    else -> null
 }
 
 /** Ids of what was announced before this phone had the app. A new person need not be shown those. */
 fun beforeInstall(prompts: List<Prompt>, installed: LocalDate): Set<String> = prompts
-    .filter { prompt -> runCatching { LocalDate.parse(prompt.createdAt).isBefore(installed) }.getOrDefault(false) }
-    .map { it.id }
+    .filter { prompt -> !prompt.newcomers && runCatching { LocalDate.parse(prompt.createdAt).isBefore(installed) }.getOrDefault(false) }
+    .flatMap { it.marks(used = it.daily, LocalDate.MIN) }
     .toSet()
 
 fun Context.installDay(): LocalDate = Instant.ofEpochMilli(packageManager.getPackageInfo(packageName, 0).firstInstallTime)

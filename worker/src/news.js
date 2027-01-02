@@ -1,18 +1,20 @@
-// Writes what phones look for into three signed files in a public GitHub repository, so a phone
+// Writes what phones look for into signed files in a public GitHub repository, so a phone
 // that only wants to know "is there anything new?" never has to ask this server.
 //
 //   news.json       announcements, hidden apps, the newest posts, requests and accepted apps
 //   approved.json   the accepted apps, as /catalog/approved lists them
 //   community.json  the posts and requests, with their counts
+//   reviews.json    stars, newest reviews, and votes per app, the weekly goal and list
 //
 // Needs the secrets NEWS_KEY (made by news-key.mjs) and NEWS_TOKEN (a GitHub token that can write to
 // NEWS_REPO and nothing else), and the vars NEWS_REPO and SITE. Without them nothing is published.
 import { forget } from "./cache.js";
+import { noticeTags } from "./crowd.js";
 import { everyId } from "./ids.js";
 import { approvedApps, publicPrompts, setting } from "./owner.js";
 import { sha256 } from "./shared.js";
 
-export const NEWS_FILES = ["approved", "community", "news"];
+export const NEWS_FILES = ["approved", "community", "reviews", "news"];
 const STATE = "news_state";
 const LOCK = "news_lock";
 const LOCK_MS = 30_000;
@@ -25,8 +27,9 @@ Handset Store checks these files for new announcements, blog posts, app requests
 - \`news.json\` has the newest of each, and the ids of apps hidden from the store.
 - \`approved.json\` lists the apps accepted from requests.
 - \`community.json\` has the blog posts and open requests with their counts.
+- \`reviews.json\` has the stars, newest reviews and votes of each app.
 
-The store's server writes and signs all three. The app ignores any file with a wrong signature, so editing one by hand changes nothing on phones.
+The store's server writes and signs them all. The app ignores any file with a wrong signature, so editing one by hand changes nothing on phones.
 
 The app is at https://github.com/sunraku-dev7/handset-store
 `;
@@ -59,10 +62,10 @@ const row = async (env, key) => {
   return found ? JSON.parse(found.value) : null;
 };
 
-async function contents(env, { posts, requests }) {
+async function contents(env, { posts, requests, crowd }) {
   // This copy of the server may not have seen what another one just saved.
-  forget(env, "posts", "requests", "approved_apps", "setting:prompts", "setting:controls", "setting:chat");
-  const [blog, open, approved, prompts, controls, listed, chats] = await Promise.all([
+  forget(env, "posts", "requests", "approved_apps", "votes", "setting:goal", "setting:prompts", "setting:controls", "setting:chat");
+  const [blog, open, approved, prompts, controls, listed, chats, reviews, notes] = await Promise.all([
     posts(env),
     requests(env),
     approvedApps(env).then((response) => response.json()),
@@ -75,14 +78,17 @@ async function contents(env, { posts, requests }) {
     env.DB.prepare(
       "SELECT voter, MAX(created_at) AS at FROM dev_messages WHERE from_dev = 1 GROUP BY voter ORDER BY at DESC LIMIT 200",
     ).all(),
+    crowd(env),
+    noticeTags(env),
   ]);
   const tags = await Promise.all(chats.results.map(async (chat) => [await chatTag(env, chat.voter), chat.at]));
   const newest = (list) => [...list].sort((a, b) => b.id - a.id).slice(0, 10);
   return {
     approved,
     community: { posts: blog, requests: open.map(({ user_id, ...request }) => request) },
+    reviews,
     news: {
-      prompts: { ...prompts, chats: Object.fromEntries(tags) },
+      prompts: { ...prompts, chats: Object.fromEntries(tags), notes },
       controls: { ...controls, blockedAppIds: everyId(controls.blockedAppIds) },
       posts: newest(blog).map(({ id, title, author, authorName }) => ({ id, title, author, authorName })),
       requests: newest(open).map(({ id, name }) => ({ id, name })),
@@ -91,13 +97,13 @@ async function contents(env, { posts, requests }) {
   };
 }
 
-/** The three files as they should read now, with the time each last changed. */
+/** The files as they should read now, with the time each last changed. */
 async function build(env, lists) {
   const [now, before] = [await contents(env, lists), (await row(env, STATE)) ?? {}];
   const files = {};
   for (const name of NEWS_FILES) {
-    // The newest state of the other two goes into news.json, which is why it comes last.
-    const stamps = name === "news" ? { approved: files.approved.at, community: files.community.at } : undefined;
+    // The newest state of the others goes into news.json, which is why it comes last.
+    const stamps = name === "news" ? { approved: files.approved.at, community: files.community.at, reviews: files.reviews.at } : undefined;
     const content = { ...now[name], stamps };
     const hash = await sha256(JSON.stringify(content));
     const same = before[name]?.hash === hash;

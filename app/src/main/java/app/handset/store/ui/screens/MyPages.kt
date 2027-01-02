@@ -1,8 +1,5 @@
 package app.handset.store.ui.screens
 
-import androidx.compose.foundation.lazy.items
-import app.handset.store.ui.components.FastRemoteIcon
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -17,11 +14,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyItemScope
 import androidx.compose.foundation.lazy.LazyListScope
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.Article
+import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.ThumbUp
@@ -35,35 +33,36 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.handset.store.data.model.HandsetAppItem
 import app.handset.store.data.remote.CommunityRequest
+import app.handset.store.data.remote.HandsetApi
 import app.handset.store.data.remote.MyRequest
-import app.handset.store.data.repo.listedAs
 import app.handset.store.data.repo.PostMarkup
+import app.handset.store.data.repo.listedAs
 import app.handset.store.ui.AccountUiState
 import app.handset.store.ui.AccountViewModel
 import app.handset.store.ui.components.AppIconWell
+import app.handset.store.ui.components.FastRemoteIcon
 import app.handset.store.ui.components.HandsetAlertDialog
 import app.handset.store.ui.components.IosGroupedCard
 import app.handset.store.ui.components.IosSectionTitle
+import app.handset.store.ui.components.IosSegmentedControl
 import app.handset.store.ui.theme.HandsetColors
 import app.handset.store.ui.theme.HandsetDimens
 import app.handset.store.ui.theme.HandsetType
-import coil3.compose.AsyncImage
 
 /** What you wrote, published or still waiting. */
 @Composable
@@ -97,6 +96,7 @@ fun MyBlogsPage(apps: List<HandsetAppItem>, ui: AccountUiState, account: Account
                 }
             }
         }
+        EarnLine(BLOG_POINTS, "when a blog is published", ui, account, Modifier.padding(horizontal = HandsetDimens.ScreenPad))
         Button(
             onClick = { writing = 0L },
             modifier = Modifier.fillMaxWidth().padding(HandsetDimens.ScreenPad).height(52.dp),
@@ -127,19 +127,35 @@ fun MyBlogsPage(apps: List<HandsetAppItem>, ui: AccountUiState, account: Account
     }
 }
 
-/** Apps saved on this phone, then apps you asked for. */
+/** Apps saved on this phone, then apps you asked for. The second tab is for people who made one. */
 @Composable
 fun MyAppsPage(
     saved: List<HandsetAppItem>,
     suggested: List<MyRequest>,
     store: List<HandsetAppItem>,
+    ui: AccountUiState,
+    account: AccountViewModel,
     onOpen: (HandsetAppItem) -> Unit,
     onTakeDown: (Long) -> Unit,
     onClose: () -> Unit,
 ) {
     val uriHandler = LocalUriHandler.current
     var takingDown by rememberSaveable { mutableStateOf(-1L) }
-    ListPage("My apps", onClose) {
+    var badge by rememberSaveable { mutableStateOf(-1L) }
+    var tab by rememberSaveable { mutableIntStateOf(0) }
+    val tabs: @Composable () -> Unit = {
+        if (HandsetApi.configured) {
+            IosSegmentedControl(
+                options = listOf("My apps", "Claim your app"),
+                icons = listOf(Icons.Rounded.Apps, Icons.Rounded.Code),
+                selectedIndex = tab,
+                onSelect = { tab = it },
+                modifier = Modifier.padding(horizontal = HandsetDimens.ScreenPad, vertical = 8.dp),
+            )
+        }
+    }
+    if (tab == 1) return ClaimAppsPage(store, ui, account, tabs, onClose)
+    ListPage("My apps", onClose, tabs) {
         if (saved.isEmpty() && suggested.isEmpty()) {
             item("empty") { Empty(Icons.Rounded.Apps, "No apps yet", "Save an app from its page, or suggest one in Community.") }
         }
@@ -168,6 +184,10 @@ fun MyAppsPage(
                                         }
                                         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                                             DropdownMenuItem(
+                                                text = { Text("Badge code") },
+                                                onClick = { menu = false; badge = mine.id },
+                                            )
+                                            DropdownMenuItem(
                                                 text = { Text("Take down", color = HandsetColors.DangerLocked) },
                                                 onClick = { menu = false; takingDown = mine.id },
                                             )
@@ -182,6 +202,7 @@ fun MyAppsPage(
             }
         }
     }
+    if (badge > 0) BadgeDialog(HandsetApi.requestLink(badge), mine = false) { badge = -1L }
     suggested.firstOrNull { it.id == takingDown }?.let { mine ->
         TakeDownDialog(mine.name, onClose = { takingDown = -1L }) { onTakeDown(mine.id) }
     }
@@ -270,9 +291,10 @@ private fun LazyListScope.appRows(title: String, apps: List<HandsetAppItem>, onO
 }
 
 @Composable
-private fun ListPage(title: String, onClose: () -> Unit, content: LazyListScope.() -> Unit) {
+private fun ListPage(title: String, onClose: () -> Unit, tabs: @Composable () -> Unit = {}, content: LazyListScope.() -> Unit) {
     FullScreenDialog(onClose) {
         DialogHeader(title, onClose)
+        tabs()
         LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 24.dp), content = content)
     }
 }

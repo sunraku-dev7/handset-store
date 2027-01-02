@@ -53,7 +53,7 @@ fun HeroCard(
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Box(
-                Modifier.size(72.dp).clip(CircleShape).background(HandsetColors.Accent),
+                Modifier.popIn().size(72.dp).clip(CircleShape).background(HandsetColors.Accent),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(icon, contentDescription = null, tint = HandsetColors.OnAccent, modifier = Modifier.size(38.dp))
@@ -78,7 +78,7 @@ data class Stat(
 @Composable
 fun StatGrid(stats: List<Stat>, modifier: Modifier = Modifier, perRow: Int = 2) {
     Column(
-        modifier.fillMaxWidth().padding(horizontal = HandsetDimens.ScreenPad).reveal(2),
+        modifier.fillMaxWidth().padding(horizontal = HandsetDimens.ScreenPad).reveal(),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         stats.chunked(perRow).forEach { line ->
@@ -110,7 +110,11 @@ fun StatGrid(stats: List<Stat>, modifier: Modifier = Modifier, perRow: Int = 2) 
                             Icon(stat.icon, contentDescription = null, tint = stat.tint, modifier = Modifier.size(19.dp))
                         }
                         Spacer(Modifier.height(2.dp))
-                        Text(stat.value, style = HandsetType.CardTitle, color = HandsetColors.InkPrimary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        if (stat.value.any { it.isDigit() } && stat.value.none { it.isLetter() || it == ' ' }) {
+                            RollingNumber(stat.value, HandsetType.CardTitle, HandsetColors.InkPrimary)
+                        } else {
+                            Text(stat.value, style = HandsetType.CardTitle, color = HandsetColors.InkPrimary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        }
                         Text(stat.label, style = HandsetType.TileLabel, color = HandsetColors.InkSecondary, maxLines = 2)
                     }
                 }

@@ -1,5 +1,11 @@
 package app.handset.store.ui.screens
 
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material.icons.rounded.Tv
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Recommend
 import androidx.compose.ui.semantics.contentDescription
@@ -30,6 +36,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -57,9 +64,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Apps
-import app.handset.store.ui.components.IosGroupedNavigationRow
 import app.handset.store.ui.components.SortMenu
-import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.FavoriteBorder
@@ -74,6 +79,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -114,7 +120,7 @@ import app.handset.store.ui.components.ActionPillVariant
 import app.handset.store.ui.components.AppIconWell
 import app.handset.store.ui.components.HandsetMotion
 import app.handset.store.ui.components.IosAppActionPill
-import app.handset.store.ui.components.IosCategoryPillRow
+import app.handset.store.ui.components.IosCategoryPill
 import app.handset.store.ui.components.IosCategoryPillSpec
 import app.handset.store.ui.components.IosGroupedCard
 import app.handset.store.ui.components.IosLiquidGlassCircleButton
@@ -146,6 +152,23 @@ import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import kotlinx.coroutines.launch
 
+/** The Home tab with the apps for other devices. */
+private const val OTHER_DEVICES = 3
+
+/** Every kind of app at once, to pick one from. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun KindSheet(kinds: List<IosCategoryPillSpec<Any?>>, selected: Any?, onSelect: (Any?) -> Unit, onDismiss: () -> Unit) {
+    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = HandsetColors.BgSheet) {
+        Column(Modifier.verticalScroll(rememberScrollState()).navigationBarsPadding().padding(start = 20.dp, end = 20.dp, bottom = 24.dp)) {
+            Text("What are you looking for?", style = HandsetType.PostTitle, color = HandsetColors.InkPrimary, modifier = Modifier.padding(bottom = 14.dp))
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                kinds.forEach { kind -> IosCategoryPill(kind, kind.value == selected) { onSelect(kind.value) } }
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun HomeScreen(
@@ -153,7 +176,6 @@ fun HomeScreen(
     onOpenDetail: (HandsetAppItem, String) -> Unit,
     onInstall: (HandsetAppItem) -> Unit,
     onCancelDownload: (String) -> Unit,
-    onCleanApks: () -> Unit,
     onOpenScan: () -> Unit,
     onRefreshCatalog: () -> Unit,
     onOpenSettings: () -> Unit = {},
@@ -163,10 +185,12 @@ fun HomeScreen(
     onFollowLink: (String) -> Unit = {},
     /** What a scan of this phone comes to. Null until it has run. */
     phoneReceipt: ReceiptResult? = null,
-    /** Null while the savings card is swiped away. A new number each time it comes back. */
-    savingsRound: Int? = 0,
-    onHideSavings: () -> Unit = {},
-    takeSwipeHint: suspend () -> Boolean = { false },
+    recap: SavedSoFar? = null,
+    onDebloat: () -> Unit = {},
+    onSend: (HandsetAppItem, Device) -> Unit = { _, _ -> },
+    /** A list for another device to open once. */
+    openDevice: Device? = null,
+    onDeviceOpened: () -> Unit = {},
 ) {
     val str = LocalStrings.current
     val sounds = LocalHandsetSounds.current
@@ -185,6 +209,29 @@ fun HomeScreen(
     ScrollTickEffect(mainListState)
 
     var homeTab by rememberSaveable { mutableIntStateOf(0) }
+    val platforms = rememberPlatforms(state.storeApps)
+    var otherDevice by rememberSaveable { mutableStateOf(Device.TV) }
+    LaunchedEffect(openDevice) {
+        if (openDevice != null) {
+            searchQuery = ""
+            otherDevice = openDevice
+            homeTab = OTHER_DEVICES
+            mainListState.scrollToItem(0)
+            onDeviceOpened()
+        }
+    }
+    val onPhoneList = homeTab != OTHER_DEVICES
+    val device = if (onPhoneList) Device.PHONE else otherDevice
+    var choosingKind by rememberSaveable { mutableStateOf(false) }
+    var system by rememberSaveable { mutableStateOf("") }
+    val deviceApps = remember(state.storeApps, device, platforms, system) {
+        if (device == Device.PHONE) emptyList() else state.storeApps.filter {
+            device.shows(it, platforms) && (device != Device.PC || system.isEmpty() || system in platforms.pc[it.id].orEmpty())
+        }.distinctBy { it.name.lowercase() }
+    }
+    val searchHint = if (onPhoneList) "${str.searchPlaceholder} (${state.storeApps.size})" else "Search ${device.label} apps (${deviceApps.size})"
+    val otherPicks = remember(deviceApps, searchQuery) { if (searchQuery.isEmpty()) deviceApps.sortedByDescending { it.stars }.take(8) else emptyList() }
+    val deviceShown = remember(deviceApps, otherPicks, searchQuery) { deviceGroups((deviceApps - otherPicks.toSet()).filter { SearchMatcher.matches(it, searchQuery.trim()) }) }
 
     val activeFilter = remember(activeFilterId) {
         when (activeFilterId) {
@@ -235,13 +282,13 @@ fun HomeScreen(
     }
 
     val fossShelfApps = remember(state.storeApps) {
-        state.storeApps.filter {
+        state.storeApps.asSequence().filter {
             it.trustTier != TrustTier.UNOFFICIAL && !MorpheCatalog.isRunnableReleaseBuild(it)
-        }.take(12)
+        }.take(12).toList()
     }
 
     val morpheShelfApps = remember(state.storeApps) {
-        state.storeApps.filter { MorpheCatalog.isRunnableReleaseBuild(it) }.take(12)
+        state.storeApps.asSequence().filter { MorpheCatalog.isRunnableReleaseBuild(it) }.take(12).toList()
     }
 
     val filtered = remember(state.storeApps, state.onPhone, activeFilter, searchQuery, sortMode, homeTab) {
@@ -266,15 +313,28 @@ fun HomeScreen(
             q.isNotEmpty() -> sorted
             homeTab == 2 -> sorted.sortedBy { it.name.lowercase() }
             homeTab == 1 && sortMode != 0 -> sorted
-            homeTab == 0 -> sorted.sortedWith(
-                compareBy<HandsetAppItem> { MorpheCatalog.isStoreMorpheFilterMatch(it) }
-                    .thenByDescending { it.addedAt }
-                    .thenByDescending { it.updatedAt },
-            )
-            else -> sorted.sortedBy { MorpheCatalog.isStoreMorpheFilterMatch(it) }
+            // Asks once for each app. Asking while sorting took long enough to hold up the first picture.
+            else -> (if (homeTab == 0) sorted.sortedWith(compareByDescending<HandsetAppItem> { it.addedAt }.thenByDescending { it.updatedAt }) else sorted)
+                .partition { !MorpheCatalog.isStoreMorpheFilterMatch(it) }.let { (others, patched) -> others + patched }
         }
     }
 
+
+    if (choosingKind) {
+        KindSheet(
+            kinds = categoryPills,
+            selected = activeFilter,
+            onSelect = { sel ->
+                activeFilterId = when (sel) {
+                    is String -> sel
+                    is StoreCategory -> sel.name
+                    else -> null
+                }
+                choosingKind = false
+            },
+            onDismiss = { choosingKind = false },
+        )
+    }
 
     val ptrState = rememberPullToRefreshState()
     var isManualRefreshing by remember { mutableStateOf(false) }
@@ -381,15 +441,6 @@ fun HomeScreen(
                     )
                 }
 
-                // A search wants its results near the top, so these make room for them.
-                if (searchQuery.isEmpty() && savingsRound != null) {
-                    // A new key, or the list would bring the card back as it was left: swiped away.
-                    item("savings:$savingsRound") {
-                        SwipeableSavingsCard(phoneReceipt, onOpenScan, onHideSavings, takeSwipeHint)
-                    }
-                }
-
-                // 3. Inline Search Pill
                 item("inline_search") {
                     Column(modifier = Modifier.padding(horizontal = 20.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -426,7 +477,7 @@ fun HomeScreen(
                                     Box(contentAlignment = Alignment.CenterStart) {
                                         if (searchQuery.isEmpty()) {
                                             Text(
-                                                text = "${str.searchPlaceholder} (${state.storeApps.size})",
+                                                text = searchHint,
                                                 fontSize = 15.sp,
                                                 color = HandsetColors.InkSecondary,
                                                 maxLines = 1,
@@ -472,47 +523,83 @@ fun HomeScreen(
                     Spacer(Modifier.height(12.dp))
                 }
 
-                if (state.leftoverApkCount > 0) item("shortcuts") {
-                    IosGroupedCard(modifier = Modifier.padding(horizontal = 20.dp)) {
-                        IosGroupedNavigationRow(
-                            title = str.clearDownloadedApks,
-                            valueText = "${state.leftoverApkCount}",
-                            icon = Icons.Rounded.CleaningServices,
-                            iconBg = HandsetColors.TrustUnofficial,
-                            showChevron = false,
-                            showDivider = false,
-                            onClick = onCleanApks,
+                // A search wants its results near the top, so the cards make room for them.
+                if (searchQuery.isEmpty() && onPhoneList) {
+                    item("moment") {
+                        HomeCards(
+                            apps = state.storeApps,
+                            onPhone = state.onPhone,
+                            receipt = phoneReceipt,
+                            recap = recap,
+                            currency = state.currency,
+                            onOpenScan = onOpenScan,
+                            onOpenApp = { onOpenDetail(it, CARD_ORIGIN) },
+                            onDebloat = onDebloat,
+                            onDevices = { homeTab = OTHER_DEVICES },
+                            onUpdates = onOpenUpdates,
+                            onSubmit = onSubmitApp,
+                            modifier = Modifier.reveal().padding(bottom = 6.dp),
                         )
                     }
-                    Spacer(Modifier.height(12.dp))
                 }
 
                 item("home_tabs") {
                     IosSegmentedControl(
-                        options = listOf("New", "For you", "A–Z"),
-                        icons = listOf(Icons.Rounded.NewReleases, Icons.Rounded.Recommend, Icons.Rounded.SortByAlpha),
+                        options = listOf("New", "For you", "A–Z", "TV & PC"),
+                        icons = listOf(Icons.Rounded.NewReleases, Icons.Rounded.Recommend, Icons.Rounded.SortByAlpha, Icons.Rounded.Tv),
                         selectedIndex = homeTab,
+                        highlighted = OTHER_DEVICES,
                         onSelect = { homeTab = it },
                         modifier = Modifier.padding(horizontal = 20.dp),
                     )
                     Spacer(Modifier.height(12.dp))
                 }
 
-                // 2. Translucent Category Pills Strip (38.dp CircleShape)
-                item("category_pills") {
-                    IosCategoryPillRow(
-                        items = categoryPills,
-                        selected = activeFilter,
-                        onSelect = { sel ->
-                            activeFilterId = when (sel) {
-                                null -> null
-                                is String -> sel
-                                is StoreCategory -> sel.name
-                                else -> null
+                if (!onPhoneList) {
+                    item("device_switch") {
+                        DeviceSwitch(device, onSelect = { otherDevice = it }, modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 12.dp))
+                    }
+                    if (searchQuery.isEmpty()) {
+                        item("device_banner") { DeviceBanner(device, otherPicks, deviceApps.size, Modifier.padding(start = 20.dp, end = 20.dp, bottom = 10.dp)) }
+                        if (device == Device.PC) {
+                            item("device_system") { SystemPicker(system, { system = it }, Modifier.padding(horizontal = 20.dp, vertical = 4.dp)) }
+                        }
+                        if (otherPicks.isNotEmpty()) {
+                            item("device_picks_title") {
+                                Text(
+                                    "Most popular",
+                                    style = HandsetType.PostTitle,
+                                    color = HandsetColors.InkPrimary,
+                                    modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 10.dp),
+                                )
                             }
-                        },
-                    )
-                    Spacer(Modifier.height(12.dp))
+                            item("device_picks") { DevicePicks(otherPicks, onOpen = { onOpenDetail(it, "device") }, onSend = { onSend(it, device) }) }
+                        }
+                    }
+                    if (deviceShown.isEmpty() && otherPicks.isEmpty() && state.storeApps.isNotEmpty()) {
+                        item("device_none") {
+                            Text(
+                                if (searchQuery.isEmpty()) "Nothing here yet." else "No ${device.label} app matches.",
+                                style = HandsetType.Body,
+                                color = HandsetColors.InkSecondary,
+                                modifier = Modifier.padding(20.dp),
+                            )
+                        }
+                    }
+                    deviceShown.forEach { (title, apps) ->
+                        item("device_title:$title") {
+                            Text(
+                                title,
+                                style = HandsetType.PostTitle,
+                                color = HandsetColors.InkPrimary,
+                                modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 4.dp),
+                            )
+                        }
+                        items(apps, key = { "device:${it.id}" }, contentType = { "device_row" }) { app ->
+                            DeviceRow(app, device, platforms, onOpen = { onOpenDetail(app, "device") }, onSend = { onSend(app, device) })
+                        }
+                    }
+                    return@LazyColumn
                 }
 
                 // 4. Spotlight Hero Pager + Grouped Popular + 3-Row Shelves (when not actively filtering)
@@ -525,7 +612,7 @@ fun HomeScreen(
                         if (featuredApps.isNotEmpty()) {
                             item("hero_carousel") {
                                 StoreSpotlightCarousel(
-                                    modifier = Modifier.reveal(2),
+                                    modifier = Modifier.reveal(),
                                     apps = featuredApps,
                                     onPhone = state.onPhone,
                                     downloadStates = state.downloadStates,
@@ -632,6 +719,11 @@ fun HomeScreen(
                                 color = HandsetColors.InkSecondary,
                             )
                         }
+                        IosAppActionPill(
+                            label = "Filter",
+                            variant = if (activeFilter == null) ActionPillVariant.SECONDARY_GRAY else ActionPillVariant.PRIMARY,
+                            onClick = { choosingKind = true },
+                        )
                         // New and A–Z set their own order, so the menu only shows where it applies.
                         if (homeTab == 1 || searchQuery.isNotBlank()) {
                             Spacer(Modifier.width(12.dp))
@@ -680,7 +772,7 @@ fun HomeScreen(
                         val isInstalled = app in state.onPhone
                         val dl = state.downloadStates[app.id] ?: AppInstallProgress.Idle
                         CleanAppStoreRow(
-                            modifier = Modifier.reveal(idx),
+                            modifier = Modifier.reveal(),
                             app = app,
                             isInstalled = isInstalled,
                             progress = dl,
@@ -727,12 +819,12 @@ fun HomeScreen(
                     .padding(top = 8.dp, start = 16.dp, end = 16.dp),
             ) {
                 LiquidGlassSearchPill(
-                    placeholder = "${str.searchPlaceholder} (${state.storeApps.size})",
+                    placeholder = searchHint,
                     backdrop = homeListBackdrop,
                     onClick = {
                         scope.launch {
-                            // The search field comes after the title and the savings.
-                            mainListState.animateScrollToItem(if (searchQuery.isEmpty() && savingsRound != null) 2 else 1)
+                            // The search field comes right after the title.
+                            mainListState.animateScrollToItem(1)
                             runCatching { searchFocusRequester.requestFocus() }
                         }
                     },
@@ -1120,7 +1212,7 @@ internal fun CleanAppStoreRow(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .pressSink(source)
+            .pressSink(source, 0.97f)
             .clickable(interactionSource = source, indication = LocalIndication.current) {
                 sounds?.tap()
                 onClick()

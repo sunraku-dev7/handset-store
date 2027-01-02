@@ -199,7 +199,7 @@ private fun ReleaseOptions(preReleases: Boolean, onPreReleases: (Boolean) -> Uni
 
 /** Follows a project in Radar, and says so once it does. */
 @Composable
-private fun followTile(app: HandsetApp, id: String, onTrack: suspend () -> Unit): TileAction {
+internal fun followTile(app: HandsetApp, id: String, onTrack: suspend () -> Unit): TileAction {
     val str = LocalStrings.current
     val scope = rememberCoroutineScope()
     val radar by remember { app.radar.observeRadarEntries() }.collectAsStateWithLifecycle(emptyList())

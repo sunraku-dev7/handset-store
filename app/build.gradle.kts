@@ -13,8 +13,8 @@ android {
         applicationId = "app.handset.store"
         minSdk = 26
         targetSdk = 35
-        versionCode = 13
-        versionName = "2.0.4"
+        versionCode = 14
+        versionName = "2.0.5"
 
         ksp {
             arg("room.schemaLocation", "$projectDir/schemas")
@@ -101,11 +101,50 @@ android {
         aidl = true
     }
 
+    androidResources {
+        // The languages in Settings. Libraries bring their own words in about 80 more.
+        localeFilters += listOf("en", "hi", "ar", "es", "fr", "de", "pt", "ru", "tr", "it", "ja", "ko", "zh-rCN", "in", "vi", "pl", "nl", "uk", "bn", "ta", "te")
+    }
+
+    dependenciesInfo {
+        // Only Google Play can read this list.
+        includeInApk = false
+    }
+
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1,INDEX.LIST,DEPENDENCIES}"
+            // Used by tools while building, never by the app.
+            excludes += listOf("/META-INF/*.version", "/META-INF/maven/**", "/META-INF/proguard/**", "/DebugProbesKt.bin", "/kotlin/**/*.kotlin_builtins", "/**/*.proto")
         }
     }
+}
+
+/** Licenses ask for their text to come with the app, so Settings shows these two files. */
+abstract class LicenseFiles : DefaultTask() {
+    @get:InputFiles
+    abstract val texts: ConfigurableFileCollection
+
+    @get:OutputDirectory
+    abstract val folder: DirectoryProperty
+
+    @get:Inject
+    abstract val files: FileSystemOperations
+
+    @TaskAction
+    fun copy() {
+        files.sync {
+            from(texts)
+            into(folder)
+        }
+    }
+}
+
+androidComponents.onVariants { variant ->
+    val licenses = tasks.register<LicenseFiles>("${variant.name}LicenseFiles") {
+        texts.from(rootProject.file("NOTICE"), rootProject.file("LICENSE"))
+    }
+    variant.sources.assets?.addGeneratedSourceDirectory(licenses, LicenseFiles::folder)
 }
 
 dependencies {

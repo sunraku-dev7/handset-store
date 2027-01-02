@@ -1,12 +1,11 @@
 package app.handset.store.ui.screens
 
-import android.content.Intent
-import android.net.Uri
 import android.text.format.DateUtils
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -69,6 +68,7 @@ fun DevsChatScreen(
     chat: DevsChatState,
     onFollow: suspend () -> Unit,
     onSend: (words: String, about: Prompt?, onSent: () -> Unit) -> Unit,
+    onGo: (String) -> Unit,
     onClose: () -> Unit,
 ) {
     val owner = LocalLifecycleOwner.current
@@ -100,7 +100,7 @@ fun DevsChatScreen(
             if (lines.isEmpty()) item("empty") { Empty(Modifier.fillParentMaxSize()) }
             items(lines, key = { line -> line.message?.id ?: "news:${line.news?.id}" }) { line ->
                 line.message?.let { Bubble(it.body, it.at, mine = it.mine, about = it.about) }
-                line.news?.let { news -> News(news, line.at) { answering = news } }
+                line.news?.let { news -> News(news, line.at, onGo) { answering = news } }
             }
         }
         if (chat.error.isNotBlank()) {
@@ -199,8 +199,7 @@ private fun Bubble(words: String, at: Long, mine: Boolean, about: String) {
 }
 
 @Composable
-private fun News(news: Prompt, at: Long, onReply: () -> Unit) {
-    val context = LocalContext.current
+private fun News(news: Prompt, at: Long, onGo: (String) -> Unit, onReply: () -> Unit) {
     Column(Modifier.fillMaxWidth()) {
         Column(
             Modifier
@@ -215,13 +214,13 @@ private fun News(news: Prompt, at: Long, onReply: () -> Unit) {
             if (news.body.isNotBlank()) {
                 Text(linked(news.body, HandsetColors.Accent), style = HandsetType.Body, color = HandsetColors.InkSecondary)
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                 TextButton(onClick = onReply, contentPadding = PaddingValues(0.dp)) { Text("Reply", color = HandsetColors.Accent) }
-                if (news.hasCta) {
+                news.actions.filter { it.to != "close" }.forEach { button ->
                     TextButton(
-                        onClick = { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(news.ctaUrl))) } },
+                        onClick = { onGo(button.to) },
                         contentPadding = PaddingValues(0.dp),
-                    ) { Text(news.ctaLabel.ifBlank { "Open" }, color = HandsetColors.Accent) }
+                    ) { Text(button.label, color = HandsetColors.Accent) }
                 }
             }
         }

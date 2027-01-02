@@ -473,8 +473,8 @@ private fun LazyListScope.updateLedgerRows(
                     fadeOutSpec = null,
                     placementSpec = HandsetMotion.defaultSpatial(state.reducedMotion),
                 )
-                .reveal(idx)
-                .pressSink(source)
+                .reveal()
+                .pressSink(source, 0.97f)
                 .clickable(interactionSource = source, indication = LocalIndication.current) {
                     sounds?.tap()
                     onOpenDetail(match.app)

@@ -109,7 +109,7 @@
   "genres": [
    "VIDEO_PLAYERS"
   ],
-  "apps": "\\byoutube (client|front-?end|app|player)|(lightweight|alternative|libre) youtube|client for youtube|watch youtube",
+  "apps": "\\byoutube (client|front-?end|app|player)|(lightweight|alternative|libre) youtube|client for youtube|watch youtube|\\byoutube,? (and|&) youtube +music (\\w+ )?(client|app|player)|youtube (\\w+ )?client",
   "play": "\\byoutube\\b",
   "known": {
    "com.google.android.youtube": "YouTube"
@@ -136,7 +136,7 @@
    "PRODUCTIVITY",
    "BUSINESS"
   ],
-  "apps": "document scanner|scan (your )?documents|documents? scanning|scans? to pdf",
+  "apps": "document scanner|scan (your )?documents|documents? scanning|scans? to pdf|\\bpdf scanner",
   "play": "scan(ner)?\\b.*(document|pdf)|(document|pdf).*scan",
   "known": {
    "com.intsig.camscanner": "CamScanner",
@@ -1389,7 +1389,7 @@
    "ENTERTAINMENT",
    "VIDEO_PLAYERS"
   ],
-  "apps": "anime (watcher|collection)|watch anime|\\banime,",
+  "apps": "anime (watcher|collection)|watch anime|\\banime,|anime (client|player|streaming|app)\\b|\\banime\\b[^.]{0,30}\\b(streaming )?app\\b",
   "play": "\\banime\\b",
   "known": {
    "com.crunchyroll.crunchyroid": "Crunchyroll"
@@ -1410,7 +1410,7 @@
    "ENTERTAINMENT",
    "VIDEO_PLAYERS"
   ],
-  "apps": "(stream|watch)\\w*.*(movies|media|tv shows|series)|(movies|tv shows|series).*(stream|watch)|\\bstremio\\b",
+  "apps": "(stream|watch)\\w*.*(movies|media|tv shows|series)|(movies|tv shows|series).*(stream|watch)|\\bstremio\\b|media manager for debrid|\\bstreaming site\\b|stream\\w*\\b[^.]{0,60}debrid|\\bnuvio\\b",
   "play": "\\b(movies|web series|tv shows)\\b.{0,60}(watch|stream)|(watch|stream).{0,60}\\b(movies|web series|tv shows)\\b",
   "known": {
    "com.netflix.mediaclient": "Netflix",

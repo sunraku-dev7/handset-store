@@ -1,8 +1,6 @@
 package app.handset.store.ui.screens
 
 import app.handset.store.ui.components.HandsetAlertDialog
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import androidx.compose.animation.AnimatedVisibility
@@ -58,7 +56,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
@@ -68,6 +65,7 @@ import androidx.compose.ui.unit.sp
 import app.handset.store.data.model.HandsetAppItem
 import app.handset.store.data.model.PriceEntry
 import app.handset.store.data.model.TrustTier
+import app.handset.store.data.remote.HandsetApi
 import app.handset.store.data.repo.ReceiptEngine
 import app.handset.store.engine.AppInstallProgress
 import androidx.compose.material.icons.rounded.UploadFile
@@ -84,7 +82,6 @@ import app.handset.store.ui.components.IosProgressiveStatusBarBlur
 import app.handset.store.ui.components.LargeScreenHeader
 import app.handset.store.ui.components.LedProgressMeter
 import app.handset.store.ui.components.LocalDockVisible
-import app.handset.store.ui.scanner.QrGenerator
 import app.handset.store.ui.theme.HandsetColors
 import app.handset.store.ui.theme.HandsetType
 import app.handset.store.ui.theme.LocalHandsetSounds
@@ -386,57 +383,8 @@ fun PlanScreen(
     }
 
     if (showQrModal) {
-        val shareUri = ReceiptEngine.encodeShareUri(rows.map { it.first })
-        val qrBitmap = remember(shareUri) { QrGenerator.createThermalQrBitmap(shareUri, 480) }
-        HandsetAlertDialog(
-            onDismissRequest = { showQrModal = false },
-            containerColor = HandsetColors.BgSurface,
-            shape = RoundedCornerShape(22.dp),
-            title = { Text("Share Upgrade Plan", color = HandsetColors.InkPrimary, fontWeight = FontWeight.Bold) },
-            text = {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(
-                        if (qrBitmap != null) "Friend opens Handset with this link or scans the thermal QR card." else "This plan is too long for a QR code. Copy the link instead.",
-                        color = HandsetColors.InkSecondary,
-                        fontSize = 13.5.sp,
-                    )
-                    Spacer(Modifier.height(12.dp))
-                    if (qrBitmap != null) Column(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(HandsetColors.PaperStock)
-                            .padding(14.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
-                        Image(
-                            bitmap = qrBitmap.asImageBitmap(),
-                            contentDescription = "QR Code",
-                            modifier = Modifier.size(190.dp),
-                        )
-                        Text(
-                            "SCAN TO LOAD $total SWAPS · handset.",
-                            style = HandsetType.Telemetry.copy(fontSize = 10.sp),
-                            color = HandsetColors.PaperInkMuted,
-                        )
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                    cm?.setPrimaryClip(ClipData.newPlainText("Handset Plan", shareUri))
-                    onToast("Copied handset://plan link")
-                    showQrModal = false
-                }) {
-                    Text("Copy Link", color = HandsetColors.Accent, fontWeight = FontWeight.SemiBold)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showQrModal = false }) {
-                    Text("Close", color = HandsetColors.InkSecondary)
-                }
-            },
-        )
+        val link = HandsetApi.friendLink(rows.map { it.first.id }) ?: ReceiptEngine.encodeShareUri(rows.map { it.first })
+        FriendPhoneDialog(link, onShareList = null, onShareLink = { shareText(context, link) }, onClose = { showQrModal = false })
     }
 }
 

@@ -336,7 +336,7 @@ fun MorpheScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .reveal(idx)
+                            .reveal()
                             .pressSink(source)
                             .clickable(interactionSource = source, indication = LocalIndication.current) {
                                 sounds?.tap()

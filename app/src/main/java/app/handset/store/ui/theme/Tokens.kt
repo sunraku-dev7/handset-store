@@ -4,7 +4,11 @@ import androidx.compose.material3.ColorScheme
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.unit.dp
 
 object HandsetColors {
@@ -104,6 +108,86 @@ object HandsetColors {
     val DangerLockedDim: Color get() = tone(0x1FFF453A, 0x1FC9251B)
     val CatDeGoogle: Color get() = tone(0xFF64D2FF, 0xFF00719F)
     val CatDeGoogleDim: Color get() = tone(0x1F64D2FF, 0x1F00719F)
+    // Behind a white icon, so each row of Profile can be told apart at a glance.
+    val TileBlue = Color(0xFF2F6FE4)
+    val TileRed = Color(0xFFB23A2B)
+    val TileNavy = Color(0xFF3A5378)
+    val TileOrange = Color(0xFFD1570F)
+    val TileGold = Color(0xFFB07708)
+    val TileGreen = Color(0xFF1F8A4C)
+    val TileTeal = Color(0xFF0B8390)
+    val TileGrey = Color(0xFF6B7280)
+
+    /** The TV & PC button: bright blue, like a screen that is on. */
+    val TileScreen = Color(0xFF1463FF)
+    val OnTileScreen = Color.White
+
+    /** Bits of paper, when something worked out. */
+    val party = listOf(TileGold, TileBlue, TileOrange, TileScreen, TileGreen)
+    val OnTile = Color.White
+
+    /** A wide card in one tile colour, a little darker so that small white text stays easy to read. */
+    fun wideTile(tile: Color): Color = lerp(tile, Color.Black, 0.18f)
+
+    // Bright cards with dark text, the same in both themes.
+    val CardLime = Color(0xFFC8F031)
+    val CardCoral = Color(0xFFFF8A65)
+    val CardSky = Color(0xFF8CC4FF)
+    val CardSand = Color(0xFFE9DCC0)
+    val OnCard = Color(0xFF141414)
+
+    // Cards in one bright colour, the same in both themes. One about an app takes the colour of its logo.
+    // The others have one that fits what they are about. cardInk says what to write on them with.
+    val CardMoney = Color(0xFF1FD86B) // green: money kept
+    val CardGive = Color(0xFFE3205B) // pink red: giving something to others
+    val CardShare = Color(0xFF1CC4F7) // sky: sending
+    val CardClean = Color(0xFFFF7D1F) // orange: clearing things out
+    val CardScreen = Color(0xFF1463FF) // the blue of the TV & PC button
+    val CardFresh = Color(0xFFFFCC1A) // yellow: new and up to date
+    val CardPlain = Color(0xFF17CDB6)
+
+    /** The card colour a pop-up asks for by name. Null is the app's own. */
+    fun cardNamed(name: String): Color? = when (name) {
+        "money" -> CardMoney
+        "give" -> CardGive
+        "share" -> CardShare
+        "clean" -> CardClean
+        "screen" -> CardScreen
+        "fresh" -> CardFresh
+        "plain" -> CardPlain
+        else -> null
+    }
+
+    /** One colour, a touch deeper toward the bottom right. */
+    fun cardFill(color: Color): Brush = Brush.linearGradient(listOf(color, lerp(color, Color.Black, 0.08f)))
+
+    /** Black or white, whichever is easy to read on [card]. */
+    fun cardInk(card: Color): Color = if (card.luminance() > 0.21f) OnCard else OnTile
+
+    /** Behind something small on a card. It moves away from the ink, so that words on it get easier to read. */
+    fun cardWell(ink: Color): Color = if (ink == OnTile) Color.Black.copy(alpha = 0.18f) else Color.White.copy(alpha = 0.32f)
+
+    /** A logo's main colour, as bright as it can be with easy words on it. */
+    fun brightCard(logo: Color?): Color {
+        if (logo == null) return CardPlain
+        val hsv = FloatArray(3)
+        android.graphics.Color.colorToHSV(logo.toArgb(), hsv)
+        return brightCard(hsv[0], hsv[1])
+    }
+
+    internal fun brightCard(hue: Float, saturation: Float): Color {
+        var value = 0.96f
+        while (true) {
+            val color = Color.hsv(hue.coerceIn(0f, 360f), saturation.coerceIn(0.72f, 0.88f), value)
+            // In between, neither black nor white words are easy to read.
+            if (color.luminance() !in 0.165f..0.28f) return color
+            value -= 0.02f
+        }
+    }
+
+    /** The light a card throws on the page around it. */
+    fun cardGlow(card: Color): Color = card.copy(alpha = if (isLight) 0.22f else 0.32f)
+
     val CatCustom: Color get() = tone(0xFFBF5AF2, 0xFF8A3FB8)
 
     /** Under a screenshot with white text on it, dark in both themes. */

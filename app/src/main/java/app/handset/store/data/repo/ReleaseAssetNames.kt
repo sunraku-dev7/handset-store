@@ -50,6 +50,10 @@ object ReleaseAssetNames {
     /** Builds for watches, TVs and cars, with a test key, or signed by Google Play. A plain file beats them. */
     fun isSpecial(assetName: String): Boolean = special.containsMatchIn(assetName.lowercase())
 
+    private val tv = Regex("""(?<![a-z])(android)?tv(?![a-z])""")
+
+    fun isForTv(assetName: String): Boolean = tv.containsMatchIn(assetName.lowercase())
+
     /** The processors a file is named for, as Android calls them. Empty when the name says nothing. */
     fun cpus(assetName: String): Set<String> {
         val name = assetName.lowercase()

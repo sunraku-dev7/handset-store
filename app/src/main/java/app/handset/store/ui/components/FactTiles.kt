@@ -60,6 +60,7 @@ fun FactTiles(facts: List<Fact>, modifier: Modifier = Modifier) {
                     Column(
                         Modifier
                             .weight(1f)
+                            .reveal()
                             .fillMaxHeight()
                             .clip(RoundedCornerShape(HandsetDimens.WellRadius))
                             .background(HandsetColors.BgElevated)

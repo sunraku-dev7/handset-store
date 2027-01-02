@@ -1,6 +1,10 @@
 // Everything the owner dashboard can do. The router checks the owner key before any of this runs.
 import { forget, purgeEdge, remember } from "./cache.js";
-import { ApiError, cleanShots, hex, json, pictureUrl, projectUrl, text, username } from "./shared.js";
+import { blogDecided, DEFAULT_GOAL, forgetAccount, removeReview, reportsWereRight, requestDecided, take } from "./crowd.js";
+import { keepIcon } from "./pictures.js";
+import { forPhones, promptList } from "./prompts.js";
+import { PLANS, readNewApps, readProject, saveFacts, SYSTEMS } from "./reads.js";
+import { ApiError, appId, cleanShots, hex, json, pictureUrl, projectUrl, text, username } from "./shared.js";
 
 const APP_STATUS = { "request.approve": "approved", "request.reject": "rejected", "request.block": "blocked", "request.reopen": "pending" };
 const POST_STATUS = { "post.approve": "approved", "post.reject": "rejected" };
@@ -45,13 +49,14 @@ export async function chatsAfter(env, after = 0) {
 }
 
 export async function ownerData(env) {
-  const [requests, posts, users, messages, cards, pictures, controls, prompts, comments, tallies, chats] = await Promise.all([
+  const [requests, posts, users, messages, cards, pictures, controls, prompts, comments, tallies, chats, reviews, goal, claims, edits] = await Promise.all([
     all(
       env,
-      `SELECT *,
+      `SELECT submissions.*, tv, pc, plan, fixed,
          (SELECT COUNT(*) FROM request_votes WHERE submission_id = submissions.id) AS votes,
          (SELECT COUNT(*) FROM request_reports WHERE submission_id = submissions.id AND voter LIKE 'net:%') AS reports
-       FROM submissions ORDER BY status != 'pending', votes DESC, id DESC LIMIT 500`,
+       FROM submissions LEFT JOIN app_facts ON app_facts.url = submissions.url
+       ORDER BY status != 'pending', votes DESC, id DESC LIMIT 500`,
     ),
     all(
       env,
@@ -86,9 +91,27 @@ export async function ownerData(env) {
     ),
     all(env, "SELECT prompt_id, choice, COUNT(*) AS total FROM poll_votes GROUP BY prompt_id, choice"),
     chatsAfter(env),
+    all(
+      env,
+      `SELECT reviews.id, app_id, stars, body, version, status, reply, reviews.created_at, users.username AS author,
+         (SELECT COUNT(*) FROM review_reports WHERE review_id = reviews.id AND voter LIKE 'net:%') AS reports
+       FROM reviews LEFT JOIN users ON users.id = CASE WHEN voter LIKE 'user:%' THEN CAST(substr(voter, 6) AS INTEGER) END
+       ORDER BY reviews.id DESC LIMIT 300`,
+    ),
+    setting(env, "goal", DEFAULT_GOAL),
+    all(
+      env,
+      `SELECT dev_claims.name, url, verified_at, users.username AS author FROM dev_claims JOIN users ON users.id = user_id
+       ORDER BY dev_claims.created_at DESC LIMIT 200`,
+    ),
+    all(
+      env,
+      `SELECT app_id, details, updated_at, users.username AS author FROM app_edits LEFT JOIN users ON users.id = user_id
+       ORDER BY updated_at DESC LIMIT 200`,
+    ),
   ]);
   for (const request of requests) request.comments = comments.filter((comment) => comment.submission_id === request.id);
-  return json({ requests, posts, users, messages, cards, pictures, controls, prompts, tallies, chats });
+  return json({ requests, posts, users, messages, cards, pictures, controls, prompts, tallies, chats, reviews, goal, claims, edits, plans: PLANS });
 }
 
 // The details of an app, checked the same way whether it is new or being changed.
@@ -113,7 +136,7 @@ async function addApp(env, input) {
   if (existing) throw new ApiError(409, "That project is already in the list");
   const [name, givenPackage, category, description] = appDetails(input);
   const packageName = givenPackage || (host === "f-droid.org" ? parts.at(-1) : "");
-  const icon = pictureUrl(input.icon) || (host === "github.com" ? `https://github.com/${owner}.png` : "");
+  const icon = (await keepIcon(env, input.icon)) || (host === "github.com" ? `https://github.com/${owner}.png` : "");
   const screenshots = JSON.stringify(cleanShots(input.screenshots));
   await run(
     env,
@@ -191,6 +214,49 @@ const OTHER_LANGUAGE = /([-_])(ar|de|es|fa|fr|hi|id|it|ja|ko|nl|pl|pt|ru|tr|uk|v
 const NOT_THE_APP =
   /(^|\/)(samples?|demos?|examples?|third[-_]?party|external|vendor|node_modules|jni|libs?|submodules|debug|test|androidTest|wear|tv)\//i;
 
+// Listings in other languages, round launcher icons, and the large copy some tools export.
+const LAST_ICON_RULES = [
+  /(^|\/)metadata\/(android\/)?[^/]+\/(images\/)?icon\.(png|webp|jpg)$/i,
+  /(^|\/)ic_launcher(-web|[-_]round)?\.(png|webp)$/i,
+];
+const LOGO_WORD = /(^|[^a-z])(icon|logo|ic_launcher|launcher)([^a-z]|$)/i;
+const NOT_A_LOGO = /shields\.io|badge|get-?it|skillicons|ko-fi|paypal|buymeacoffee|f-?droid|play-?store|google-?play|obtainium/i;
+
+/** The first picture in a readme named as a logo, by its file or by the words that describe it. */
+export function readmeIcon(markdown, base) {
+  const pictures = [
+    ...[...markdown.matchAll(/!\[([^\]]*)\]\(\s*<?([^)\s>]+)/g)].map((m) => [m.index, m[1], m[2]]),
+    ...[...markdown.matchAll(/<img\b[^>]+>/gi)].map((m) => [
+      m.index,
+      m[0].match(/\balt\s*=\s*["']([^"']*)["']/i)?.[1] ?? "",
+      m[0].match(/\bsrc\s*=\s*["']([^"']+)["']/i)?.[1] ?? "",
+    ]),
+  ].sort((a, b) => a[0] - b[0]);
+  for (const [, words, link] of pictures) {
+    if (!link || NOT_A_LOGO.test(link) || NOT_A_LOGO.test(words)) continue;
+    const file = link.split(/[?#]/)[0].split("/").pop();
+    if (!LOGO_WORD.test(file.replace(/[_\d]+/g, " ")) && !LOGO_WORD.test(words)) continue;
+    let found;
+    try {
+      found = new URL(link.replace(/&amp;/g, "&"), base).href;
+    } catch {
+      continue;
+    }
+    found = pictureUrl(found.replace(/github\.com\/([^/]+\/[^/]+)\/blob\//, "raw.githubusercontent.com/$1/"));
+    if (found) return found;
+  }
+  return "";
+}
+
+// What the app's page in another store shows as its icon.
+async function storeIcon(pkg) {
+  if (!pkg) return "";
+  const shelf = pictureUrl(ogMeta(await textFetch(`https://f-droid.org/en/packages/${pkg}/`), "image"));
+  if (shelf && !shelf.includes("/assets/")) return shelf;
+  const play = await textFetch(`https://play.google.com/store/apps/details?hl=en&id=${encodeURIComponent(pkg)}`, { "user-agent": "Mozilla/5.0" });
+  return pictureUrl(ogMeta(play, "image"));
+}
+
 // The app's own icon from its files. Some keep only a vector launcher icon and a logo. LinkPreview.kt has the same list.
 function iconFromPaths(paths, base, project) {
   const name = project.replace(/[^a-z0-9_-]/gi, ".");
@@ -207,7 +273,7 @@ function iconFromPaths(paths, base, project) {
     /(^|\/)res\/(mipmap|drawable)[^/]*\/ic_launcher[^/]*(artwork|foreground)[^/]*\.(png|webp)$/i,
   ];
   const own = paths.filter((p) => !NOT_THE_APP.test(p));
-  for (const rule of rules) {
+  for (const rule of [...rules, ...LAST_ICON_RULES]) {
     const hit = own.filter((p) => rule.test(p)).sort((a, b) => Number(b.includes("src/main/")) - Number(a.includes("src/main/")) || a.length - b.length)[0];
     if (hit) return pictureUrl(base + hit.replace(/ /g, "%20"));
   }
@@ -276,6 +342,7 @@ async function previewApp(input) {
   let description = "";
   let icon = "";
   let screenshots = [];
+  let readmeLogo = "";
 
   if (host === "f-droid.org") {
     packageName = packageName || parts.at(-1);
@@ -294,6 +361,7 @@ async function previewApp(input) {
       jsonFetch(`https://api.github.com/repos/${path}/contents/fastlane/metadata/android/en-US/images/phoneScreenshots`),
       textFetch(`${base}README.md`),
     ]);
+    readmeLogo = readmeIcon(readme, base);
     name = repo?.name ?? parts[1];
     description = repo?.description ?? "";
     const treePaths = (tree?.tree ?? []).map((item) => item.path).filter(Boolean);
@@ -343,6 +411,7 @@ async function previewApp(input) {
       jsonFetch(`https://codeberg.org/api/v1/repos/${path}/git/trees/${branch}?recursive=true&per_page=1000`),
       textFetch(`${base}README.md`),
     ]);
+    readmeLogo = readmeIcon(readme, base);
     name = repo?.name ?? parts[1];
     description = repo?.description ?? "";
     icon = pictureUrl(repo?.owner?.avatar_url ?? "");
@@ -352,6 +421,7 @@ async function previewApp(input) {
     if (!screenshots.length && readme) screenshots = readmeShotsFromText(readme, base);
   }
   if (!screenshots.length && packageName) screenshots = await storeFallbackShots(packageName);
+  if (isAvatar(icon) || !icon) icon = readmeLogo || (await storeIcon(packageName)) || icon;
   return { name, packageName, description, icon, screenshots };
 }
 
@@ -369,8 +439,30 @@ async function fillPictures(env, id) {
   }
 }
 
+/** Looks at a project again, or for the first time. */
+async function readApp(env, id) {
+  const app = await env.DB.prepare("SELECT url, name, description, icon FROM submissions WHERE id = ?").bind(id).first();
+  if (app) await saveFacts(env, app.url, await readProject(env, app), false);
+}
+
+/** What the owner set by hand. Left as found, it can still be read again. */
+async function setFacts(env, id, input) {
+  const plan = text(input.plan, "Paid plan", 40, { required: false });
+  if (plan && !PLANS.some(({ key }) => key === plan)) throw new ApiError(400, "Pick a plan from the list");
+  const facts = { tv: !!input.tv, pc: SYSTEMS.filter((system) => input.pc?.includes(system)), plan };
+  const { url, ...old } = await env.DB.prepare(
+    "SELECT submissions.url, tv, pc, plan, fixed FROM submissions LEFT JOIN app_facts ON app_facts.url = submissions.url WHERE submissions.id = ?",
+  )
+    .bind(id)
+    .first();
+  const same = !!old.tv === facts.tv && (old.pc ?? "[]") === JSON.stringify(facts.pc) && (old.plan ?? "") === plan;
+  if (!same) await saveFacts(env, url, facts, true);
+}
+
 async function removeUser(env, id) {
   await run(env, "DELETE FROM post_likes WHERE voter = ? OR post_id IN (SELECT id FROM blog_posts WHERE user_id = ?)", `user:${id}`, id);
+  await run(env, "DELETE FROM post_comments WHERE post_id IN (SELECT id FROM blog_posts WHERE user_id = ?)", id);
+  await forgetAccount(env, id);
   for (const table of ["sessions", "blog_posts", "share_cards", "images", "app_votes", "request_comments"]) {
     await run(env, `DELETE FROM ${table} WHERE user_id = ?`, id);
   }
@@ -401,30 +493,6 @@ async function sendChat(env, input) {
 const names = (value) =>
   (Array.isArray(value) ? value : []).slice(0, 500).map((item) => text(item, "Entry", 200));
 
-function promptList(value) {
-  if (!Array.isArray(value) || value.length > 40) throw new ApiError(400, "Too many announcements. Remove an old one first.");
-  return value.map((item) => {
-    const type = ["announcement", "poll", "feedback"].includes(item?.type) ? item.type : "announcement";
-    const options = names(item.options).slice(0, 6);
-    if (type === "poll" && options.length < 2) throw new ApiError(400, "A poll needs two or more choices");
-    const ctaUrl = text(item.ctaUrl, "Button link", 500, { required: false });
-    if (ctaUrl && !ctaUrl.startsWith("https://")) throw new ApiError(400, "The button link must start with https://");
-    const expiresAt = text(item.expiresAt, "Last day", 10, { required: false });
-    if (expiresAt && !/^\d{4}-\d{2}-\d{2}$/.test(expiresAt)) throw new ApiError(400, "Write the last day as 2026-01-31");
-    return {
-      id: text(item.id, "Id", 60, { required: false }) || hex(crypto.getRandomValues(new Uint8Array(6))),
-      type,
-      priority: item.priority === "important" ? "important" : "normal",
-      title: text(item.title, "Title", 120),
-      body: text(item.body, "Message", 1000, { required: false }),
-      options,
-      ctaLabel: text(item.ctaLabel, "Button words", 40, { required: false }),
-      ctaUrl,
-      expiresAt,
-    };
-  });
-}
-
 export async function ownerAction(env, input) {
   const { action } = input;
   const id = Number(input.id);
@@ -434,33 +502,47 @@ export async function ownerAction(env, input) {
     if (action === "request.approve") {
       await run(env, "INSERT OR IGNORE INTO request_approvals (submission_id, approved_at) VALUES (?, ?)", id, Date.now());
       await fillPictures(env, id);
+      const known = await env.DB.prepare("SELECT 1 FROM app_facts JOIN submissions USING (url) WHERE submissions.id = ?").bind(id).first();
+      // The timer looks again when this fails.
+      if (!known) await readApp(env, id).catch((error) => console.error("Not read:", error.message));
     } else {
       await run(env, "DELETE FROM request_approvals WHERE submission_id = ?", id);
     }
+    await requestDecided(env, id, APP_STATUS[action]);
   } else if (action === "request.edit") {
+    // First, so a link that does not work changes nothing.
+    const icon = input.icon === undefined ? null : await keepIcon(env, input.icon);
     await run(env, "UPDATE submissions SET name = ?, package_name = ?, category = ?, description = ? WHERE id = ?", ...appDetails(input), id);
-    if (input.icon !== undefined) {
-      await run(env, "UPDATE submissions SET icon = ? WHERE id = ?", pictureUrl(input.icon), id);
-    }
+    if (icon !== null) await run(env, "UPDATE submissions SET icon = ? WHERE id = ?", icon, id);
     if (input.screenshots !== undefined) {
       await run(env, "UPDATE submissions SET screenshots = ? WHERE id = ?", JSON.stringify(cleanShots(input.screenshots)), id);
     }
+    if (input.plan !== undefined) await setFacts(env, id, input);
+  } else if (action === "request.read") {
+    await readApp(env, id);
+  } else if (action === "edit.delete") {
+    await run(env, "DELETE FROM app_edits WHERE app_id = ?", String(input.id));
   } else if (action === "request.preview") {
     return json({ ok: true, preview: await previewApp(input) });
   } else if (action === "request.add") {
     await addApp(env, input);
+    await readNewApps(env, 1);
   } else if (action === "request.delete") {
     for (const table of ["request_votes", "request_reports", "request_comments", "request_owners", "request_approvals"]) await run(env, `DELETE FROM ${table} WHERE submission_id = ?`, id);
     await run(env, "DELETE FROM submissions WHERE id = ?", id);
+    await take(env, "app", id);
   } else if (action === "comment.delete") {
     await run(env, "DELETE FROM request_comments WHERE id = ?", id);
   } else if (action === "request.clearReports") {
     await run(env, "DELETE FROM request_reports WHERE submission_id = ?", id);
   } else if (POST_STATUS[action]) {
     await run(env, "UPDATE blog_posts SET status = ? WHERE id = ?", POST_STATUS[action], id);
+    await blogDecided(env, id, POST_STATUS[action]);
   } else if (action === "post.delete") {
     await run(env, "DELETE FROM post_likes WHERE post_id = ?", id);
+    await run(env, "DELETE FROM post_comments WHERE post_id = ?", id);
     await run(env, "DELETE FROM blog_posts WHERE id = ?", id);
+    await take(env, "blog", id);
   } else if (action === "user.trust" || action === "user.untrust") {
     await run(env, "UPDATE users SET trusted = ? WHERE username = ?", action === "user.trust" ? 1 : 0, username(input.username));
   } else if (action === "user.ban") {
@@ -468,6 +550,8 @@ export async function ownerAction(env, input) {
     await run(env, "DELETE FROM sessions WHERE user_id = ?", id);
     await run(env, "UPDATE blog_posts SET status = 'rejected' WHERE user_id = ?", id);
     await run(env, "DELETE FROM request_comments WHERE user_id = ?", id);
+    await run(env, "DELETE FROM post_comments WHERE user_id = ?", id);
+    await run(env, "UPDATE reviews SET status = 'hidden' WHERE voter = ?", `user:${id}`);
   } else if (action === "user.unban") {
     await run(env, "UPDATE users SET banned = 0 WHERE id = ?", id);
   } else if (action === "user.delete") {
@@ -480,7 +564,21 @@ export async function ownerAction(env, input) {
     await run(env, "UPDATE dev_messages SET seen = 1 WHERE voter = ? AND id <= ? AND from_dev = 0", String(input.to), id);
   } else if (action === "chat.delete") {
     await run(env, "DELETE FROM dev_messages WHERE voter = ?", String(input.to));
-  } else if (action === "broken.clear") {
+  } else if (action === "review.hide") {
+    await run(env, "UPDATE reviews SET status = 'hidden' WHERE id = ?", id);
+    await take(env, "review", id);
+  } else if (action === "review.show") {
+    await run(env, "UPDATE reviews SET status = 'shown' WHERE id = ?", id);
+    await run(env, "DELETE FROM review_reports WHERE review_id = ?", id);
+  } else if (action === "review.delete") {
+    await removeReview(env, id);
+  } else if (action === "goal.save") {
+    const target = Number(input.target);
+    if (!Number.isInteger(target) || target < 1 || target > 100_000) throw new ApiError(400, "Write the goal as a number, such as 50");
+    await save(env, "goal", { target });
+  } else if (action === "broken.fixed" || action === "broken.clear") {
+    if (action === "broken.fixed") await reportsWereRight(env, String(input.id));
+    await run(env, "DELETE FROM report_senders WHERE response_id IN (SELECT id FROM responses WHERE kind = 'broken' AND prompt_id = ?)", String(input.id));
     await run(env, "DELETE FROM responses WHERE kind = 'broken' AND prompt_id = ?", String(input.id));
   } else if (action === "card.delete") {
     await run(env, "DELETE FROM share_cards WHERE id = ?", String(input.id));
@@ -489,10 +587,10 @@ export async function ownerAction(env, input) {
   } else if (action === "controls.save") {
     await save(env, "controls", { blockedAppIds: names(input.blockedAppIds), blockedPackages: names(input.blockedPackages) });
   } else if (action === "prompts.save") {
-    // Each keeps the time it was first published.
-    const before = new Map((await setting(env, "prompts", [])).map((prompt) => [prompt.id, prompt]));
+    // Each keeps the time it was first published. A draft has not been yet.
+    const before = new Map((await setting(env, "prompts", [])).filter((prompt) => !prompt.paused).map((prompt) => [prompt.id, prompt]));
     const today = new Date().toISOString().slice(0, 10);
-    const list = promptList(input.prompts).map((prompt) => ({
+    const list = (await promptList(env, input.prompts)).map((prompt) => ({
       ...prompt,
       createdAt: before.has(prompt.id) ? (before.get(prompt.id).createdAt ?? "") : today,
       sentAt: before.has(prompt.id) ? (before.get(prompt.id).sentAt ?? 0) : Date.now(),
@@ -502,7 +600,7 @@ export async function ownerAction(env, input) {
     throw new ApiError(400, "Unknown action");
   }
   forget(env, "requests", "posts", "approved_apps");
-  if (action === "request.approve" || action === "request.add" || action === "request.edit" || action === "request.delete" || APP_STATUS[action]) {
+  if (action.startsWith("request.") || action === "edit.delete") {
     await purgeEdge("/catalog/approved");
   }
   return json({ ok: true });
@@ -510,57 +608,82 @@ export async function ownerAction(env, input) {
 
 // Accepted apps in the shape catalog-pipeline/sources.json uses. The catalog build reads this.
 export async function approvedApps(env) {
-  const apps = await remember(
+  const lists = await remember(
     env,
     "approved_apps",
     300_000,
     async () => {
-    const rows = await all(
-      env,
-      `SELECT submissions.*, approved_at FROM submissions
-       LEFT JOIN request_approvals ON submission_id = submissions.id WHERE status = 'approved' ORDER BY id`,
-    );
-    return rows.map((row) => {
+    const [rows, edits] = await Promise.all([
+      all(
+        env,
+        `SELECT submissions.*, approved_at, tv, pc, plan FROM submissions
+         LEFT JOIN request_approvals ON submission_id = submissions.id
+         LEFT JOIN app_facts ON app_facts.url = submissions.url WHERE status = 'approved' ORDER BY id`,
+      ),
+      editsByApp(env),
+    ]);
+    const apps = rows.map((row) => {
       const link = new URL(row.url);
       const parts = link.pathname.split("/").filter(Boolean);
       const kind = { "github.com": "github", "gitlab.com": "gitlab", "codeberg.org": "codeberg", "f-droid.org": "fdroid" }[
         link.hostname
       ];
+      const id = appId(row.name) || `app-${row.id}`;
+      const edit = edits.get(id);
+      const about = edit?.description ?? row.description;
       return {
-        id: row.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || `app-${row.id}`,
-        name: row.name,
+        id,
+        name: edit?.name ?? row.name,
         package: row.package_name || (kind === "fdroid" ? parts.at(-1) : ""),
-        category: row.category.toLowerCase(),
+        category: edit?.category ?? row.category.toLowerCase(),
         author: kind === "fdroid" ? "F-Droid" : parts[0],
-        icon: row.icon,
-        summary: row.description.slice(0, 200),
+        icon: edit?.icon ?? row.icon,
+        summary: about.slice(0, 200),
+        ...(about.length > 200 && { description: about }),
         license: "FOSS",
         trust: "VERIFIED_SOURCE",
-        screenshots: JSON.parse(row.screenshots),
+        screenshots: edit?.screenshots ?? JSON.parse(row.screenshots),
+        ...(row.tv && { tv: true }),
+        ...(row.pc && row.pc !== "[]" && { pc: JSON.parse(row.pc) }),
+        // Empty means it was read and replaces no paid plan. Missing means nobody has looked yet.
+        ...(row.plan !== null && { plan: row.plan }),
         source:
           kind === "fdroid" ? { kind, package: parts.at(-1) } : { kind, repo: parts.join("/"), asset_keyword: "" },
         added_at: new Date(row.approved_at ?? row.created_at).toISOString().slice(0, 10),
       };
     });
+    return { apps, edits: [...edits].map(([id, details]) => ({ id, ...details })) };
   }, { staleFallback: true });
-  return json({ apps });
+  return json(lists);
 }
 
+/** What developers wrote on their own pages, by app id. */
+const editsByApp = async (env) =>
+  new Map((await all(env, "SELECT app_id, details FROM app_edits ORDER BY app_id")).map((row) => [row.app_id, JSON.parse(row.details)]));
+
 const DATA = "https://raw.githubusercontent.com/sunraku-dev7/handset-data/data/";
+// The same files, for when GitHub turns this host's shared addresses away.
+const MIRROR = "https://cdn.jsdelivr.net/gh/sunraku-dev7/handset-data@data/";
 const cached = { cf: { cacheTtl: 600, cacheEverything: true } };
 
 /** The published catalog (catalog-pipeline/FORMAT.md), with the field names the pages here use. */
 async function publishedApps(env) {
-  const read = async (name) => {
-    const response = await fetch((env.DATA_URL ?? DATA) + name, cached);
-    if (!response.ok) throw new Error(name);
+  const read = async (name, how = cached, from = env.DATA_URL ?? DATA) => {
+    const response = await fetch(from + name, how);
+    if (!response.ok) throw new Error(`${response.status} ${from}${name}`);
     return response.json();
   };
   try {
-    const { hash } = await read("shelf/now.json");
-    const apps = await read(`shelf/all-${hash.slice(0, 16)}.json`);
+    const list = async (...where) => read(`shelf/all-${(await read("shelf/now.json", ...where)).hash.slice(0, 16)}.json`, ...where);
+    const next = (...where) => (error) => {
+      console.error("App list:", error.message);
+      return list(...where);
+    };
+    // Right after a refresh the cached name leads to a list that is gone, so the name is asked for again.
+    const apps = await list(cached).catch(next({ cf: { cacheTtl: 0 } })).catch(next(cached, env.DATA_URL ?? MIRROR));
     return apps.map((app) => ({ ...app, description: app.about, packageName: app.package, downloadUrl: app.apk, repoUrl: app.page, screenshots: app.shots ?? [] }));
-  } catch {
+  } catch (error) {
+    console.error("App list:", error.message);
     // Until the first shelf is published. Remove together with apps.json.
     return read("apps.json").catch(() => null);
   }
@@ -633,7 +756,7 @@ export async function storeApps(env) {
 export async function publicPrompts(env, request) {
   const origin = new URL(request.url).origin;
   const paths = { poll: "/poll", feedback: "/feedback" };
-  const prompts = (await setting(env, "prompts", [])).map((prompt) =>
+  const prompts = forPhones(await setting(env, "prompts", [])).map((prompt) =>
     paths[prompt.type] ? { ...prompt, endpointUrl: origin + paths[prompt.type] } : prompt,
   );
   return json({ prompts, chatAt: await setting(env, "chat", 0) });

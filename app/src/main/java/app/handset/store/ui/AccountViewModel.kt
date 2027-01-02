@@ -1,5 +1,16 @@
 package app.handset.store.ui
 
+import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.builtins.MapSerializer
+import kotlinx.serialization.Serializable
+import app.handset.store.data.repo.EasyAccount
+import app.handset.store.data.repo.LoginVault
+import app.handset.store.data.repo.SavedLogin
+import app.handset.store.data.repo.Notices
+import app.handset.store.data.remote.Notice
+import app.handset.store.data.remote.DevPanel
+import app.handset.store.data.remote.Crowd
+import app.handset.store.BuildConfig
 import android.os.SystemClock
 import app.handset.store.ui.screens.shrinkPicture
 import android.net.Uri
@@ -28,6 +39,7 @@ import app.handset.store.data.network.HttpClientProvider
 import app.handset.store.data.repo.CommunityLists
 import app.handset.store.data.repo.NewsBoard
 import app.handset.store.data.remote.MyRequests
+import app.handset.store.data.remote.PageDetails
 import app.handset.store.data.remote.Profile
 import app.handset.store.data.remote.Session
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -49,15 +61,30 @@ data class AccountUiState(
     val loading: Boolean = false,
     val communityError: String = "",
     /** Shown once after sign-up or recovery. */
-    val recoveryKey: String = "",
+    val newLogin: SavedLogin? = null,
+    /** The sign-in details kept on this phone, for accounts made here. */
+    val savedLogin: SavedLogin? = null,
+    /** True until someone without an account has been asked once whether they want one. */
+    val offerAccount: Boolean = false,
     val busy: Boolean = false,
     val message: String = "",
     /** Why the last sign-in did not work. Kept apart from [message], which the app shows as a toast and clears. */
     val authError: String = "",
+    /** What everyone has said about apps. Null until it has been read, or when the server does not have it. */
+    val crowd: Crowd? = null,
+    /** What this phone wrote, by app. */
+    val myReviews: Map<String, MyReview> = emptyMap(),
+    /** Apps voted for without an account. */
+    val phoneVotes: Set<String> = emptySet(),
+    val notices: List<Notice> = emptyList(),
 ) {
     val signedIn: Boolean get() = username.isNotBlank()
-    val votes: Set<String> get() = profile?.votes.orEmpty().toSet()
+    val votes: Set<String> get() = if (signedIn) profile?.votes.orEmpty().toSet() else phoneVotes
 }
+
+/** Kept on the phone, so the page can show it at once and change it later. */
+@Serializable
+data class MyReview(val stars: Int, val body: String = "")
 
 /** How long this person's own votes, likes and profile are trusted before the server is asked again. */
 private const val OWN_THINGS_MS = 24 * 60 * 60_000L
@@ -66,6 +93,8 @@ private const val OWN_THINGS_MS = 24 * 60 * 60_000L
 class AccountViewModel(application: Application) : AndroidViewModel(application) {
     private val prefs = application.getSharedPreferences("handset_account", Context.MODE_PRIVATE)
     private val cardList = ListSerializer(ShareCard.serializer())
+    private val reviewMap = MapSerializer(String.serializer(), MyReview.serializer())
+    private val myNotices = Notices(application)
     private var token: String = prefs.getString("token", "").orEmpty()
 
     private val _state = MutableStateFlow(
@@ -74,9 +103,23 @@ class AccountViewModel(application: Application) : AndroidViewModel(application)
             localCards = runCatching {
                 Json.decodeFromString(cardList, prefs.getString("cards", "[]").orEmpty())
             }.getOrDefault(emptyList()),
+            myReviews = runCatching {
+                Json.decodeFromString(reviewMap, prefs.getString("reviews", "{}").orEmpty())
+            }.getOrDefault(emptyMap()),
+            phoneVotes = prefs.getStringSet("app_votes", emptySet()).orEmpty().toSet(),
+            offerAccount = HandsetApi.configured && token.isBlank() && !prefs.getBoolean("offered", false),
         ),
     )
     val state = _state.asStateFlow()
+
+    private val vault = LoginVault(application)
+
+    init {
+        viewModelScope.launch {
+            val login = withContext(Dispatchers.IO) { vault.read() }
+            _state.update { it.copy(savedLogin = it.savedLogin ?: login) }
+        }
+    }
 
     /** A random id for this phone, so signed-out votes and reports count once. */
     private val device: String = prefs.phoneId()
@@ -185,8 +228,12 @@ class AccountViewModel(application: Application) : AndroidViewModel(application)
 
     private suspend fun adopt(session: Session) {
         token = session.token
-        prefs.edit().putString("token", session.token).putString("username", session.username).apply()
-        _state.update { it.copy(username = session.username, recoveryKey = session.recoveryKey) }
+        // Someone who has had an account knows about them, so the offer is not made after signing out.
+        prefs.edit().putString("token", session.token).putString("username", session.username).putBoolean("offered", true).apply()
+        _state.update { it.copy(username = session.username, offerAccount = false) }
+        // The server moved this phone's votes to the account.
+        prefs.edit().remove("app_votes").apply()
+        _state.update { it.copy(phoneVotes = emptySet()) }
         // Brings the profile too. "Voted" follows the account.
         loadCommunity()
     }
@@ -194,35 +241,71 @@ class AccountViewModel(application: Application) : AndroidViewModel(application)
     private fun forgetSession() {
         token = ""
         saved.edit().remove(profileKey()).remove(mineKey()).remove(fullKey()).apply()
-        prefs.edit().remove("token").remove("username").remove("sent").remove("voted").apply()
+        prefs.edit().remove("token").remove("username").remove("sent").remove("voted").putBoolean("offered", true).apply()
         _state.update { it.copy(username = "", profile = null, mine = MyRequests()) }
         loadCommunity()
     }
 
-    private fun signIn(block: suspend () -> Session) {
+    private fun signIn(password: String, block: suspend () -> Session) {
         viewModelScope.launch {
             _state.update { it.copy(busy = true, authError = "") }
-            runCatching { adopt(block()) }
+            runCatching {
+                val session = block()
+                keepLogin(session, password)
+                adopt(session)
+            }
                 .onFailure { error -> _state.update { it.copy(authError = friendlyError(error, "Couldn't reach the server")) } }
             _state.update { it.copy(busy = false) }
         }
     }
 
+    /** Keeps what was made on this phone. Signing in to an account from elsewhere keeps nothing. */
+    private suspend fun keepLogin(session: Session, password: String) {
+        val isNew = session.recoveryKey.isNotBlank()
+        val before = _state.value.savedLogin?.takeIf { it.username == session.username }
+        if (!isNew && (before == null || before.password == password)) return
+        val login = SavedLogin(session.username, password, session.recoveryKey.ifBlank { before?.recoveryKey.orEmpty() })
+        val kept = withContext(Dispatchers.IO) { vault.keep(login) }
+        _state.update { it.copy(savedLogin = login.takeIf { kept }, newLogin = login.takeIf { isNew }) }
+    }
+
+    fun loginShown() = _state.update { it.copy(newLogin = null) }
+
+    fun signInSaved() {
+        _state.value.savedLogin?.let { login(it.username, it.password) }
+    }
+
+    fun offerAnswered() {
+        prefs.edit().putBoolean("offered", true).apply()
+        _state.update { it.copy(offerAccount = false) }
+    }
+
     fun clearAuthError() = _state.update { it.copy(authError = "") }
 
-    fun register(username: String, password: String) = signIn { HandsetApi.register(username, password, device) }
+    /** A [suggested] name that is taken is swapped for another one, since the person did not pick it. */
+    fun register(username: String, password: String, suggested: Boolean = false) = signIn(password) {
+        try {
+            HandsetApi.register(username, password, device)
+        } catch (error: ApiException) {
+            if (!suggested || error.status != 409) throw error
+            HandsetApi.register(EasyAccount.username(longer = true), password, device)
+        }
+    }
 
-    fun login(username: String, password: String) = signIn { HandsetApi.login(username, password, device) }
+    fun login(username: String, password: String) = signIn(password) { HandsetApi.login(username, password, device) }
 
     fun recover(username: String, key: String, password: String) =
-        signIn { HandsetApi.recover(username, key, password, device) }
+        signIn(password) { HandsetApi.recover(username, key, password, device) }
 
-    fun logout() = action {
+    /** The sign-in details stay, so coming back takes one tap, unless [forget] is set. */
+    fun logout(forget: Boolean = false) = action {
+        if (forget) {
+            withContext(Dispatchers.IO) { vault.forget() }
+            _state.update { it.copy(savedLogin = null) }
+        }
         runCatching { HandsetApi.logout(token) }
         forgetSession()
     }
-
-    fun recoveryKeySaved() = _state.update { it.copy(recoveryKey = "") }
 
     fun submitApp(
         name: String,
@@ -235,8 +318,11 @@ class AccountViewModel(application: Application) : AndroidViewModel(application)
         icon: String,
         pickedIcon: Uri?,
         pictures: List<Uri>,
-        onSent: () -> Unit,
-    ) = action("Sent. You'll find it in Community, under Requests.") {
+        /** They made it, so it goes to their developer panel too. */
+        mine: Boolean,
+        /** With the number the server gave it. */
+        onSent: (Long) -> Unit,
+    ) = action {
         suspend fun upload(uri: Uri, longest: Int): String {
             val webp = withContext(Dispatchers.IO) { shrinkPicture(getApplication(), uri, longest) }
             return HandsetApi.uploadShot(device, checkNotNull(webp) { "That picture can't be read" })
@@ -246,8 +332,9 @@ class AccountViewModel(application: Application) : AndroidViewModel(application)
         val id = HandsetApi.submitApp(token, device, name, url, pkg, category, note, description, screenshots + uploaded, shownIcon)
         // So this phone is not told about its own request.
         if (id > 0) remember("sent", id, keep = true)
+        if (mine && id > 0) runCatching { HandsetApi.claimApp(token, requestId = id) }
         loadCommunity()
-        onSent()
+        onSent(id)
     }
 
     fun say(text: String) = _state.update { it.copy(message = text) }
@@ -260,11 +347,19 @@ class AccountViewModel(application: Application) : AndroidViewModel(application)
         if (newsBoard == null || sinceFull !in 0 until OWN_THINGS_MS) return loadCommunity()
         communityAt = SystemClock.elapsedRealtime()
         communityJob?.cancel()
+        viewModelScope.launch { refreshCrowd() }
         communityJob = viewModelScope.launch {
             restored.join()
             _state.update { it.copy(loading = false) }
             if (!loadPublicCopy()) loadCommunity()
         }
+    }
+
+    /** For the card on Home. Only the public copies are read, so opening the app costs the server nothing. */
+    suspend fun peek() {
+        restored.join()
+        refreshCrowd()
+        loadPublicCopy()
     }
 
     private suspend fun publicLists(): CommunityLists? =
@@ -425,15 +520,113 @@ class AccountViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun toggleVote(appId: String) {
-        if (token.isBlank()) {
-            _state.update { it.copy(message = "Sign in on the Profile tab to vote") }
-            return
+        val up = appId !in _state.value.votes
+        fun show(on: Boolean) = _state.update { state ->
+            fun Collection<String>.with() = if (on) this + appId else this - appId
+            if (state.signedIn) {
+                state.copy(profile = state.profile?.let { it.copy(votes = it.votes.with().toList()) })
+            } else {
+                state.copy(phoneVotes = state.phoneVotes.with().toSet())
+            }
         }
-        action {
-            HandsetApi.vote(token, appId, appId !in _state.value.votes)
-            showProfile(HandsetApi.profile(token))
+        // Shown straight away, and put back if the server says no.
+        show(up)
+        viewModelScope.launch {
+            runCatching { HandsetApi.vote(token, device, appId, up) }
+                .onSuccess {
+                    val state = _state.value
+                    if (state.signedIn) state.profile?.let(::showProfile) else prefs.edit().putStringSet("app_votes", state.phoneVotes).apply()
+                }
+                .onFailure {
+                    show(!up)
+                    say(friendlyError(it, "Couldn't save your vote"))
+                }
         }
     }
+
+    /** At most two minutes old, and free to ask: it is read from the public copy. */
+    suspend fun refreshCrowd() {
+        val found = runCatching {
+            newsBoard?.file("reviews")?.let { HttpClientProvider.json.decodeFromJsonElement(Crowd.serializer(), it) }
+        }.getOrNull() ?: return
+        _state.update { it.copy(crowd = found) }
+    }
+
+    private fun keepReview(appId: String, review: MyReview?) {
+        val all = if (review == null) _state.value.myReviews - appId else _state.value.myReviews + (appId to review)
+        prefs.edit().putString("reviews", Json.encodeToString(reviewMap, all)).apply()
+        _state.update { it.copy(myReviews = all) }
+    }
+
+    /** True once it is saved. The stars show at once and go back when the server says no. */
+    suspend fun review(appId: String, stars: Int, words: String, version: String): Boolean {
+        val before = _state.value.myReviews[appId]
+        keepReview(appId, MyReview(stars, words))
+        return runCatching { HandsetApi.writeReview(token, device, appId, stars, words, version) }
+            .onSuccess {
+                myNotices.wrote(it.tag)
+                if (it.goalReached) say("That's this week's goal reached. Thank you!")
+                if (token.isNotBlank()) runCatching { showProfile(HandsetApi.profile(token)) }
+            }
+            .onFailure {
+                keepReview(appId, before)
+                say(friendlyError(it, "Couldn't save your review"))
+            }.isSuccess
+    }
+
+    fun deleteReview(appId: String) = action("Review deleted") {
+        HandsetApi.deleteReview(token, device, appId)
+        keepReview(appId, null)
+    }
+
+    fun reportReview(id: Long) = action("Thanks. It will be looked at.") { HandsetApi.reportReview(device, id) }
+
+    fun loadNotices() {
+        viewModelScope.launch {
+            runCatching { myNotices.read() }.onSuccess { found -> _state.update { it.copy(notices = found) } }
+        }
+    }
+
+    fun showOnBoard(show: Boolean) = action {
+        HandsetApi.showOnBoard(token, show)
+        _state.value.profile?.let { showProfile(it.copy(onBoard = show)) }
+    }
+
+    suspend fun postComments(postId: Long) = HandsetApi.postComments(postId)
+
+    suspend fun addPostComment(postId: Long, text: String) = HandsetApi.addPostComment(token, postId, text)
+
+    suspend fun deletePostComment(id: Long) = HandsetApi.deletePostComment(token, id)
+
+    suspend fun devPanel(): DevPanel = HandsetApi.devPanel(token)
+
+    suspend fun claimApp(appId: String) {
+        HandsetApi.claimApp(token, appId)
+        showProfile(HandsetApi.profile(token))
+    }
+
+    /** Pictures still on this phone are sent first, so a page never points at one that failed to go up. */
+    suspend fun savePage(appId: String, page: PageDetails) {
+        suspend fun link(picture: String, longest: Int): String {
+            if (picture.startsWith("https://")) return picture
+            val webp = withContext(Dispatchers.IO) { shrinkPicture(getApplication(), Uri.parse(picture), longest) }
+            return HandsetApi.uploadPicture(token, checkNotNull(webp) { "That picture can't be read" })
+        }
+        HandsetApi.savePage(token, appId, page.copy(icon = link(page.icon, 512), screenshots = page.screenshots.map { link(it, 1600) }))
+    }
+
+    suspend fun undoPage(appId: String) = HandsetApi.undoPage(token, appId)
+
+    suspend fun checkClaim(url: String) = HandsetApi.checkClaim(token, url)
+
+    suspend fun dropClaim(url: String) {
+        HandsetApi.dropClaim(token, url)
+        showProfile(HandsetApi.profile(token))
+    }
+
+    suspend fun replyToReview(id: Long, words: String) = HandsetApi.replyToReview(token, id, words)
+
+    suspend fun reportBroken(appId: String, text: String) = HandsetApi.reportBroken(token, appId, text, BuildConfig.VERSION_NAME)
 
     private fun storeCards(cards: List<ShareCard>) {
         prefs.edit().putString("cards", Json.encodeToString(cardList, cards)).apply()

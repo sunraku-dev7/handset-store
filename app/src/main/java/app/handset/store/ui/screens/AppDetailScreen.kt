@@ -1,22 +1,5 @@
 package app.handset.store.ui.screens
 
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.heading
-import androidx.compose.material3.TextButton
-import app.handset.store.engine.InstalledAppMatch
-import app.handset.store.ui.components.InstallButton
-import app.handset.store.data.remote.HandsetApi
-import app.handset.store.data.model.ResolvedReleaseAsset
-import coil3.request.ImageRequest
-import coil3.request.CachePolicy
-import coil3.SingletonImageLoader
-import app.handset.store.data.remote.CommunityPost
-import androidx.compose.runtime.LaunchedEffect
-import app.handset.store.ui.theme.HandsetDimens
-import app.handset.store.ui.theme.HandsetType
-import app.handset.store.ui.components.ActionMenu
-import androidx.compose.material.icons.rounded.MoreHoriz
-import androidx.compose.material.icons.rounded.Settings
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -64,25 +47,31 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.ThumbUp
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Radar
 import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.ThumbUp
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -91,42 +80,58 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.painter.ColorPainter
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.handset.store.data.model.AppTierDetail
 import app.handset.store.data.model.HandsetAppItem
 import app.handset.store.data.model.PriceEntry
+import app.handset.store.data.model.ResolvedReleaseAsset
 import app.handset.store.data.model.TrustTier
+import app.handset.store.data.remote.AppCrowd
+import app.handset.store.data.remote.CommunityPost
+import app.handset.store.data.remote.HandsetApi
 import app.handset.store.data.repo.Original
 import app.handset.store.data.repo.ReceiptEngine
 import app.handset.store.engine.AppInstallProgress
-import app.handset.store.ui.components.ActionTileGrid
-import app.handset.store.ui.components.TileAction
+import app.handset.store.engine.InstalledAppMatch
+import app.handset.store.ui.components.ActionMenu
 import app.handset.store.ui.components.ActionPillVariant
+import app.handset.store.ui.components.ActionTileGrid
 import app.handset.store.ui.components.AppIconWell
+import app.handset.store.ui.components.InstallButton
 import app.handset.store.ui.components.IosAppActionPill
 import app.handset.store.ui.components.IosGroupedCard
 import app.handset.store.ui.components.IosGroupedNavigationRow
 import app.handset.store.ui.components.IosLiquidGlassCircleButton
 import app.handset.store.ui.components.IosProgressiveStatusBarBlur
+import app.handset.store.ui.components.LocalReducedMotion
+import app.handset.store.ui.components.reveal
+import app.handset.store.ui.components.TileAction
 import app.handset.store.ui.components.TrustCard
 import app.handset.store.ui.components.iconGlow
 import app.handset.store.ui.components.knownSize
 import app.handset.store.ui.components.knownVersion
-import androidx.compose.runtime.produceState
 import app.handset.store.ui.components.pictureAt
 import app.handset.store.ui.theme.HandsetColors
+import app.handset.store.ui.theme.HandsetDimens
+import app.handset.store.ui.theme.HandsetType
 import app.handset.store.ui.theme.LocalAppThemeStyle
 import app.handset.store.ui.theme.LocalHandsetSounds
 import app.handset.store.ui.theme.LocalStrings
 import app.handset.store.ui.theme.ScrollTickEffect
+import coil3.SingletonImageLoader
 import coil3.compose.AsyncImage
+import coil3.request.CachePolicy
+import coil3.request.ImageRequest
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
 import kotlinx.coroutines.launch
@@ -153,6 +158,12 @@ fun AppDetailScreen(
     onToggleBookmark: () -> Unit,
     voted: Boolean = false,
     onToggleVote: (() -> Unit)? = null,
+    /** What people here think of it, as the newest count says. */
+    crowd: AppCrowd? = null,
+    votes: Int = 0,
+    /** Says the app is this person's own. */
+    onClaim: (() -> Unit)? = null,
+    onSend: (Device) -> Unit = {},
     onTogglePlan: () -> Unit,
     onInstall: () -> Unit,
     onOpenApp: () -> Unit = {},
@@ -172,6 +183,8 @@ fun AppDetailScreen(
     /** What the installed app still needs to sign in. */
     helper: HandsetAppItem? = null,
     onInstallHelper: (HandsetAppItem) -> Unit = {},
+    /** Set while Android still asks before each install, which is when people look for another way. */
+    onChangeInstallWay: (() -> Unit)? = null,
     loadSize: suspend (HandsetAppItem) -> String = { "" },
     /** The app with the version its project offers now, which can be newer than the catalog's. */
     loadCurrent: suspend (HandsetAppItem) -> HandsetAppItem = { it },
@@ -255,6 +268,7 @@ fun AppDetailScreen(
     val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val heroThresholdPx = with(density) { 170.dp.toPx() }
+    val calm = LocalReducedMotion.current
     val showStickyMiniHeader by remember(listState, heroThresholdPx) {
         derivedStateOf {
             listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > heroThresholdPx
@@ -303,7 +317,18 @@ fun AppDetailScreen(
                         .padding(horizontal = HandsetDimens.ScreenPad)
                         .padding(top = 6.dp),
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    // Sinks back as the page moves up, while the small title at the top takes over.
+                    Row(
+                        Modifier.graphicsLayer {
+                            val gone = if (calm || listState.firstVisibleItemIndex > 0) 0f else (listState.firstVisibleItemScrollOffset / heroThresholdPx).coerceIn(0f, 1f)
+                            scaleX = 1f - 0.14f * gone
+                            scaleY = scaleX
+                            alpha = 1f - gone
+                            translationY = heroThresholdPx * 0.1f * gone
+                            transformOrigin = TransformOrigin(0f, 0.5f)
+                        },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
                         Box(Modifier.size(88.dp).clip(RoundedCornerShape(20.dp))) {
                             AppIconWell(
                                 app = app,
@@ -389,6 +414,11 @@ fun AppDetailScreen(
                         modifier = Modifier.padding(top = 18.dp),
                         open = installed,
                     )
+                    if (!installed && onChangeInstallWay != null) {
+                        TextButton(onClick = onChangeInstallWay, modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 4.dp)) {
+                            Text("Install without Android asking", style = HandsetType.BodySmall, color = HandsetColors.Accent)
+                        }
+                    }
 
                     // Every action, labelled and on screen
                     var moreOpen by remember { mutableStateOf(false) }
@@ -398,7 +428,7 @@ fun AppDetailScreen(
                         add(TileAction(if (inPlan) str.inPlanLabel else str.addToPlan, if (inPlan) Icons.Rounded.Check else Icons.Rounded.Add, inPlan, onClick = onTogglePlan))
                         add(TileAction("Share", Icons.Rounded.Share, onClick = shareApp))
                         if (onToggleVote != null) {
-                            add(TileAction(if (app.votes > 0) "Upvote · ${app.votes}" else "Upvote", Icons.Rounded.ThumbUp, voted, onClick = onToggleVote))
+                            add(TileAction(if (votes > 0) "Upvote · $votes" else "Upvote", Icons.Rounded.ThumbUp, voted, onClick = onToggleVote))
                         }
                         add(TileAction("Virus scan", Icons.Rounded.Security, onClick = onOpenVirusTotal))
                         add(TileAction(str.apkInfoLabel, Icons.Rounded.Info, onClick = onOpenInspect))
@@ -412,6 +442,7 @@ fun AppDetailScreen(
                         if (onTrackRadar != null) {
                             add(TileAction("Track updates", Icons.Rounded.Radar, onClick = onTrackRadar))
                         }
+                        if (onClaim != null) add(TileAction("I made this app", Icons.Rounded.Code, onClick = onClaim))
                         if (isInstalled && app.packageName.isNotBlank()) {
                             if (updateTo != null) add(TileAction(str.btnOpen, Icons.Rounded.OpenInNew, onClick = onOpenApp))
                             add(TileAction(str.btnAppInfo, Icons.Rounded.Settings, onClick = onOpenAppInfo))
@@ -477,9 +508,9 @@ fun AppDetailScreen(
                     val facts = listOfNotNull(
                         (size ?: "…") to "Size",
                         version to if (isInstalled && !installedVersion.isNullOrBlank() && installedVersion.removePrefix("v") != version) "You have $installedVersion" else "Version",
-                        app.category.label to "Category",
-                        if (app.stars > 0) shortCount(app.stars) to "Stars" else null,
-                    )
+                        crowd?.average?.let { "${ratingText(it)} ★" to reviewCount(crowd.n) } ?: (app.category.label to "Category"),
+                        if (app.stars > 0) shortCount(app.stars) to "GitHub stars" else null,
+                    ).take(4)
                     facts.forEachIndexed { at, (value, label) ->
                         if (at > 0) Box(Modifier.width(1.dp).fillMaxHeight().background(HandsetColors.BorderHairline))
                         Column(Modifier.weight(1f).padding(horizontal = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -494,6 +525,14 @@ fun AppDetailScreen(
                 item("detail_savings") {
                     Box(Modifier.padding(top = 10.dp)) { SavingsCard(saving, currency) }
                 }
+            }
+
+            item("detail_rate") {
+                RateCard(app, isInstalled, Modifier.padding(start = HandsetDimens.ScreenPad, end = HandsetDimens.ScreenPad, top = 10.dp))
+            }
+
+            item("detail_devices") {
+                OtherDevicesCard(app, onSend, Modifier.padding(start = HandsetDimens.ScreenPad, end = HandsetDimens.ScreenPad, top = 10.dp))
             }
 
             if (screenshots.isNotEmpty()) {
@@ -512,6 +551,7 @@ fun AppDetailScreen(
                                 val proxied = remember(shotUrl) { pictureAt(shotUrl, SHOT_WIDTH, null) }
                                 Box(
                                     modifier = Modifier
+                                        .reveal()
                                         .size(width = 180.dp, height = 320.dp)
                                         .clip(RoundedCornerShape(18.dp))
                                         .background(HandsetColors.BgSurface)
@@ -574,6 +614,8 @@ fun AppDetailScreen(
                 PageHeading("Can you trust it")
                 TrustCard(app, Modifier.padding(horizontal = HandsetDimens.ScreenPad))
             }
+
+            item("detail_reviews") { ReviewsSection(app) }
 
             if (blogs.isNotEmpty()) {
                 item("detail_blogs") { Box(Modifier.padding(top = 10.dp)) { AppBlogsBar(app.name, blogs) } }

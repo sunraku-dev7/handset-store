@@ -1,5 +1,6 @@
 package app.handset.store.ui.screens
 
+import androidx.compose.ui.graphics.Color
 import androidx.compose.material.icons.rounded.BlurCircular
 import androidx.compose.material.icons.rounded.Layers
 import app.handset.store.ui.components.ThemePreview
@@ -249,7 +250,7 @@ fun OnboardingScreen(
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun Header(icon: ImageVector, title: String, subtitle: String) {
+internal fun Header(icon: ImageVector, title: String, subtitle: String, tile: Color? = null) {
     Column(Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 18.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         val calm = LocalReducedMotion.current
         val pop = remember { Animatable(if (calm) 1f else 0.4f) }
@@ -273,9 +274,9 @@ private fun Header(icon: ImageVector, title: String, subtitle: String) {
                     .fillMaxSize()
                     .graphicsLayer { rotationZ = turn?.value ?: 0f }
                     .clip(badge)
-                    .background(HandsetColors.Accent),
+                    .background(tile ?: HandsetColors.Accent),
             )
-            Icon(icon, contentDescription = null, tint = HandsetColors.OnAccent, modifier = Modifier.size(40.dp))
+            Icon(icon, contentDescription = null, tint = if (tile != null) HandsetColors.OnCard else HandsetColors.OnAccent, modifier = Modifier.size(40.dp))
         }
         Spacer(Modifier.height(18.dp))
         Text(title, style = HandsetType.ScreenTitle, color = HandsetColors.InkPrimary, textAlign = TextAlign.Center)

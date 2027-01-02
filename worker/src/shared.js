@@ -82,6 +82,21 @@ export function projectUrl(value) {
   return `https://${host}/${projectParts.join("/").replace(/\.git$/, "")}`.toLowerCase();
 }
 
+/** The id an accepted app gets from its name, or "" when the name has no letters to make one from. */
+export const appId = (name) => name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+
+/** Where a project's files can be read one by one, or "" when its host has no such address. */
+export function rawFiles(url) {
+  const { hostname, pathname } = new URL(url);
+  return (
+    {
+      "github.com": `https://raw.githubusercontent.com${pathname}/HEAD/`,
+      "gitlab.com": `https://gitlab.com${pathname}/-/raw/HEAD/`,
+      "codeberg.org": `https://codeberg.org${pathname}/raw/HEAD/`,
+    }[hostname] ?? ""
+  );
+}
+
 // Pictures shown to everyone may only come from the places the projects themselves live.
 export const PICTURE_HOSTS = [
   "github.com",

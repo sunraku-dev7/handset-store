@@ -9,8 +9,6 @@ import androidx.compose.material.icons.rounded.Campaign
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.layout.heightIn
-import android.content.Intent
-import android.net.Uri
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -27,7 +25,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.foundation.shape.RoundedCornerShape
+import coil3.compose.AsyncImage
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import app.handset.store.data.remote.Prompt
@@ -39,7 +40,7 @@ import java.time.format.DateTimeFormatter
 
 /** Everything announced lately, newest first, with the ones not seen before on top. */
 @Composable
-fun AnnouncementsScreen(prompts: List<Prompt>, fresh: Set<String>, voted: Set<String>, onVote: (Prompt) -> Unit, onClose: () -> Unit) {
+fun AnnouncementsScreen(prompts: List<Prompt>, fresh: Set<String>, voted: Set<String>, onVote: (Prompt) -> Unit, onGo: (String) -> Unit, onClose: () -> Unit) {
     val (new, earlier) = prompts.asReversed().partition { it.id in fresh }
     FullScreenDialog(onClose) {
         Row(Modifier.fillMaxWidth().padding(start = 8.dp, end = HandsetDimens.ScreenPad), verticalAlignment = Alignment.CenterVertically) {
@@ -67,13 +68,13 @@ fun AnnouncementsScreen(prompts: List<Prompt>, fresh: Set<String>, voted: Set<St
                     }
                 }
             }
-            section("New", new, voted, onVote)
-            section(if (new.isEmpty()) null else "Earlier", earlier, voted, onVote)
+            section("New", new, voted, onVote, onGo)
+            section(if (new.isEmpty()) null else "Earlier", earlier, voted, onVote, onGo)
         }
     }
 }
 
-private fun LazyListScope.section(label: String?, prompts: List<Prompt>, voted: Set<String>, onVote: (Prompt) -> Unit) {
+private fun LazyListScope.section(label: String?, prompts: List<Prompt>, voted: Set<String>, onVote: (Prompt) -> Unit, onGo: (String) -> Unit) {
     if (prompts.isEmpty()) return
     if (label != null) {
         item(label) {
@@ -85,12 +86,11 @@ private fun LazyListScope.section(label: String?, prompts: List<Prompt>, voted: 
             )
         }
     }
-    items(prompts, key = { it.id }) { AnnouncementCard(it, it.id in voted, onVote) }
+    items(prompts, key = { it.id }) { AnnouncementCard(it, it.id in voted, onVote, onGo) }
 }
 
 @Composable
-private fun AnnouncementCard(prompt: Prompt, answered: Boolean, onVote: (Prompt) -> Unit) {
-    val context = LocalContext.current
+private fun AnnouncementCard(prompt: Prompt, answered: Boolean, onVote: (Prompt) -> Unit, onGo: (String) -> Unit) {
     val poll = prompt.type == "poll"
     PaddedCard {
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -107,6 +107,14 @@ private fun AnnouncementCard(prompt: Prompt, answered: Boolean, onVote: (Prompt)
                 }
             }
         }
+        if (prompt.picture.isNotBlank()) {
+            AsyncImage(
+                model = prompt.picture,
+                contentDescription = null,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.fillMaxWidth().padding(top = 12.dp).heightIn(max = 220.dp).clip(RoundedCornerShape(HandsetDimens.WellRadius)),
+            )
+        }
         if (poll && answered) {
             Text("You voted", style = HandsetType.Body, color = HandsetColors.InkSecondary, modifier = Modifier.padding(top = 12.dp))
         } else if (poll) {
@@ -114,11 +122,11 @@ private fun AnnouncementCard(prompt: Prompt, answered: Boolean, onVote: (Prompt)
                 Text("Vote")
             }
         }
-        if (prompt.hasCta) {
+        prompt.actions.filter { it.to != "close" }.forEach { button ->
             FilledTonalButton(
-                onClick = { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(prompt.ctaUrl))) } },
+                onClick = { onGo(button.to) },
                 modifier = Modifier.fillMaxWidth().padding(top = 12.dp).heightIn(min = 48.dp),
-            ) { Text(prompt.ctaLabel.ifBlank { "Open" }) }
+            ) { Text(button.label) }
         }
     }
 }

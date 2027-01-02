@@ -180,12 +180,6 @@ class SwapActivity : ComponentActivity() {
         private const val MOST_TEXT = 100_000
 
         /** The apps kept for Wi-Fi, to install or remove. */
-        /** What sharing a page looks like, for the guide. */
-        fun example(context: Context): Intent = Intent(context, SwapActivity::class.java).putExtra(
-            Intent.EXTRA_TEXT,
-            "https://github.com/beemdevelopment/Aegis\nhttps://github.com/TeamNewPipe/NewPipe\nhttps://github.com/T8RIN/ImageToolbox",
-        )
-
         fun waiting(context: Context): Intent = Intent(context, SwapActivity::class.java).putExtra(EXTRA_SAVED, true)
     }
 }

@@ -125,7 +125,7 @@ fun SavingsCard(saving: Saving, currency: String) {
     }
     Column(
         modifier = Modifier
-            .reveal(2)
+            .reveal()
             .fillMaxWidth()
             .padding(horizontal = HandsetDimens.ScreenPad, vertical = 4.dp)
             .clip(RoundedCornerShape(HandsetDimens.CardRadius))

@@ -80,7 +80,9 @@ private val AppFile.isApk get() = type == AppFile.Type.BASE || type == AppFile.T
  */
 class PlayStore(private val context: Context) {
     private val phone by lazy { NativeDeviceProperties.read(context) }
-    private val client by lazy { clientFor("phone", phone) }
+    private val engine by lazy { OkHttpEngine(HttpClientProvider.downloadOkHttpClient) }
+    private val sessions by lazy { sessionsFor("phone", phone) }
+    private val client by lazy { PlayClient(engine, sessions) }
 
     /** A tablet that runs what this phone runs, so the files still fit it. */
     private val tablet by lazy {
@@ -91,13 +93,17 @@ class PlayStore(private val context: Context) {
                 phone.getProperty(key)?.let { put(key, it) }
             }
         }
-        clientFor("tablet", mixed)
+        PlayClient(engine, sessionsFor("tablet", mixed))
     }
 
-    private fun clientFor(id: String, properties: Properties): PlayClient {
-        val engine = OkHttpEngine(HttpClientProvider.downloadOkHttpClient)
+    private fun sessionsFor(id: String, properties: Properties): DefaultPlaySessions {
         val device = DeviceRegistry.parse(id, properties)
-        return PlayClient(engine, DefaultPlaySessions(engine, device = { device }, locale = { Locale.getDefault() }))
+        return DefaultPlaySessions(engine, device = { device }, locale = { Locale.getDefault() })
+    }
+
+    /** The library keeps the session for hours, so the first app asked for afterwards does not wait for it. */
+    suspend fun connect() {
+        withContext(Dispatchers.IO) { sessions.session() }
     }
 
     /** One request for all of them, and one more for those Play keeps for tablets. Whatever Play does not have is left out. */

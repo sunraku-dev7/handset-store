@@ -1,5 +1,12 @@
 package app.handset.store.data.repo
 
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.shareIn
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.CancellationException
 import app.handset.store.HandsetApp
 import java.security.MessageDigest
@@ -101,7 +108,7 @@ class CatalogRepository(
     }
 
     private fun saveCatalogDates() = synchronized(DATES_LOCK) {
-        // Load first, or a fresh instance (the background worker) would save only what it just added.
+        // Load first, or a start without the screen would save only what it just added.
         ensureCatalogDatesLoaded()
         runCatching { writeAtomically(datesCache, encodeCatalogDates(catalogDates, json).toByteArray()) }
     }
@@ -183,17 +190,17 @@ class CatalogRepository(
     }
 
     private val acceptedCache: File get() = File(context.filesDir, "accepted.json")
-    private val remoteAccepted = MutableStateFlow<List<AcceptedApp>?>(null)
+    private val remoteAccepted = MutableStateFlow<AcceptedList?>(null)
     @Volatile
-    private var diskAccepted: List<AcceptedApp>? = null
+    private var diskAccepted: AcceptedList? = null
     private val diskAcceptedLoaded = AtomicBoolean(false)
 
-    private fun cachedAccepted(): List<AcceptedApp> {
+    private fun cachedAccepted(): AcceptedList {
         remoteAccepted.value?.let { return it }
         if (diskAcceptedLoaded.compareAndSet(false, true)) {
-            diskAccepted = runCatching { json.decodeFromString<AcceptedList>(acceptedCache.readText()).apps }.getOrNull()
+            diskAccepted = runCatching { json.decodeFromString<AcceptedList>(acceptedCache.readText()) }.getOrNull()
         }
-        return diskAccepted.orEmpty()
+        return diskAccepted ?: AcceptedList()
     }
 
     /** Fetches what the owner has accepted, so it is in the store without waiting for a catalog build. */
@@ -201,9 +208,10 @@ class CatalogRepository(
         if (HandsetApi.configured) {
             runCatching {
                 val text = ownerFile("catalog/approved", deadHosts)
-                val known = cachedAccepted().associate { it.id to it.version }
+                val known = cachedAccepted().apps.associate { it.id to it.version }
+                val list = json.decodeFromString<AcceptedList>(text)
                 val apps = coroutineScope {
-                    json.decodeFromString<AcceptedList>(text).apps.map { app ->
+                    list.apps.map { app ->
                         async {
                             if (app.source.kind != "fdroid") return@async app
                             val pkg = app.`package`.ifBlank { app.source.`package` }
@@ -211,7 +219,7 @@ class CatalogRepository(
                         }
                     }.awaitAll()
                 }
-                writeAtomically(acceptedCache, json.encodeToString(AcceptedList.serializer(), AcceptedList(apps)).toByteArray())
+                writeAtomically(acceptedCache, json.encodeToString(AcceptedList.serializer(), list.copy(apps = apps)).toByteArray())
                 ensureCatalogDatesLoaded()
                 apps.forEach { app ->
                     if (app.addedAt.isNotBlank()) {
@@ -219,9 +227,9 @@ class CatalogRepository(
                     }
                 }
                 saveCatalogDates()
-                diskAccepted = apps
+                diskAccepted = list.copy(apps = apps)
                 diskAcceptedLoaded.set(true)
-                remoteAccepted.value = apps
+                remoteAccepted.value = diskAccepted
             }
         }
         Unit
@@ -435,8 +443,24 @@ class CatalogRepository(
         return json.decodeFromString(text)
     }
 
-    fun observeAllApps(): Flow<List<HandsetAppItem>> {
-        val listed = combine(dao.observeCachedApps(), dao.observeCartridges(), remoteControls, remoteVotes, remoteAccepted) { cached, cartridges, _, _, _ ->
+    // Counts the catalogs read since the start. What the database has no column for changes with each.
+    private val shelfReads = MutableStateFlow(0)
+
+    /** One list for everybody who asks, because putting it together is the heaviest thing the app does. */
+    private val everyApp: Flow<List<HandsetAppItem>> by lazy {
+        buildAllApps().distinctUntilChanged()
+            .shareIn(CoroutineScope(SupervisorJob() + Dispatchers.Default), SharingStarted.WhileSubscribed(5_000, 0), 1)
+    }
+
+    fun observeAllApps(): Flow<List<HandsetAppItem>> = everyApp
+
+    private fun buildAllApps(): Flow<List<HandsetAppItem>> {
+        val inputs = combine(
+            dao.observeCachedApps(), dao.observeCartridges(), shelfReads,
+            combine(remoteControls, remoteVotes, remoteAccepted) { controls, votes, accepted -> Triple(controls, votes, accepted) },
+        ) { cached, cartridges, _, _ -> cached to cartridges }
+        // Several things arrive at once after the start. What comes in while the list is being made counts for the next one.
+        val listed = inputs.conflate().map { (cached, cartridges) ->
             ensureCatalogDatesLoaded()
             val votes = cachedVotes()
             val controls = cachedControls()
@@ -474,20 +498,23 @@ class CatalogRepository(
             }
 
             // 4. Apps accepted on the dashboard, where nothing listed already covers them
-            val accepted = cachedAccepted()
+            val (accepted, edits) = cachedAccepted()
             for (app in accepted) {
                 if (app.addedAt.isNotBlank()) {
                     catalogDates.putIfAbsent(app.id, app.addedAt to app.addedAt)
                 }
                 if (app.screenshots.isNotEmpty()) {
-                    cachedDetails.putIfAbsent(app.id, AppTierDetail(description = app.summary, screenshots = app.screenshots))
+                    cachedDetails.putIfAbsent(app.id, AppTierDetail(description = app.description.ifEmpty { app.summary }, screenshots = app.screenshots))
                 }
             }
             for (row in acceptedRows(accepted, merged.values)) {
                 merged[row.id] = mergeCachedWithOverlay(row, null)
             }
+            for (edit in edits) if (merged[edit.id]?.let(edit::isFor) == true) cachedDetails[edit.id] = AppTierDetail(edit.description, edit.screenshots, edit.website)
 
             saveJobs()
+            val foundFor = accepted.associateBy { it.id }
+            val editFor = edits.associateBy { it.id }
 
             // Blocking runs last so it also covers overlay, bundled and feed entries.
             merged.values.filterNot { item ->
@@ -495,7 +522,7 @@ class CatalogRepository(
                     (item.id in EXCLUDED_APP_IDS || controls.hides(item.id, item.packageName))
             }.map { item ->
                 val dates = catalogDates[item.id]
-                item.copy(
+                item.with(foundFor[item.id]?.takeIf { it.isFor(item) }, editFor[item.id]?.takeIf { it.isFor(item) }).copy(
                     addedAt = dates?.first.orEmpty(),
                     updatedAt = dates?.second.orEmpty(),
                     votes = votes[item.id] ?: 0,
@@ -507,7 +534,9 @@ class CatalogRepository(
                     .thenBy { it.name.lowercase(Locale.ROOT) },
             )
         }
-        return combine(listed, chosenBuilds, sizeChanges) { apps, chosen, _ -> apps.map { withAskedSize(withExtras(it, chosen[it.id])) } }
+        return combine(listed, chosenBuilds, sizeChanges, InstalledAs.all(context)) { apps, chosen, _, names ->
+            apps.map { withAskedSize(withExtras(it, chosen[it.id])).installedAs(names?.get(it.id)) }
+        }
             .flowOn(Dispatchers.Default)
     }
 
@@ -530,7 +559,7 @@ class CatalogRepository(
             packageName = ov.packageName,
             author = ov.fallbackAuthor,
             summary = ov.fallbackSummary,
-            iconUrl = ov.fallbackIconUrl,
+            iconUrl = bundledIcons[ov.appId].orEmpty(),
             category = StoreCategory.fromId(ov.handsetCategory),
             upgradeCategory = UpgradeCategory.fromId(ov.upgradeCategory.ifBlank { ov.handsetCategory }),
             version = "Latest",
@@ -590,7 +619,7 @@ class CatalogRepository(
             packageName = row.packageName,
             author = row.author.ifBlank { ov?.fallbackAuthor.orEmpty() },
             summary = summary,
-            iconUrl = row.iconUrl.ifBlank { ov?.fallbackIconUrl.orEmpty() },
+            iconUrl = row.iconUrl.ifBlank { bundledIcons[row.id].orEmpty() },
             category = storeCat,
             upgradeCategory = upCat,
             version = row.version,
@@ -672,6 +701,7 @@ class CatalogRepository(
         if (entities.isNotEmpty()) {
             saveCatalogDates()
             dao.replacePrimaryCatalog(entities)
+            shelfReads.update { it + 1 }
         }
         return entities.size
     }
@@ -1213,6 +1243,28 @@ class CatalogRepository(
             }
 
             error("No compatible APK found for ${app.name}")
+        }
+    }
+
+    /** The file to put on a TV: the one made for TVs when the project has one, else the same as on a phone. */
+    suspend fun tvApk(app: HandsetAppItem): String? = withContext(Dispatchers.IO) {
+        // Most TVs run the older 32-bit files, even new ones.
+        fun forTv(files: List<CandidateAsset>) =
+            pickBestApkAsset(files.filter { ReleaseAssetNames.isForTv(it.name) }, app.fileMatch, AbiChoice.ARMV7)?.url
+        releaseFiles[app.id]?.let(::forTv)
+            ?: runCatching { tvFilesOnGithub(app).firstNotNullOfOrNull(::forTv) }.getOrNull()
+            ?: resolveBestApk(app, abiOverride = AbiChoice.ARMV7).getOrNull()?.downloadUrl
+    }
+
+    /** Some projects put the TV version out on its own, so the newest release may not have it. */
+    private suspend fun tvFilesOnGithub(app: HandsetAppItem): List<List<CandidateAsset>> {
+        if (!app.projectUrl.startsWith("https://github.com/") || app.repoSlug.isBlank()) return emptyList()
+        val releases = json.decodeFromString<JsonArray>(HttpClientProvider.fetchAbsoluteText("https://api.github.com/repos/${app.repoSlug}/releases?per_page=15"))
+        return releases.map { it.jsonObject }.sortedBy { it["prerelease"]?.jsonPrimitive?.content == "true" }.map { release ->
+            release["assets"]?.jsonArray.orEmpty().mapNotNull { file ->
+                val name = file.jsonObject["name"]?.jsonPrimitive?.content ?: return@mapNotNull null
+                CandidateAsset(name, 0, file.jsonObject["browser_download_url"]?.jsonPrimitive?.content ?: return@mapNotNull null)
+            }
         }
     }
 

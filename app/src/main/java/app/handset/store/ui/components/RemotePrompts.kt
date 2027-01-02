@@ -30,6 +30,14 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.border
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.foundation.clickable
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
+import app.handset.store.data.remote.PromptButton
+import coil3.compose.AsyncImage
 import android.provider.Settings
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -63,19 +71,19 @@ import app.handset.store.ui.theme.HandsetType
 
 /** The round mark over a popup, so its kind is clear before reading it. */
 @Composable
-internal fun PromptBadge(icon: ImageVector, size: Dp = 56.dp) {
+internal fun PromptBadge(icon: ImageVector, size: Dp = 56.dp, fill: Color? = null, ink: Color = HandsetColors.Accent) {
     Box(
-        Modifier.size(size).clip(CircleShape).background(HandsetColors.Accent.copy(alpha = 0.14f)),
+        Modifier.size(size).clip(CircleShape).background(fill ?: HandsetColors.Accent.copy(alpha = 0.14f)),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(icon, contentDescription = null, tint = HandsetColors.Accent, modifier = Modifier.size(size / 2))
+        Icon(icon, contentDescription = null, tint = if (fill == null) HandsetColors.Accent else ink, modifier = Modifier.size(size / 2))
     }
 }
 
 @Composable
-private fun PromptTitle(kind: String, title: String) {
+private fun PromptTitle(kind: String, title: String, kindColor: Color = HandsetColors.Accent) {
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(kind, style = HandsetType.TileLabel, color = HandsetColors.Accent)
+        Text(kind, style = HandsetType.TileLabel, color = kindColor)
         Text(title, style = HandsetType.PostTitle, color = HandsetColors.InkPrimary, textAlign = TextAlign.Center)
     }
 }
@@ -118,19 +126,62 @@ private fun PollChoice(text: String, chosen: Boolean, onChoose: () -> Unit) {
     }
 }
 
+/** Its buttons, the first one filled, with the way out under them unless one of them already closes it. */
+@Composable
+private fun PromptActions(buttons: List<PromptButton>, close: String?, fill: Color, ink: Color, onGo: (String) -> Unit, onClose: () -> Unit) {
+    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        val filled = ButtonDefaults.buttonColors(containerColor = fill, contentColor = ink)
+        val wide = Modifier.fillMaxWidth().heightIn(min = 52.dp)
+        buttons.forEachIndexed { i, button ->
+            if (i == 0) {
+                Button(onClick = { onGo(button.to) }, colors = filled, modifier = wide) { Text(button.label, textAlign = TextAlign.Center) }
+            } else {
+                FilledTonalButton(onClick = { onGo(button.to) }, modifier = wide) { Text(button.label, textAlign = TextAlign.Center) }
+            }
+        }
+        when {
+            close == null || buttons.any { it.to == "close" } -> Unit
+            buttons.isEmpty() -> Button(onClick = onClose, colors = filled, modifier = wide) { Text(close) }
+            else -> TextButton(onClick = onClose, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text(close, color = HandsetColors.InkSecondary) }
+        }
+    }
+}
+
+@Composable
+private fun PromptPicture(prompt: Prompt, tallest: Dp, onFail: () -> Unit, onTap: (() -> Unit)?) {
+    AsyncImage(
+        model = prompt.picture,
+        contentDescription = prompt.title,
+        contentScale = ContentScale.Fit,
+        onError = { onFail() },
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 96.dp, max = tallest)
+            .clip(RoundedCornerShape(HandsetDimens.WellRadius))
+            .then(if (onTap == null) Modifier else Modifier.clickable(onClick = onTap)),
+    )
+}
+
+/** [onGo] gets where a button leads, or "close". */
 @Composable
 fun RemotePromptDialog(
     prompt: Prompt,
     onVote: (String) -> Unit,
+    onGo: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val context = LocalContext.current
     val poll = prompt.type == "poll"
     var choice by rememberSaveable(prompt.id) { mutableStateOf<String?>(null) }
-    val openLink = {
-        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(prompt.ctaUrl))) }
-        if (!prompt.isBlocking) onDismiss()
-    }
+    // Without its picture a pop-up still has its words.
+    var failed by remember(prompt.picture) { mutableStateOf(false) }
+    val pictured = prompt.layout != "badge" && prompt.picture.startsWith("https://") && !failed
+    val onlyPicture = pictured && prompt.layout == "picture"
+    val buttons = prompt.actions
+    val own = HandsetColors.cardNamed(prompt.color)
+    val fill = own ?: HandsetColors.Accent
+    val ink = own?.let(HandsetColors::cardInk) ?: HandsetColors.OnAccent
+    val close = if (prompt.isBlocking) null else prompt.closeLabel.ifBlank { if (poll || buttons.isNotEmpty()) "Not now" else "Got it" }
+    val screen = LocalConfiguration.current.screenHeightDp.dp
     HandsetAlertDialog(
         onDismissRequest = { if (!prompt.isBlocking) onDismiss() },
         properties = DialogProperties(
@@ -138,11 +189,23 @@ fun RemotePromptDialog(
             dismissOnClickOutside = !prompt.isBlocking,
         ),
         containerColor = HandsetColors.BgSurface,
-        icon = { PromptBadge(if (poll) Icons.Rounded.Poll else Icons.Rounded.Campaign) },
-        title = { PromptTitle(if (poll) "Poll" else "Announcement", prompt.title) },
-        text = {
+        icon = {
+            if (pictured) {
+                PromptPicture(prompt, screen * if (onlyPicture) 0.5f else 0.28f, { failed = true }, buttons.firstOrNull()?.takeIf { onlyPicture }?.let { { onGo(it.to) } })
+            } else {
+                PromptBadge(if (poll) Icons.Rounded.Poll else Icons.Rounded.Campaign, fill = own, ink = ink)
+            }
+        },
+        title = if (onlyPicture) null else ({
+            PromptTitle(
+                prompt.label.ifBlank { if (poll) "Poll" else "Announcement" },
+                prompt.title,
+                if (own == null) HandsetColors.Accent else HandsetColors.InkSecondary,
+            )
+        }),
+        text = if (onlyPicture && !poll || prompt.body.isBlank() && !poll) null else ({
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (prompt.body.isNotBlank()) {
+                if (prompt.body.isNotBlank() && !onlyPicture) {
                     Text(
                         prompt.body,
                         style = HandsetType.Body,
@@ -153,20 +216,16 @@ fun RemotePromptDialog(
                 }
                 if (poll) {
                     prompt.options.forEach { option -> PollChoice(option, choice == option) { choice = option } }
-                    if (prompt.hasCta) {
-                        TextButton(onClick = openLink, modifier = Modifier.fillMaxWidth()) { Text(prompt.ctaLabel.ifBlank { "Open" }) }
+                    buttons.forEach { button ->
+                        TextButton(onClick = { onGo(button.to) }, modifier = Modifier.fillMaxWidth()) { Text(button.label) }
                     }
                 }
             }
-        },
+        }),
         confirmButton = {
-            val close = if (prompt.isBlocking) null else "Not now"
-            when {
-                // Picking and sending are two steps, so a stray tap is not a vote.
-                poll -> PromptButtons("Send vote", { choice?.let(onVote) }, close, onDismiss, enabled = choice != null)
-                prompt.hasCta -> PromptButtons(prompt.ctaLabel.ifBlank { "Open" }, openLink, close, onDismiss)
-                else -> PromptButtons("Got it", onDismiss, null, onDismiss)
-            }
+            // Picking and sending are two steps, so a stray tap is not a vote.
+            if (poll) PromptButtons("Send vote", { choice?.let(onVote) }, close, onDismiss, enabled = choice != null)
+            else PromptActions(buttons, close, fill, ink, onGo, onDismiss)
         },
     )
 }

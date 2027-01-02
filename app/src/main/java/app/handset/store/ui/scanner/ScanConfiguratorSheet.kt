@@ -6,6 +6,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -54,6 +55,7 @@ import app.handset.store.data.repo.ReceiptResult
 import app.handset.store.ui.components.FastRemoteIcon
 import app.handset.store.ui.components.IosGroupedCard
 import app.handset.store.ui.components.IosLiquidSwitch
+import app.handset.store.ui.components.RollingNumber
 import app.handset.store.ui.components.WideButton
 import app.handset.store.ui.screens.BlockList
 import app.handset.store.ui.screens.InstalledAppIcon
@@ -175,11 +177,10 @@ private fun Summary(draft: ReceiptResult, picked: Int) {
             }
             Text("Choose what to replace", style = HandsetType.PostTitle, color = HandsetColors.InkPrimary, modifier = Modifier.semantics { heading() })
             if (draft.totalSavedYearly > 0.0) {
-                Text(
-                    ReceiptEngine.formatMoney(draft.totalSavedYearly, draft.currency) + if (draft.hasOneTimeSavings) " in year one" else " a year",
-                    style = HandsetType.HeroTotal,
-                    color = HandsetColors.Lime,
-                )
+                FlowRow {
+                    RollingNumber(ReceiptEngine.formatMoney(draft.totalSavedYearly, draft.currency), HandsetType.HeroTotal, HandsetColors.Lime)
+                    Text(if (draft.hasOneTimeSavings) " in year one" else " a year", style = HandsetType.HeroTotal, color = HandsetColors.Lime)
+                }
                 Text("What the paid versions cost. You save it if you pay for them.", style = HandsetType.BodySmall, color = HandsetColors.InkSecondary)
             }
             Text(

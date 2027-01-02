@@ -1,5 +1,16 @@
 package app.handset.store.ui.screens
 
+import androidx.compose.material.icons.rounded.InstallMobile
+import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.ShoppingBag
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.foundation.shape.RoundedCornerShape
+import app.handset.store.data.remote.nextLevel
+import app.handset.store.data.remote.Profile
+import androidx.compose.ui.graphics.Color
+import androidx.compose.material.icons.rounded.MilitaryTech
+import androidx.compose.foundation.border
+import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.EmojiEvents
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.heading
@@ -57,12 +68,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Key
-import androidx.compose.material.icons.rounded.Login
 import androidx.compose.material.icons.rounded.Person
-import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material3.Button
@@ -82,27 +89,26 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import app.handset.store.data.cards.ShareCard
 import app.handset.store.data.cards.ShareCards
 import app.handset.store.data.model.HandsetAppItem
 import app.handset.store.data.remote.HandsetApi
 import app.handset.store.ui.AccountUiState
 import app.handset.store.ui.AccountViewModel
 import app.handset.store.ui.HandsetUiState
-import app.handset.store.ui.components.HandsetAlertDialog
 import app.handset.store.ui.components.IosGroupedCard
 import app.handset.store.ui.components.IosSectionTitle
-import app.handset.store.ui.components.IosSegmentedControl
 import app.handset.store.ui.components.LargeScreenHeader
 import app.handset.store.ui.theme.HandsetColors
 import app.handset.store.ui.theme.HandsetDimens
 import app.handset.store.ui.theme.HandsetType
 
-private fun shareText(context: android.content.Context, text: String) {
+internal fun shareText(context: android.content.Context, text: String) {
     val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
     context.startActivity(Intent.createChooser(send, "Share"))
 }
 
-internal enum class ProfilePage { HOME, BLOGS, APPS, VOTES, CARDS, LINKS, ACCOUNT, EDIT, CREDITS }
+internal enum class ProfilePage { HOME, BLOGS, APPS, VOTES, CARDS, LINKS, ACCOUNT, EDIT, CREDITS, REWARDS, DEVELOPER, NO_WAIT, INSTALLS }
 
 /** Who you are, then a short list. Blogs, apps and votes each open on their own page. */
 @Composable
@@ -116,13 +122,16 @@ internal fun ProfileScreen(
     onInstall: (HandsetAppItem) -> Unit,
     onInstallAll: (List<HandsetAppItem>) -> Unit,
     onCancelDownload: (String) -> Unit,
-    onToggleShizuku: () -> Unit,
-    onToggleRoot: () -> Unit,
+    onChooseInstallWay: (String) -> Unit,
     onTogglePatches: () -> Unit,
     onJoinCredits: () -> Unit,
     /** The page the guide is talking about, open for as long as it does. */
     guidePage: ProfilePage? = null,
+    /** A page to open once, which then stays until it is closed. */
+    openPage: ProfilePage? = null,
+    onPageOpened: () -> Unit = {},
     onCardLinkHandled: () -> Unit = {},
+    recap: SavedSoFar? = null,
     account: AccountViewModel = viewModel(),
 ) {
     val str = LocalStrings.current
@@ -140,6 +149,13 @@ internal fun ProfileScreen(
     LaunchedEffect(guidePage) {
         if (guidePage != null) page = guidePage else if (openedByGuide) page = ProfilePage.HOME
         openedByGuide = guidePage != null
+    }
+
+    LaunchedEffect(openPage) {
+        if (openPage != null) {
+            page = openPage
+            onPageOpened()
+        }
     }
 
     LaunchedEffect(state.pendingCardId) {
@@ -166,17 +182,23 @@ internal fun ProfileScreen(
 
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 128.dp)) {
         item("header") { LargeScreenHeader(title = "Profile") }
+        // The apps come after the settings, so this does not flash up for someone who has it on.
+        if (!state.useShizuku && !state.useRoot && state.allApps.isNotEmpty()) {
+            item("no_wait") { SkipWaitCard { open(ProfilePage.NO_WAIT) } }
+        }
         item("who") {
+            val ink = HandsetColors.cardInk(HandsetColors.CardScreen)
             IosGroupedCard(modifier = Modifier.padding(horizontal = HandsetDimens.ScreenPad)) {
                 Row(
                     Modifier
                         .fillMaxWidth()
+                        .background(HandsetColors.cardFill(HandsetColors.CardScreen))
                         .clickable(enabled = HandsetApi.configured, onClickLabel = "Account") { open(ProfilePage.ACCOUNT) }
                         .padding(16.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    Avatar(profile?.avatar.orEmpty(), 60.dp)
+                    Avatar(profile?.avatar.orEmpty(), 60.dp, profile?.level.orEmpty())
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
                             when {
@@ -185,34 +207,49 @@ internal fun ProfileScreen(
                                 else -> "Your Handset"
                             },
                             style = HandsetType.CardTitle,
-                            color = HandsetColors.InkPrimary,
+                            color = ink,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
                             when {
                                 ui.signedIn -> "@${ui.username}"
-                                HandsetApi.configured -> "Write blogs and publish share cards"
+                                HandsetApi.configured -> "Write blogs, comment and collect points"
                                 else -> "Everything stays on this phone"
                             },
                             style = HandsetType.BodySmall,
-                            color = HandsetColors.InkSecondary,
+                            color = ink,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
                     if (HandsetApi.configured) {
-                        Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = HandsetColors.InkSecondary)
+                        Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = ink)
                     }
                 }
             }
             Spacer(Modifier.height(16.dp))
         }
+        if (HandsetApi.configured) {
+            item("rewards") {
+                RewardsCard(profile.takeIf { ui.signedIn }, onClick = { open(ProfilePage.REWARDS) })
+                Spacer(Modifier.height(16.dp))
+            }
+        }
         item("credits") {
             IosGroupedCard(modifier = Modifier.padding(horizontal = HandsetDimens.ScreenPad)) {
+                if ((profile?.projects ?: 0) > 0) {
+                    IosGroupedNavigationRow(
+                        title = "Developer panel",
+                        icon = Icons.Rounded.Code,
+                        iconBg = HandsetColors.TileTeal,
+                        onClick = { open(ProfilePage.DEVELOPER) },
+                    )
+                }
                 IosGroupedNavigationRow(
                     title = HALL_OF_CREDITS,
                     icon = Icons.Rounded.EmojiEvents,
+                    iconBg = HandsetColors.TileOrange,
                     showDivider = false,
                     onClick = { open(ProfilePage.CREDITS) },
                 )
@@ -226,6 +263,7 @@ internal fun ProfileScreen(
                     valueText = count(unreadMessages)?.let { "$it new" },
                     valueColor = HandsetColors.Accent,
                     icon = Icons.Rounded.Campaign,
+                    iconBg = HandsetColors.TileRed,
                     showDivider = false,
                     onClick = onOpenMessages,
                 )
@@ -239,6 +277,7 @@ internal fun ProfileScreen(
                         title = "My blogs",
                         valueText = count(mine.size),
                         icon = Icons.Rounded.Article,
+                        iconBg = HandsetColors.TileTeal,
                         onClick = { open(ProfilePage.BLOGS) },
                     )
                 }
@@ -246,18 +285,21 @@ internal fun ProfileScreen(
                     title = "My apps",
                     valueText = count(saved.size + suggested.size),
                     icon = Icons.Rounded.Apps,
+                    iconBg = HandsetColors.TileBlue,
                     onClick = { open(ProfilePage.APPS) },
                 )
                 IosGroupedNavigationRow(
                     title = "My votes",
                     valueText = count(voted.size + votedRequests.size),
                     icon = Icons.Rounded.ThumbUp,
+                    iconBg = HandsetColors.TileGreen,
                     onClick = { open(ProfilePage.VOTES) },
                 )
                 IosGroupedNavigationRow(
                     title = "Share cards",
                     valueText = count(ui.localCards.size),
                     icon = Icons.Rounded.Style,
+                    iconBg = HandsetColors.TileNavy,
                     showDivider = false,
                     onClick = { open(ProfilePage.CARDS) },
                 )
@@ -270,6 +312,7 @@ internal fun ProfileScreen(
                     title = "Updates",
                     valueText = count(updates),
                     icon = Icons.Rounded.SystemUpdate,
+                    iconBg = HandsetColors.TileGreen,
                     onClick = onOpenUpdates,
                 )
                 if (waiting.isNotEmpty()) {
@@ -277,19 +320,29 @@ internal fun ProfileScreen(
                         title = str.wifiTitle,
                         valueText = "${waiting.size}",
                         icon = Icons.Rounded.Wifi,
+                        iconBg = HandsetColors.TileTeal,
                         onClick = { context.startActivity(SwapActivity.waiting(context)) },
                     )
                 }
                 IosGroupedNavigationRow(
-                    title = str.linksAndInstalls,
+                    title = HOW_APPS_INSTALL,
+                    valueText = installWayLabel(state),
+                    icon = Icons.Rounded.InstallMobile,
+                    iconBg = HandsetColors.TileOrange,
+                    onClick = { open(ProfilePage.INSTALLS) },
+                )
+                IosGroupedNavigationRow(
+                    title = str.linksAndSharing,
                     valueText = str.setUpLabel.takeIf { linksOpenHere == false },
                     valueColor = HandsetColors.Accent,
                     icon = Icons.Rounded.Link,
+                    iconBg = HandsetColors.TileBlue,
                     onClick = { open(ProfilePage.LINKS) },
                 )
                 IosGroupedNavigationRow(
                     title = "Settings and backup",
                     icon = Icons.Rounded.Settings,
+                    iconBg = HandsetColors.TileGrey,
                     showDivider = false,
                     onClick = onOpenSettings,
                 )
@@ -304,11 +357,11 @@ internal fun ProfileScreen(
 
     when (page) {
         ProfilePage.CARDS -> CardsPage(state, ui, account, onNew = { editing = true }, onClose = back)
-        ProfilePage.LINKS -> LinksPage(state, onToggleShizuku, onToggleRoot, onTogglePatches, back)
+        ProfilePage.LINKS -> LinksPage(state, onTogglePatches, back)
         ProfilePage.ACCOUNT -> AccountPage(ui, account, onEdit = { page = ProfilePage.EDIT }, onClose = back)
         ProfilePage.EDIT -> EditProfilePage(ui, account, onClose = { page = ProfilePage.ACCOUNT })
         ProfilePage.BLOGS -> MyBlogsPage(state.allApps, ui, account, onClose = back)
-        ProfilePage.APPS -> MyAppsPage(saved, suggested, state.allApps, openApp, account::withdraw, back)
+        ProfilePage.APPS -> MyAppsPage(saved, suggested, state.allApps, ui, account, openApp, account::withdraw, back)
         ProfilePage.VOTES -> MyVotesPage(voted, votedRequests, ui.requests, state.allApps, openApp, back)
         ProfilePage.CREDITS -> HallOfCreditsPage(
             onJoin = {
@@ -317,6 +370,10 @@ internal fun ProfileScreen(
             },
             onClose = back,
         )
+        ProfilePage.REWARDS -> RewardsPage(ui, account, recap, onClose = back)
+        ProfilePage.DEVELOPER -> DevPanelPage(account, onClose = back)
+        ProfilePage.NO_WAIT -> SkipWaitPage(state, onInstall, onChooseInstallWay, onClose = back)
+        ProfilePage.INSTALLS -> InstallWayPage(state, onInstall, openApp, onChooseInstallWay, back)
         ProfilePage.HOME -> Unit
     }
     if (editing) {
@@ -343,12 +400,46 @@ internal fun ProfileScreen(
     }
 }
 
+/** The way to points and what they bring, with how far the next level is. */
+@Composable
+private fun RewardsCard(profile: Profile?, onClick: () -> Unit) {
+    val ink = HandsetColors.cardInk(HandsetColors.CardFresh)
+    IosGroupedCard(modifier = Modifier.padding(horizontal = HandsetDimens.ScreenPad)) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .background(HandsetColors.cardFill(HandsetColors.CardFresh))
+                .clickable(onClick = onClick)
+                .padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Box(Modifier.size(48.dp).clip(CircleShape).background(HandsetColors.cardWell(ink)), contentAlignment = Alignment.Center) {
+                Icon(Icons.Rounded.MilitaryTech, contentDescription = null, tint = ink, modifier = Modifier.size(28.dp))
+            }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("Rewards", style = HandsetType.CardTitle, color = ink)
+                val next = profile?.let { nextLevel(it.points) }
+                Text(
+                    when {
+                        profile == null -> "Review and suggest apps to unlock a gold icon and more"
+                        next == null -> "${profile.level} · ${profile.points} points"
+                        else -> "${profile.level.ifBlank { "Member" }} · ${next.first - profile.points} points to ${next.second}"
+                    },
+                    style = HandsetType.BodySmall,
+                    color = ink,
+                )
+                if (next != null) Meter(profile.points.toFloat() / next.first, Modifier.padding(top = 6.dp), ink, HandsetColors.cardWell(ink))
+            }
+            Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = ink)
+        }
+    }
+}
+
 /** The choices that change how Handset works outside its own pages. */
 @Composable
 private fun LinksPage(
     state: HandsetUiState,
-    onToggleShizuku: () -> Unit,
-    onToggleRoot: () -> Unit,
     onTogglePatches: () -> Unit,
     onClose: () -> Unit,
 ) {
@@ -357,14 +448,24 @@ private fun LinksPage(
     val scope = rememberCoroutineScope()
     val visit by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
     var changes by remember { mutableIntStateOf(0) }
+    var showHow by rememberSaveable { mutableStateOf(false) }
+    if (showHow) ShareHowPage { showHow = false }
     val sites = remember(visit, changes) { LinkSetup.sites(context) }
     val canDoAll = sites != null && sites.any { !it.on } && (state.useRoot || remember(visit) { ShizukuBridge.isAvailable() })
     FullScreenDialog(onClose) {
-        DialogHeader(str.linksAndInstalls, onClose)
+        DialogHeader(str.linksAndSharing, onClose)
         LazyColumn(
             Modifier.weight(1f),
             contentPadding = PaddingValues(start = HandsetDimens.ScreenPad, end = HandsetDimens.ScreenPad, top = 8.dp, bottom = 24.dp),
         ) {
+            item("share") {
+                PageSection("Share to Handset", "Tap Share, then pick Handset from the list of apps.")
+                IosGroupedCard {
+                    ShareWay(Icons.Rounded.Language, HandsetColors.TileBlue, "From a blog or website", "You get a list of every app on the page. Tick the ones you want.")
+                    ShareWay(Icons.Rounded.ShoppingBag, HandsetColors.TileGreen, "From the Play Store", "You see free apps to use instead, or get that app right here.")
+                }
+                WideButton("Show me how", onClick = { showHow = true }, modifier = Modifier.padding(top = 10.dp, bottom = 24.dp))
+            }
             if (sites != null) {
                 item("links") {
                     PageSection("Open app links here", "Tap a link to an app anywhere and install it from a small card.")
@@ -402,17 +503,6 @@ private fun LinksPage(
                     )
                 }
             }
-            item("installs") {
-                PageSection("Install without a question", "Needs one of these on your phone. Leave both off if you do not know them.")
-                IosGroupedCard {
-                    SwitchRow("With Shizuku", state.useShizuku, onToggleShizuku)
-                    SwitchRow("With root", state.useRoot, onToggleRoot, last = true)
-                }
-                // This page covers the usual pop-up, so why a switch went back is said here.
-                val asleep = state.useShizuku && remember(visit, state.useShizuku) { !ShizukuBridge.hasPermission() }
-                val problem = state.toastMessage ?: if (asleep) "Shizuku is not running, so Android still asks. Open Shizuku and tap Start. A phone restart stops it." else null
-                Caption(problem ?: if (state.useShizuku || state.useRoot) "On. Apps install and update by themselves after the download." else "Off. Android asks before each install.")
-            }
             item("patches") {
                 PageSection("Patched apps", "Several people make their own version of the same app.")
                 IosGroupedCard { SwitchRow("Let me pick the version", state.choosePatches, onTogglePatches, last = true) }
@@ -433,9 +523,27 @@ private fun LinksPage(
     }
 }
 
+/** One place to share from, and what comes back. */
+@Composable
+private fun ShareWay(icon: ImageVector, tile: Color, title: String, detail: String) {
+    Row(
+        Modifier.fillMaxWidth().semantics(mergeDescendants = true) {}.padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Box(Modifier.size(44.dp).clip(RoundedCornerShape(12.dp)).background(tile), contentAlignment = Alignment.Center) {
+            Icon(icon, contentDescription = null, tint = HandsetColors.OnTile, modifier = Modifier.size(24.dp))
+        }
+        Column(Modifier.weight(1f)) {
+            Text(title, style = HandsetType.CardTitle, color = HandsetColors.InkPrimary)
+            Text(detail, style = HandsetType.BodySmall, color = HandsetColors.InkSecondary)
+        }
+    }
+}
+
 /** What a group of switches is for, over its card. */
 @Composable
-private fun PageSection(title: String, note: String) {
+internal fun PageSection(title: String, note: String) {
     Column(Modifier.padding(start = 4.dp, end = 4.dp, bottom = 10.dp)) {
         Text(title, style = HandsetType.PostTitle, color = HandsetColors.InkPrimary, modifier = Modifier.semantics { heading() })
         Text(note, style = HandsetType.BodySmall, color = HandsetColors.InkSecondary)
@@ -451,7 +559,7 @@ private fun SwitchRow(title: String, checked: Boolean, onToggle: () -> Unit, las
 )
 
 @Composable
-private fun Caption(text: String) = Text(
+internal fun Caption(text: String) = Text(
     text,
     style = HandsetType.BodySmall,
     color = HandsetColors.InkSecondary,
@@ -468,6 +576,7 @@ private fun CardsPage(
 ) {
     val context = LocalContext.current
     var cardId by rememberSaveable { mutableStateOf("") }
+    var sending by remember { mutableStateOf<ShareCard?>(null) }
     val importCard = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         val text = runCatching {
@@ -484,6 +593,20 @@ private fun CardsPage(
             }
         }.getOrNull()
         account.importCard(text.orEmpty())
+    }
+
+    sending?.let { card ->
+        val ids = remember(card, state.allApps) { card.items.mapNotNull { ShareCards.match(it, state.allApps)?.id } }
+        val link = HandsetApi.friendLink(ids)
+        val sendList = { shareText(context, ShareCards.asText(card)) }
+        if (link == null) {
+            LaunchedEffect(card) {
+                sendList()
+                sending = null
+            }
+        } else {
+            FriendPhoneDialog(link, onShareList = sendList, onShareLink = { shareText(context, link) }, onClose = { sending = null })
+        }
     }
 
     FullScreenDialog(onClose) {
@@ -506,7 +629,7 @@ private fun CardsPage(
                     card = card,
                     apps = state.allApps,
                     onOpen = { account.showCard(card) },
-                    onSend = { shareText(context, ShareCards.asText(card)) },
+                    onSend = { sending = card },
                     onExport = { shareText(context, ShareCards.encode(card)) },
                     onPublish = if (ui.signedIn) ({ account.publishCard(card) { shareText(context, it) } }) else null,
                     onDelete = { account.deleteCard(card) },
@@ -548,9 +671,10 @@ private fun CardsPage(
 }
 
 @Composable
-private fun Avatar(url: String, size: Dp) {
+private fun Avatar(url: String, size: Dp, level: String = "") {
+    val ring = levelColor(level)
     Box(
-        Modifier.size(size).clip(CircleShape).background(HandsetColors.Accent.copy(alpha = 0.14f)),
+        Modifier.size(size).then(if (ring != null) Modifier.border(2.5.dp, ring, CircleShape).padding(4.dp) else Modifier).clip(CircleShape).background(HandsetColors.Accent.copy(alpha = 0.14f)),
         contentAlignment = Alignment.Center,
     ) {
         Icon(Icons.Rounded.Person, contentDescription = null, tint = HandsetColors.Accent, modifier = Modifier.size(size / 2))
@@ -563,6 +687,8 @@ private fun Avatar(url: String, size: Dp) {
 @Composable
 private fun AccountPage(ui: AccountUiState, account: AccountViewModel, onEdit: () -> Unit, onClose: () -> Unit) {
     val profile = ui.profile.takeIf { ui.signedIn }
+    var leaving by rememberSaveable { mutableStateOf(false) }
+    if (leaving) SignOutDialog(account) { leaving = false }
     FullScreenDialog(onClose) {
         DialogHeader("Account", onClose)
         LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 24.dp)) {
@@ -572,7 +698,7 @@ private fun AccountPage(ui: AccountUiState, account: AccountViewModel, onEdit: (
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Avatar(profile?.avatar.orEmpty(), 96.dp)
+                    Avatar(profile?.avatar.orEmpty(), 96.dp, profile?.level.orEmpty())
                     Text(
                         if (ui.signedIn) profile?.displayName.orEmpty().ifBlank { ui.username } else "Your account",
                         style = HandsetType.PostTitle,
@@ -582,7 +708,7 @@ private fun AccountPage(ui: AccountUiState, account: AccountViewModel, onEdit: (
                     val line = when {
                         !HandsetApi.configured -> "Accounts are not set up in this build. Everything else works."
                         ui.signedIn -> "@${ui.username}"
-                        else -> "Needed only to write blogs and publish share cards. Your apps and settings stay on this phone."
+                        else -> "Needed to write blogs, comment, collect points and publish share cards. Your apps and settings stay on this phone."
                     }
                     Text(line, style = HandsetType.Body, color = HandsetColors.InkSecondary, textAlign = TextAlign.Center)
                     profile?.bio?.takeIf { it.isNotBlank() }?.let {
@@ -594,11 +720,12 @@ private fun AccountPage(ui: AccountUiState, account: AccountViewModel, onEdit: (
                 item("actions") {
                     Column(Modifier.padding(horizontal = HandsetDimens.ScreenPad), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(onClick = onEdit, modifier = Modifier.fillMaxWidth().height(52.dp)) { Text("Edit profile") }
-                        TextButton(onClick = account::logout, modifier = Modifier.fillMaxWidth().height(48.dp)) {
+                        TextButton(onClick = { if (ui.savedLogin?.username == ui.username) leaving = true else account.logout() }, modifier = Modifier.fillMaxWidth().height(48.dp)) {
                             Text("Sign out", color = HandsetColors.DangerLocked)
                         }
                     }
                 }
+                ui.savedLogin?.takeIf { it.username == ui.username }?.let { item("login") { SavedLoginCard(it) } }
             } else if (HandsetApi.configured) {
                 item("sign_in") { PaddedCard { SignInForm(ui, account) } }
             }
@@ -615,81 +742,6 @@ private fun AccountPage(ui: AccountUiState, account: AccountViewModel, onEdit: (
             }
         }
     }
-}
-
-@Composable
-internal fun SignInForm(ui: AccountUiState, account: AccountViewModel) {
-    var mode by rememberSaveable { mutableIntStateOf(0) }
-    var username by rememberSaveable { mutableStateOf("") }
-    // Passwords and keys are kept out of saved instance state.
-    var password by remember { mutableStateOf("") }
-    var key by remember { mutableStateOf("") }
-    LaunchedEffect(mode) { account.clearAuthError() }
-
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        IosSegmentedControl(
-            options = listOf("Sign in", "Create", "Recover"),
-            selectedIndex = mode,
-            onSelect = { mode = it },
-            icons = listOf(Icons.Rounded.Login, Icons.Rounded.PersonAdd, Icons.Rounded.Key),
-        )
-        FormField("Username", username, { username = it.take(24) })
-        if (mode == 2) FormField("Recovery key", key, { key = it.take(40) })
-        FormField(if (mode == 2) "New password" else "Password", password, { password = it.take(128) }, password = true)
-        if (ui.authError.isNotBlank()) {
-            Text(ui.authError, style = HandsetType.BodySmall, color = HandsetColors.DangerLocked)
-        } else {
-            Text("No email or phone number. Passwords need 8 characters or more.", style = HandsetType.BodySmall, color = HandsetColors.InkSecondary)
-        }
-        Button(
-            enabled = !ui.busy && username.length >= 3 && password.length >= 8 && (mode != 2 || key.isNotBlank()),
-            onClick = {
-                when (mode) {
-                    0 -> account.login(username, password)
-                    1 -> account.register(username, password)
-                    else -> account.recover(username, key, password)
-                }
-            },
-            modifier = Modifier.fillMaxWidth().height(52.dp),
-        ) { Text(if (ui.busy) "Please wait" else listOf("Sign in", "Create account", "Reset password")[mode]) }
-    }
-}
-
-/** Signing in on its own page, for screens that only ask once something needs an account. */
-@Composable
-internal fun SignInDialog(ui: AccountUiState, account: AccountViewModel, onClose: () -> Unit) {
-    LaunchedEffect(ui.signedIn) { if (ui.signedIn) onClose() }
-    FullScreenDialog(onClose) {
-        DialogHeader("Sign in", onClose)
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(HandsetDimens.ScreenPad)) {
-            SignInForm(ui, account)
-        }
-    }
-}
-
-/** Shown from the root of the app, so it appears wherever the account was made. */
-@Composable
-fun RecoveryKeyDialog(ui: AccountUiState, account: AccountViewModel) {
-    if (ui.recoveryKey.isBlank()) return
-    val context = LocalContext.current
-    HandsetAlertDialog(
-        // Only the button closes this, because the key is shown once.
-        onDismissRequest = {},
-        containerColor = HandsetColors.BgSurface,
-        title = { Text("Save your recovery key", style = HandsetType.CardTitle) },
-        text = {
-            SelectionContainer {
-                Text(
-                    "${ui.recoveryKey}\n\nForgot your password? Open Sign in, choose Recover and enter this key " +
-                        "to set a new one.\n\nThere is no email on this account, so the key is the only way back in. " +
-                        "It is not shown again.",
-                    style = HandsetType.Body,
-                )
-            }
-        },
-        confirmButton = { TextButton(onClick = account::recoveryKeySaved) { Text("I saved it") } },
-        dismissButton = { TextButton(onClick = { shareText(context, ui.recoveryKey) }) { Text("Share to save") } },
-    )
 }
 
 /** How this person appears on their posts. */

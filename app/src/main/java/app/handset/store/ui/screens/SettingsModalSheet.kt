@@ -1,5 +1,6 @@
 package app.handset.store.ui.screens
 
+import app.handset.store.engine.WeekSummary
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import android.os.Build
 import app.handset.store.ui.components.ThemePreview
@@ -63,12 +64,14 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.CurrencyExchange
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.InstallMobile
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.Summarize
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -150,6 +153,7 @@ fun SettingsModalSheet(
     onOpenFeedback: (() -> Unit)? = null,
     onOpenAnnouncements: (() -> Unit)? = null,
     onOpenGuide: (() -> Unit)? = null,
+    onOpenInstalls: () -> Unit = {},
     onSetSoundVolume: (Float) -> Unit = {},
     onToggleSoundRespectSilent: () -> Unit = {},
     onToggleSoundScrollTicks: () -> Unit = {},
@@ -178,6 +182,7 @@ fun SettingsModalSheet(
     val str = LocalStrings.current
     var subRoute by rememberSaveable(visible) { mutableStateOf(SettingsSubRoute.MAIN) }
     var showVtDialog by remember { mutableStateOf(false) }
+    var showLicenses by rememberSaveable { mutableStateOf(false) }
 
     BackHandler(enabled = visible && subRoute != SettingsSubRoute.MAIN) {
         subRoute = subRoute.parent
@@ -416,6 +421,12 @@ fun SettingsModalSheet(
                         item("page") {
                             IosGroupedCard {
                                 IosGroupedNavigationRow(
+                                    title = HOW_APPS_INSTALL,
+                                    valueText = installWayLabel(state),
+                                    icon = Icons.Rounded.InstallMobile,
+                                    onClick = onOpenInstalls,
+                                )
+                                IosGroupedNavigationRow(
                                     title = str.abiPreferenceLabel,
                                     valueText = if (state.abiPreference == AbiChoice.AUTO) {
                                         "Auto (${recommendedAbi.shortLabel})"
@@ -447,8 +458,17 @@ fun SettingsModalSheet(
                                     valueText = if (state.leftoverApkCount > 0) "${state.leftoverApkCount} APK" else str.cleanLabel,
                                     valueColor = if (state.leftoverApkCount > 0) HandsetColors.Accent else HandsetColors.InkSecondary,
                                     icon = Icons.Rounded.CleaningServices,
-                                    showDivider = false,
                                     onClick = onCleanApks,
+                                )
+                                var summary by remember { mutableStateOf(WeekSummary.isOn(context)) }
+                                IosGroupedNavigationRow(
+                                    title = "Sunday summary",
+                                    icon = Icons.Rounded.Summarize,
+                                    showChevron = false,
+                                    showDivider = false,
+                                    trailing = {
+                                        IosLiquidSwitch(checked = summary, onCheckedChange = { summary = it; WeekSummary.set(context, it) })
+                                    },
                                 )
                             }
                         }
@@ -558,7 +578,7 @@ fun SettingsModalSheet(
                         item("credits") {
                             val uriHandler = LocalUriHandler.current
                             val credits = listOf(
-                                Triple("Handset Store license", "GPL-3.0 · Handset Contributors", "https://github.com/sunraku-dev7/handset-store"),
+                                Triple("Handset Store license", "GPL-3.0 · sunraku-dev7", "https://github.com/sunraku-dev7/handset-store"),
                                 Triple("Liquid Glass & Backdrop", "Kyant (AndroidLiquidGlass, Backdrop) · Apache-2.0", "https://github.com/Kyant0/AndroidLiquidGlass"),
                                 Triple("Blur engine", "Chris Banes (Haze) · Apache-2.0", "https://github.com/chrisbanes/haze"),
                                 Triple("Shizuku API & icon", "RikkaApps · API MIT, icon Apache-2.0", "https://github.com/RikkaApps/Shizuku"),
@@ -572,9 +592,11 @@ fun SettingsModalSheet(
                                 Triple("Other upstream app sources", "F-Droid, IzzyOnDroid, Morphe, MicroG-RE", ""),
                                 Triple("Bundled fonts", "JetBrains Mono, Plus Jakarta Sans, Space Grotesk · SIL OFL-1.1", ""),
                                 Triple("Core libraries", "AndroidX, Jetpack Compose, Room, Ktor, OkHttp, Coil, ZXing · Apache-2.0", ""),
+                                Triple("Smaller libraries", "Protobuf (Google) · BSD-3, SLF4J (QOS.ch) · MIT", ""),
                                 Triple("Catalog data up to 2.0.3 (retired)", "Orion Store & Orion-Data (RookieEnough) · GPL-3.0", "https://github.com/RookieEnough/Orion-Store"),
                             )
                             IosGroupedCard {
+                                IosGroupedNavigationRow(title = "Read the full licenses", onClick = { showLicenses = true })
                                 credits.forEachIndexed { idx, (title, detail, url) ->
                                     Row(
                                         modifier = Modifier
@@ -923,6 +945,8 @@ fun SettingsModalSheet(
             }
         }
     }
+
+    if (showLicenses) LicensesPage { showLicenses = false }
 
     if (showVtDialog) {
         var keyDraft by remember(showVtDialog) { mutableStateOf(state.virusTotalApiKey) }

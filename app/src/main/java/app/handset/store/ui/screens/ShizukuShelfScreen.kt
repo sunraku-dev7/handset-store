@@ -80,7 +80,9 @@ import app.handset.store.ui.components.AppIconWell
 import app.handset.store.ui.components.IosCategoryPillRow
 import app.handset.store.ui.components.IosCategoryPillSpec
 import app.handset.store.ui.components.IosGroupedCard
+import app.handset.store.ui.components.IosGroupedNavigationRow
 import app.handset.store.ui.components.pressSink
+import app.handset.store.ui.components.reveal
 import app.handset.store.ui.theme.HandsetColors
 import app.handset.store.ui.theme.HandsetDimens
 import app.handset.store.ui.theme.HandsetType
@@ -99,6 +101,7 @@ fun ShizukuShelfScreen(
     state: HandsetUiState,
     entries: List<ShizukuEntry>,
     hidden: (HandsetAppItem) -> Boolean,
+    onOpenInstalls: () -> Unit,
     onOpenDetail: (HandsetAppItem, String) -> Unit,
     onInstall: (HandsetAppItem) -> Unit,
     onCancelDownload: (String) -> Unit,
@@ -152,6 +155,7 @@ fun ShizukuShelfScreen(
                 isInstalled = app in state.onPhone,
                 progress = state.downloadStates[app.id] ?: AppInstallProgress.Idle,
                 origin = "stores",
+                modifier = Modifier.reveal(),
                 showDivider = index < apps.lastIndex,
                 onClick = { onOpenDetail(app, "stores") },
                 onInstall = { onInstall(app) },
@@ -163,7 +167,7 @@ fun ShizukuShelfScreen(
     LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = PaddingValues(top = 4.dp, bottom = 128.dp)) {
         if (shizuku != null && showStatus) {
             item("status") {
-                ShizukuStatusCard(shizuku, state, onOpenDetail, onInstall, onCancelDownload)
+                ShizukuStatusCard(shizuku, state, onOpenInstalls, onOpenDetail, onInstall, onCancelDownload)
             }
         }
         item("search") {
@@ -233,6 +237,7 @@ fun ShizukuShelfScreen(
 private fun ShizukuStatusCard(
     shizuku: HandsetAppItem,
     state: HandsetUiState,
+    onOpenInstalls: () -> Unit,
     onOpenDetail: (HandsetAppItem, String) -> Unit,
     onInstall: (HandsetAppItem) -> Unit,
     onCancelDownload: (String) -> Unit,
@@ -288,6 +293,13 @@ private fun ShizukuStatusCard(
                 onCancel = { onCancelDownload(shizuku.id) },
             )
         }
+        IosGroupedNavigationRow(
+            title = "Install apps without questions",
+            valueText = if (state.useShizuku) "On" else "Set up",
+            valueColor = if (state.useShizuku) HandsetColors.TrustVerified else HandsetColors.Accent,
+            showDivider = false,
+            onClick = onOpenInstalls,
+        )
     }
 }
 

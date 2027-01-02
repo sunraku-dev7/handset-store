@@ -3,8 +3,9 @@
   {"name": "j30330", "device": "Galaxy Note20 5G", "idea": "Finding apps on GitHub and F-Droid that the store doesn't list, seeing their stars, and installing with root."},
   {"name": "asmile and a Pixel 7 user", "device": "Galaxy S23", "idea": "Seeing what changed before you update."},
   {"device": "Galaxy S25 Ultra", "idea": "Choosing where an app gets its updates, so a build by someone else isn't offered over yours."},
-  {"device": "Galaxy Z Fold8 and another S25 Ultra", "idea": "Skipping an update you don't want, so it stops asking."},
+  {"name": "mikhoul, and Galaxy Z Fold8 and S25 Ultra users", "device": "Galaxy Z Fold8 and another S25 Ultra", "idea": "Skipping an update you don't want, or leaving an app out of updates, so it stops asking."},
   {"device": "Galaxy S24+", "idea": "Picking whose patches you get when several people patch the same app."},
   {"device": "OPPO Find X10", "idea": "Choosing the app icon, with a light one to match your other apps."},
-  {"device": "OnePlus Nord CE 5G", "idea": "A notification when a download is ready to install, and picking the build for your phone's chip."}
+  {"device": "OnePlus Nord CE 5G", "idea": "A notification when a download is ready to install, and picking the build for your phone's chip."},
+  {"name": "aaronstonea13", "idea": "Choosing how apps install: with Shizuku, with root, or with another installer app such as InstallerX."}
 ]

@@ -2,12 +2,29 @@ package app.handset.store
 
 import androidx.compose.ui.platform.LocalContext
 import app.handset.store.ui.screens.LocalGuideCard
+import app.handset.store.data.model.HandsetAppItem
+import app.handset.store.ui.screens.ClaimDialog
+import app.handset.store.ui.screens.Device
+import app.handset.store.ui.screens.SendToDeviceDialog
+import app.handset.store.ui.screens.SavedSoFar
+import app.handset.store.ui.screens.SwapDoneDialog
+import app.handset.store.ui.screens.PAGE_TIPS
+import app.handset.store.ui.screens.PageTip
+import app.handset.store.ui.screens.PageTipCard
+import app.handset.store.ui.screens.ShareHowPage
+import app.handset.store.data.remote.Ask
+import app.handset.store.data.remote.nextAsk
+import app.handset.store.ui.screens.StartScreen
+import app.handset.store.ui.screens.markTipSeen
+import app.handset.store.ui.screens.seenTips
+import app.handset.store.ui.screens.startTips
 import app.handset.store.ui.screens.ProfilePage
 import app.handset.store.ui.screens.DevsChatScreen
 import app.handset.store.ui.screens.DEVS_MESSAGES
 import app.handset.store.ui.ANNOUNCEMENT_GAP_MS
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Campaign
+import androidx.compose.material.icons.rounded.InstallMobile
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Share
 import app.handset.store.ui.components.notificationChoices
@@ -22,7 +39,8 @@ import androidx.compose.material.icons.rounded.Article
 import app.handset.store.engine.missingHelper
 import app.handset.store.ui.screens.HelperDialog
 import app.handset.store.ui.screens.PatchPicker
-import app.handset.store.ui.screens.RecoveryKeyDialog
+import app.handset.store.ui.screens.AccountOfferDialog
+import app.handset.store.ui.screens.NewLoginDialog
 import app.handset.store.ui.screens.AnnouncementsScreen
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
@@ -58,6 +76,8 @@ import android.Manifest
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
+import app.handset.store.data.remote.Place
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.os.Build
@@ -315,11 +335,6 @@ class StoreActivity : ComponentActivity() {
         vm.onAppResumed()
     }
 
-    override fun onStop() {
-        super.onStop()
-        if (!isChangingConfigurations) vm.onAppLeft()
-    }
-
     override fun onPause() {
         app.handset.store.engine.AppInstallManager.onActivityPaused(this)
         super.onPause()
@@ -348,7 +363,18 @@ private fun HandsetRoot(
         )
     }
     val accountState by account.state.collectAsStateWithLifecycle()
-    RecoveryKeyDialog(accountState, account)
+    var offering by rememberSaveable { mutableStateOf(false) }
+    val quiet = state.run {
+        activeTab == MainTab.HOME && detailApp == null && !showUpdates && !showOnboardingSetup && !showStart && !showBeginnerTutorial &&
+            !showOnboardingScanPrompt && remotePrompt == null && selfUpdatePrompt == null && feedbackPrompt == null && !showAnnouncements
+    } && !showSubmit && !chat.open
+    if (offering) {
+        AccountOfferDialog(accountState, account) {
+            offering = false
+            account.offerAnswered()
+        }
+    }
+    NewLoginDialog(accountState, account)
     LaunchedEffect(accountState.message) {
         if (accountState.message.isNotBlank()) {
             vm.showToast(accountState.message)
@@ -387,18 +413,19 @@ private fun HandsetRoot(
     val notificationPermLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
     ) { }
+    fun notificationsAsked() = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+        notificationChoices(context).getBoolean("asked", false) ||
+        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+
     // Asked once ever, not on every start.
-    LaunchedEffect(state.showOnboardingSetup) {
-        val choices = notificationChoices(context)
-        if (!state.showOnboardingSetup && !choices.getBoolean("asked", false) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            choices.edit().putBoolean("asked", true).apply()
-            val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
-                PackageManager.PERMISSION_GRANTED
-            if (!granted) {
-                notificationPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-            }
-        }
+    fun askForNotifications() {
+        if (notificationsAsked()) return
+        notificationChoices(context).edit().putBoolean("asked", true).apply()
+        notificationPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
     }
+    // The first download is when a notification starts to be of use.
+    val downloading = state.downloadStates.values.any { it.isActiveDownload }
+    LaunchedEffect(downloading) { if (downloading) askForNotifications() }
     DisposableEffect(context) {
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(ctx: Context?, intent: Intent?) {
@@ -443,8 +470,11 @@ private fun HandsetRoot(
 
     val str = LocalStrings.current
     var navShown by remember { mutableStateOf(true) }
+    var sending by remember { mutableStateOf<Pair<HandsetAppItem, Device>?>(null) }
+    var claiming by remember { mutableStateOf<HandsetAppItem?>(null) }
+    var showShareHow by rememberSaveable { mutableStateOf(false) }
     var tourStep by rememberSaveable(state.showBeginnerTutorial) { mutableIntStateOf(0) }
-    val tour = if (state.guideForUpdate) NEW_TOUR else TOUR
+    val tour = TOUR
     val guide = tour[tourStep.coerceIn(0, tour.lastIndex)].takeIf { state.showBeginnerTutorial && !state.showOnboardingSetup }
     // The guide opens whatever it is talking about, sub-tabs included.
     LaunchedEffect(guide) {
@@ -493,7 +523,7 @@ private fun HandsetRoot(
                         Icon(step.icon, contentDescription = null, tint = HandsetColors.SignalOrange, modifier = Modifier.size(18.dp))
                     }
                     Text(
-                        text = "${if (state.guideForUpdate) "WHAT'S NEW" else str.tutorialBadge} · ${safeIdx + 1}/${tour.size}",
+                        text = "${str.tutorialBadge} · ${safeIdx + 1}/${tour.size}",
                         style = HandsetType.Telemetry,
                         color = HandsetColors.SignalOrange,
                     )
@@ -521,8 +551,7 @@ private fun HandsetRoot(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (step.tryShare) {
-                    val context = LocalContext.current
-                    TextButton(onClick = { context.startActivity(SwapActivity.example(context)) }) {
+                    TextButton(onClick = { showShareHow = true }) {
                         Text("Show me", style = HandsetType.Body, color = HandsetColors.Accent)
                     }
                     Spacer(Modifier.weight(1f))
@@ -549,6 +578,82 @@ private fun HandsetRoot(
             }
         }
     }
+    val place = when (state.activeTab) {
+        MainTab.STORES -> state.storesSection.name
+        MainTab.UPGRADE -> state.upgradeSection.name
+        else -> state.activeTab.name
+    }
+    // Read again once the first question is answered, which is when a new person gets their tips.
+    var seenTips by remember(state.showStart) { mutableStateOf(seenTips(context)) }
+    var shareTip by rememberSaveable { mutableStateOf(false) }
+    val tipKey = if (place == "HOME" && shareTip) "SHARE" else place
+    val tip = PAGE_TIPS[tipKey]?.takeIf { !hasAnyModal && !chat.open && !state.showStart && !state.showOnboardingSetup && tipKey !in seenTips }
+    var profilePage by rememberSaveable { mutableStateOf<ProfilePage?>(null) }
+    var openDevice by rememberSaveable { mutableStateOf<Device?>(null) }
+    // Where a button of a pop-up or an announcement leads. Only the app calls this, so no web page can.
+    val goTo: (String) -> Unit = goTo@{ to ->
+        if (to == "close") return@goTo
+        if (to.startsWith("https://")) {
+            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(to))) }
+            return@goTo
+        }
+        vm.closeAnnouncements()
+        vm.closeChat()
+        if (state.showSettings) vm.closeSettings()
+        if (to.startsWith("app:")) return@goTo vm.openAppById(to.removePrefix("app:"))
+        fun profile(page: ProfilePage) {
+            vm.selectTab(MainTab.PROFILE)
+            profilePage = page
+        }
+        fun device(device: Device) {
+            vm.selectTab(MainTab.HOME)
+            openDevice = device
+        }
+        when (Place.of(to)) {
+            Place.SHARE -> showShareHow = true
+            Place.SAVINGS -> vm.openUpgrade(UpgradeSection.RECEIPT)
+            Place.SCAN -> vm.startTotalAutoScan()
+            Place.PLAN -> vm.openUpgrade(UpgradeSection.PLAN)
+            Place.DEBLOAT -> vm.openUpgrade(UpgradeSection.DEBLOAT)
+            Place.UPDATES -> vm.openUpdates()
+            Place.TV -> device(Device.TV)
+            Place.PC -> device(Device.PC)
+            Place.MORPHE -> vm.openStores(StoresSection.MORPHE)
+            Place.RESEAM -> vm.openStores(StoresSection.RESEAM)
+            Place.SHIZUKU -> vm.openStores(StoresSection.SHIZUKU)
+            Place.RADAR -> vm.openStores(StoresSection.RADAR)
+            Place.COMMUNITY -> vm.selectTab(MainTab.COMMUNITY)
+            Place.SUBMIT -> showSubmit = true
+            Place.REWARDS -> profile(ProfilePage.REWARDS)
+            Place.ACCOUNT -> profile(ProfilePage.ACCOUNT)
+            Place.LINKS -> profile(ProfilePage.LINKS)
+            Place.NOWAIT -> profile(ProfilePage.NO_WAIT)
+            Place.INSTALLS -> profile(ProfilePage.INSTALLS)
+            Place.CREDITS -> profile(ProfilePage.CREDITS)
+            Place.FEEDBACK -> vm.openManualFeedback()
+            Place.MESSAGES -> vm.openChat()
+            Place.GUIDE -> vm.openBeginnerTutorial()
+            Place.SETTINGS -> vm.openSettings()
+            null -> Unit
+        }
+    }
+    // One thing in each start, on a quiet Home page: never over a link someone opened, the first steps or a tip.
+    LaunchedEffect(tip) { if (tip != null) vm.asked() }
+    LaunchedEffect(state.mayAsk, quiet, tip == null, accountState.offerAccount) {
+        if (!state.mayAsk || !quiet || tip != null) return@LaunchedEffect
+        val next = nextAsk(state.opens, accountState.offerAccount, "SHARE" in seenTips, notificationsAsked()) ?: return@LaunchedEffect
+        delay(1_500)
+        vm.asked()
+        when (next) {
+            Ask.ACCOUNT -> offering = true
+            Ask.SHARE_TIP -> shareTip = true
+            Ask.NOTIFICATIONS -> askForNotifications()
+        }
+    }
+    // Leaving the page counts as read, so a tip never comes twice.
+    DisposableEffect(tip) {
+        onDispose { if (tip != null) seenTips = markTipSeen(context, tipKey) }
+    }
     // Any screen change brings the dock back, or a short list would leave it hidden.
     LaunchedEffect(state.activeTab, state.storesSection, state.upgradeSection, state.showUpdates, state.showBeginnerTutorial) {
         navShown = true
@@ -563,7 +668,10 @@ private fun HandsetRoot(
     val phoneReceipt by produceState<ReceiptResult?>(null, state.phoneReport, state.currency, state.includeUnofficialInTotal, state.appsById.size) {
         value = state.phoneReport?.takeIf { state.appsById.isNotEmpty() }?.let { withContext(Dispatchers.Default) { vm.receiptOf(it) } }
     }
-    val savingsRound by vm.savingsRound.collectAsStateWithLifecycle()
+    val recap by produceState<SavedSoFar?>(null, state.onPhone, state.storeApps.size, state.currency) {
+        value = if (state.storeApps.isEmpty()) null else vm.savedSoFar()
+    }
+    val swapDone by vm.swapDone.collectAsStateWithLifecycle()
     val screenBackdrop = rememberLayerBackdrop()
     val useGlassBlur = state.themeStyle.usesGlassBlur
     val rootBg = HandsetColors.BgChassis
@@ -598,9 +706,9 @@ private fun HandsetRoot(
                                 // Slide and fade only: scaling a screen that feeds the glass blur drops frames.
                                 val calm = state.reducedMotion
                                 val side = if (targetState.ordinal > initialState.ordinal) 1 else -1
-                                (slideInHorizontally(HandsetMotion.defaultSpatial(calm)) { side * it / 7 } +
+                                (slideInHorizontally(HandsetMotion.fastSpatial(calm)) { side * it / 5 } +
                                     fadeIn(HandsetMotion.fastEffects(calm))) togetherWith
-                                    (slideOutHorizontally(HandsetMotion.defaultSpatial(calm)) { -side * it / 7 } +
+                                    (slideOutHorizontally(HandsetMotion.fastSpatial(calm)) { -side * it / 5 } +
                                         fadeOut(HandsetMotion.fastEffects(calm)))
                             },
                             label = "tabSwap",
@@ -612,18 +720,19 @@ private fun HandsetRoot(
                                         onOpenDetail = vm::openDetail,
                                         onInstall = vm::requestInstall,
                                         onCancelDownload = vm::cancelDownload,
-                                        onCleanApks = vm::cleanDownloadedApks,
                                         onOpenScan = vm::startTotalAutoScan,
                                         phoneReceipt = phoneReceipt,
-                                        savingsRound = savingsRound,
-                                        onHideSavings = vm::hideSavings,
-                                        takeSwipeHint = vm::takeSwipeHint,
+                                        recap = recap,
+                                        onDebloat = { vm.openUpgrade(UpgradeSection.DEBLOAT) },
+                                        onSend = { app, device -> sending = app to device },
                                         onRefreshCatalog = vm::syncCatalog,
                                         onOpenSettings = vm::openSettings,
                                         onOpenUpdates = { vm.openUpdates() },
                                         onSubmitApp = { showSubmit = true },
                                         onOpenAnnouncements = vm::openAnnouncements,
                                         onFollowLink = { vm.addRadarRepo(it) },
+                                        openDevice = openDevice,
+                                        onDeviceOpened = { openDevice = null },
                                     )
                                     MainTab.STORES -> SectionedScreen(
                                         title = "Stores",
@@ -653,6 +762,7 @@ private fun HandsetRoot(
                                                 state = state,
                                                 entries = vm.repo.shizukuEntries,
                                                 hidden = vm.repo::isHidden,
+                                                onOpenInstalls = { goTo("place:installs") },
                                                 onOpenDetail = vm::openDetail,
                                                 onInstall = vm::requestInstall,
                                                 onCancelDownload = vm::cancelDownload,
@@ -742,6 +852,7 @@ private fun HandsetRoot(
                                         ProfileScreen(
                                             state = state,
                                             onCardLinkHandled = vm::consumePendingCard,
+                                            recap = recap,
                                             onOpenUpdates = { vm.openUpdates() },
                                             onOpenSettings = vm::openSettings,
                                             unreadMessages = chat.unread,
@@ -750,11 +861,12 @@ private fun HandsetRoot(
                                             onInstall = vm::requestInstall,
                                             onInstallAll = vm::installAll,
                                             onCancelDownload = vm::cancelDownload,
-                                            onToggleShizuku = vm::toggleUseShizuku,
-                                            onToggleRoot = vm::toggleUseRoot,
+                                            onChooseInstallWay = vm::chooseInstallWay,
                                             onTogglePatches = vm::toggleChoosePatches,
                                             onJoinCredits = vm::joinCredits,
                                             guidePage = guide?.profile,
+                                            openPage = profilePage,
+                                            onPageOpened = { profilePage = null },
                                         )
                                     }
                                 }
@@ -839,6 +951,10 @@ private fun HandsetRoot(
                         onBack = vm::closeDetail,
                         onToggleBookmark = { vm.toggleBookmark(app.id) },
                         voted = app.id in accountState.votes,
+                        crowd = accountState.crowd?.apps?.get(app.id),
+                        votes = accountState.crowd?.votes?.get(app.id) ?: app.votes,
+                        onSend = { sending = app to it },
+                        onClaim = if (HandsetApi.configured && ':' !in app.id) ({ claiming = app }) else null,
                         onToggleVote = if (HandsetApi.configured) {
                             { account.toggleVote(app.id) }
                         } else {
@@ -855,6 +971,7 @@ private fun HandsetRoot(
                         onChoosePatch = if (state.choosePatches) ({ vm.openPatchList(app) }) else null,
                         helper = if (app in state.onPhone) missingHelper(app, state.allApps, state.installedPackageNames) else null,
                         onInstallHelper = vm::requestInstall,
+                        onChangeInstallWay = if (state.installWay.isEmpty()) ({ goTo("place:installs") }) else null,
                         loadSize = vm.repo::downloadSize,
                         loadCurrent = vm.repo::current,
                         updatesFrom = remember(state.installedMatches, app.id) {
@@ -975,6 +1092,32 @@ private fun HandsetRoot(
                     guideCard(Modifier)
                 }
 
+                // One line about a page, the first time it is opened
+                var lastTip by remember { mutableStateOf<PageTip?>(null) }
+                if (tip != null) lastTip = tip
+                AnimatedVisibility(
+                    visible = tip != null,
+                    enter = fadeIn(HandsetMotion.fastEffects(state.reducedMotion)) +
+                        slideInVertically(HandsetMotion.defaultSpatial(state.reducedMotion)) { it / 4 },
+                    exit = fadeOut(HandsetMotion.fastEffects(state.reducedMotion)),
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .navigationBarsPadding()
+                        .padding(bottom = 104.dp, start = 16.dp, end = 16.dp),
+                ) {
+                    lastTip?.let { shown -> 
+                        PageTipCard(
+                            shown,
+                            onAction = {
+                                seenTips = markTipSeen(context, tipKey)
+                                profilePage = ProfilePage.LINKS
+                                vm.selectTab(MainTab.PROFILE)
+                            },
+                            onClose = { seenTips = markTipSeen(context, tipKey) },
+                        )
+                    }
+                }
+
                 // Hardware Toast Banner
                 AnimatedVisibility(
                     visible = state.toastMessage != null,
@@ -1010,7 +1153,7 @@ private fun HandsetRoot(
             report = report,
             kept = remember(state.installedMatches) { state.installedMatches.associateBy { it.app.packageName } },
             inRadar = remember(state.radarEntries) { state.radarEntries.mapTo(HashSet()) { it.packageName } },
-            onLookOnGithub = vm::sideloadedOnGithub,
+            onLookOnGithub = vm::followFromGithub,
             onLookUp = { url, pre, filter -> vm.radarRepo.lookUp(url, includePre = pre, assetFilter = filter).getOrNull() },
             onAddRepo = vm::addRadarRepo,
             onFollow = vm::followSideloaded,
@@ -1036,6 +1179,7 @@ private fun HandsetRoot(
         },
         onSetVtKey = vm::saveVirusTotalApiKey,
         onOpenGuide = vm::openBeginnerTutorial,
+        onOpenInstalls = { goTo("place:installs") },
         onOpenFeedback = vm::openManualFeedback,
         onOpenAnnouncements = vm::openAnnouncements,
         onSetSoundVolume = vm::setSoundVolume,
@@ -1296,6 +1440,14 @@ private fun HandsetRoot(
         )
     }
 
+    if (showShareHow) ShareHowPage { showShareHow = false }
+    sending?.let { (app, device) -> SendToDeviceDialog(app, device, vm.repo) { sending = null } }
+    claiming?.let { app -> ClaimDialog(app, accountState, account) { claiming = null } }
+
+    if (state.showStart && !state.showOnboardingSetup) StartScreen(phoneReceipt, vm::checkPhone, vm::startWith, vm::startPlan, vm::start) { startTips(context) }
+
+    swapDone?.let { done -> SwapDoneDialog(done, recap) { vm.swapDone.value = null } }
+
     if (state.showOnboardingScanPrompt && !state.showOnboardingSetup && !state.showBeginnerTutorial) {
         val str = LocalStrings.current
         HandsetAlertDialog(
@@ -1400,17 +1552,26 @@ private fun HandsetRoot(
     }
     if (chat.open) {
         CompositionLocalProvider(LocalGuideCard provides guideCard.takeIf { guide != null }) {
-            DevsChatScreen(chat, vm::followChat, vm::writeToDevs, vm::closeChat)
+            DevsChatScreen(chat, vm::followChat, vm::writeToDevs, goTo, vm::closeChat)
         }
     }
     if (state.showAnnouncements) {
-        AnnouncementsScreen(state.announcements, state.freshAnnouncements, state.votedPolls, onVote = vm::answerPoll, onClose = vm::closeAnnouncements)
+        AnnouncementsScreen(state.announcements, state.freshAnnouncements, state.votedPolls, onVote = vm::answerPoll, onGo = goTo, onClose = vm::closeAnnouncements)
     }
-    state.remotePrompt?.let { prompt ->
-    RemotePromptDialog(prompt = prompt, onVote = vm::voteRemotePrompt, onDismiss = vm::dismissRemotePrompt)
-}
+    state.remotePrompt?.takeIf { !offering }?.let { prompt ->
+        RemotePromptDialog(
+            prompt = prompt,
+            onVote = vm::voteRemotePrompt,
+            onGo = { to ->
+                // A poll still waits for its vote, and a blocking notice for what it asks.
+                if (!prompt.isBlocking) vm.dismissRemotePrompt(used = prompt.type != "poll")
+                goTo(to)
+            },
+            onDismiss = { vm.dismissRemotePrompt() },
+        )
+    }
 
-// Optional Feedback Prompt after 3+ launches or via Settings -> Send Feedback
+// Optional Feedback Prompt from the third launch or via Settings -> Send Feedback
     state.feedbackPrompt?.let { fp ->
         FeedbackDialog(fp, username = accountState.username, onSend = vm::submitFeedback, onDismiss = vm::dismissFeedbackPrompt)
     }
@@ -1431,22 +1592,20 @@ private fun HandsetRoot(
             onDismissRequest = vm::dismissSharedPlan,
             containerColor = HandsetColors.BgSurface,
             shape = RoundedCornerShape(HandsetDimens.CardRadius),
-            title = { Text("Shared Upgrade Plan · ${sharedApps.size} Swaps", style = HandsetType.CardTitle, color = HandsetColors.InkPrimary) },
+            title = { Text(if (sharedApps.size == 1) "1 app picked for you" else "${sharedApps.size} apps picked for you", style = HandsetType.CardTitle, color = HandsetColors.InkPrimary) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    sharedApps.forEach { a ->
-                        Text("${a.replacesLabel} → ${a.name}", style = HandsetType.MonoData, color = HandsetColors.InkPrimary)
-                    }
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    sharedApps.forEach { a -> Text(a.name.removeSuffix("*"), style = HandsetType.Body, color = HandsetColors.InkPrimary) }
                 }
             },
             confirmButton = {
                 TextButton(onClick = { vm.importSharedPlan(sharedApps) }) {
-                    Text("LOAD INTO MY PHONE", style = HandsetType.Telemetry, color = HandsetColors.SignalOrange)
+                    Text("Add to my plan", color = HandsetColors.Accent)
                 }
             },
             dismissButton = {
                 TextButton(onClick = vm::dismissSharedPlan) {
-                    Text("DISMISS", style = HandsetType.Telemetry, color = HandsetColors.InkSecondary)
+                    Text("Not now", color = HandsetColors.InkSecondary)
                 }
             },
         )
@@ -1519,19 +1678,25 @@ private class TourStep(
     val community: Int? = null,
     val profile: ProfilePage? = null,
     val chat: Boolean = false,
-    /** Has a button that shows it with a few example links. */
+    /** Has a button that shows it step by step. */
     val tryShare: Boolean = false,
 )
 
 private val SHARE_STEP = TourStep(
     MainTab.PROFILE, Icons.Rounded.Share, "Share a page, get its apps",
-    "In your browser, tap Share and pick Handset.\nEvery app on the page is listed. Tick the ones you want and install them together.",
+    "In your browser or the Play Store, tap Share and pick Handset.\n• A page gives you a list of every app on it\n• A Play Store app gives you free apps to use instead",
+    profile = ProfilePage.LINKS,
     tryShare = true,
 )
 private val LINKS_STEP = TourStep(
-    MainTab.PROFILE, Icons.Rounded.Link, "Links and installs",
-    "This page is on Profile. Here you can:\n• let app links open in Handset\n• install without a question each time, with Shizuku or root\n• choose patches yourself",
+    MainTab.PROFILE, Icons.Rounded.Link, "Links and sharing",
+    "This page is on Profile. Here you can:\n• let app links open in Handset\n• choose patches yourself",
     profile = ProfilePage.LINKS,
+)
+private val INSTALLS_STEP = TourStep(
+    MainTab.PROFILE, Icons.Rounded.InstallMobile, "How apps install",
+    "Android asks before each install. On this page of Profile you can turn that off with Shizuku, or use an installer app you like.",
+    profile = ProfilePage.INSTALLS,
 )
 private val MESSAGES_STEP = TourStep(
     MainTab.PROFILE, Icons.Rounded.Campaign, DEVS_MESSAGES,
@@ -1553,15 +1718,7 @@ private val TOUR = listOf(
     TourStep(MainTab.PROFILE, Icons.Rounded.Person, "Your things", "Updates, saved apps, votes and settings."),
     SHARE_STEP,
     LINKS_STEP,
-    MESSAGES_STEP,
-)
-
-/** For people who had the app before: only what changed. Raise NEW_GUIDE along with it. */
-private val NEW_TOUR = listOf(
-    SHARE_STEP,
-    TourStep(MainTab.STORES, Icons.Rounded.Radar, "Google Play apps stay in Radar", "An app you install from a shared link is kept here, so you can open and update it.", stores = StoresSection.RADAR),
-    LINKS_STEP,
-    TourStep(MainTab.HOME, Icons.Rounded.Download, "Faster downloads", "Big files come in several pieces at once. A shared list keeps going after you close it."),
+    INSTALLS_STEP,
     MESSAGES_STEP,
 )
 

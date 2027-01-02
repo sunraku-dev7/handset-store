@@ -1,5 +1,11 @@
 package app.handset.store.ui.components
 
+import android.os.Build
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import java.io.File
+import coil3.decode.BlackholeDecoder
+import coil3.annotation.ExperimentalCoilApi
 import app.handset.store.data.repo.CatalogRepository
 import app.handset.store.R
 import app.handset.store.BuildConfig
@@ -75,6 +81,7 @@ import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.size.Precision
 import java.util.Collections
+import kotlin.math.roundToInt
 
 private val deadImages: MutableSet<String> = Collections.synchronizedSet(HashSet())
 
@@ -109,50 +116,76 @@ fun iconSources(url: String): List<String> {
     return (if (viaProxy) listOf(proxied, url) else listOf(url, proxied)).distinct()
 }
 
-/** Puts logos on disk before they scroll into view. Skipped on metered connections. */
+/**
+ * Puts logos on disk before they scroll into view. Skipped on metered connections. Once a day is enough, or logos that
+ * are gone would be asked for at every start. It waits until the app has opened, which needs the processor for itself.
+ */
+@OptIn(ExperimentalCoilApi::class)
 suspend fun prefetchIcons(context: Context, urls: List<String>) = withContext(Dispatchers.IO) {
+    val done = File(context.cacheDir, "logos-${urls.size}")
+    if (System.currentTimeMillis() - done.lastModified() < 24 * 60 * 60 * 1000L) return@withContext
+    delay(8_000)
     if (context.getSystemService(ConnectivityManager::class.java)?.isActiveNetworkMetered != false) return@withContext
     val loader = SingletonImageLoader.get(context)
-    val gate = Semaphore(6)
-    urls.filter { it.startsWith("http") }.distinct().forEach { url ->
+    val gate = Semaphore(3)
+    coroutineScope { urls.filter { it.startsWith("http") }.distinct().forEach { url ->
         val source = iconSources(url).first()
         if (loader.diskCache?.openSnapshot(source)?.use { true } == true) return@forEach
         gate.acquire()
         launch {
             try {
                 loader.execute(
-                    ImageRequest.Builder(context).data(source).size(256, 256).memoryCachePolicy(CachePolicy.DISABLED).build(),
+                    ImageRequest.Builder(context).data(source).size(256, 256).memoryCachePolicy(CachePolicy.DISABLED)
+                        // Kept as a file only. Unpacking a thousand pictures nobody looks at yet is wasted work.
+                        .decoderFactory(BlackholeDecoder.Factory()).build(),
                 )
             } finally {
                 gate.release()
             }
         }
-    }
+    } }
+    done.parentFile?.listFiles { file -> file.name.startsWith("logos-") }?.forEach { it.delete() }
+    done.writeText("")
+    Unit
 }
 
 // The main colour of each logo seen since the app started, by its address.
 private val iconColors = mutableStateMapOf<String, Color>()
 
-/** The colour a logo is remembered by: its pixels counted by how vivid they are. Null for a grey one. */
-private fun mainColor(logo: Bitmap): Color? {
-    var red = 0f
-    var green = 0f
-    var blue = 0f
-    var weight = 0f
-    val hsv = FloatArray(3)
-    for (row in 0 until 16) for (column in 0 until 16) {
-        val pixel = logo.getPixel(column * (logo.width - 1) / 15, row * (logo.height - 1) / 15)
-        if (android.graphics.Color.alpha(pixel) < 128) continue
-        android.graphics.Color.colorToHSV(pixel, hsv)
-        val counts = hsv[1] * hsv[2]
-        red += android.graphics.Color.red(pixel) * counts
-        green += android.graphics.Color.green(pixel) * counts
-        blue += android.graphics.Color.blue(pixel) * counts
-        weight += counts
+/** The main colour of the logo at [url], once it was on screen. */
+fun iconColor(url: String): Color? = iconColors[url]
+
+/** The colour a logo is remembered by: the strongest one in it, with its pixels counted by how vivid they are. Null for a grey one. */
+private fun mainColor(logo: Bitmap): Color? = strongestColor(
+    IntArray(256) { logo.getPixel((it % 16) * (logo.width - 1) / 15, (it / 16) * (logo.height - 1) / 15) },
+)
+
+/** Each of twelve hues is counted by itself, as yellow and blue mixed would make a green that is not in the logo. */
+internal fun strongestColor(pixels: IntArray): Color? {
+    val sums = Array(12) { FloatArray(4) }
+    for (pixel in pixels) {
+        if (pixel ushr 24 < 128) continue
+        val red = (pixel shr 16 and 0xFF) / 255f
+        val green = (pixel shr 8 and 0xFF) / 255f
+        val blue = (pixel and 0xFF) / 255f
+        // How vivid it is: 0 for a grey one.
+        val vivid = maxOf(red, green, blue) - minOf(red, green, blue)
+        if (vivid == 0f) continue
+        val hue = when (maxOf(red, green, blue)) {
+            red -> (green - blue) / vivid + 6f
+            green -> (blue - red) / vivid + 2f
+            else -> (red - green) / vivid + 4f
+        }
+        val sum = sums[(hue * 2f).roundToInt() % 12]
+        sum[0] += red * vivid
+        sum[1] += green * vivid
+        sum[2] += blue * vivid
+        sum[3] += vivid
     }
     // Less than this over 256 pixels is a grey logo with a coloured speck.
-    if (weight < 8f) return null
-    return Color(red / weight / 255f, green / weight / 255f, blue / weight / 255f)
+    if (sums.sumOf { it[3].toDouble() } < 8.0) return null
+    val (red, green, blue, weight) = sums.maxBy { it[3] }
+    return Color(red / weight, green / weight, blue / weight)
 }
 
 /** Light in the colour of an app's logo, around where the logo is. It fades out by itself, so a page needs no edge for it. */
@@ -174,7 +207,7 @@ private class SoftSquares(private val url: String) : Transformation() {
         val bottom = input.height - 1
         val square = listOf(0 to 0, right to 0, 0 to bottom, right to bottom)
             .all { (x, y) -> android.graphics.Color.alpha(input.getPixel(x, y)) > 250 }
-        if (!square) return input
+        if (!square) return forScreen(input)
         val output = Bitmap.createBitmap(input.width, input.height, Bitmap.Config.ARGB_8888)
         val radius = minOf(input.width, input.height) * 0.22f
         val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -182,8 +215,12 @@ private class SoftSquares(private val url: String) : Transformation() {
         }
         android.graphics.Canvas(output)
             .drawRoundRect(0f, 0f, input.width.toFloat(), input.height.toFloat(), radius, radius, paint)
-        return output
+        return forScreen(output)
     }
+
+    /** Only the graphics chip keeps it. Otherwise every logo is in memory twice, and is copied over while scrolling. */
+    private fun forScreen(logo: Bitmap): Bitmap =
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) logo else logo.copy(Bitmap.Config.HARDWARE, false) ?: logo
 }
 
 /** An app's logo in its own shape, with nothing drawn around it. */
@@ -324,6 +361,7 @@ fun LargeScreenHeader(
 ) {
     Row(
         modifier = modifier
+            .reveal()
             .fillMaxWidth()
             .statusBarsPadding()
             .padding(horizontal = 20.dp)

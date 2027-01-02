@@ -6,6 +6,7 @@ import java.security.MessageDigest
 import java.util.zip.ZipOutputStream
 import java.util.zip.ZipEntry
 import java.util.zip.Deflater
+import app.handset.store.data.repo.InstalledAs
 import app.handset.store.data.remote.FdroidPage
 import app.handset.store.data.model.ApkPart
 import app.handset.store.data.remote.friendlyError
@@ -102,7 +103,10 @@ class ApkDownloadManager(
                 val id = ev.appId.ifBlank { pkgToAppId[ev.packageName].orEmpty() }
                 if (id.isNotBlank()) installWatchdogs.remove(id)?.cancel()
                 when (ev) {
-                    is InstallEvent.Success -> updateStateByEvent(ev.appId, ev.packageName, AppInstallProgress.Installed)
+                    is InstallEvent.Success -> {
+                        InstalledAs.learn(context, id, ev.packageName)
+                        updateStateByEvent(ev.appId, ev.packageName, AppInstallProgress.Installed)
+                    }
                     is InstallEvent.PendingUserAction -> {
                         if (ev.backgroundNotificationPosted) {
                             fallbackToReadyOrIdle(id)
@@ -167,6 +171,10 @@ class ApkDownloadManager(
 
     @Volatile
     var useRoot: Boolean = false
+
+    /** Package of the installer app the user picked instead of Android's own. */
+    @Volatile
+    var installerApp: String = ""
 
     fun findCachedApk(
         appId: String,
@@ -708,6 +716,7 @@ class ApkDownloadManager(
                     expectedPackage = effectivePackage,
                     useShizuku = useShizuku,
                     useRoot = useRoot,
+                    installerApp = installerApp,
                     appId = app.id,
                     appName = cleanName,
                     preferSystemUi = preferSystemUi,

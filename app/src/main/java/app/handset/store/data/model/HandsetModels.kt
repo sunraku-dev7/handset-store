@@ -267,7 +267,6 @@ data class HandsetOverlay(
     val fallbackSummary: String = "",
     val fallbackRepo: String = "",
     val fallbackUrl: String = "",
-    val fallbackIconUrl: String = "",
     val license: String = "FOSS",
     val permissionsNote: String = "",
 )
@@ -356,6 +355,9 @@ data class HandsetAppItem(
     val needs: String = "",
     /** The project's page as the catalog names it. */
     val page: String = "",
+    /** Found when the app was accepted. Apps that came with the store are in platforms.json instead. */
+    val onTv: Boolean = false,
+    val onPc: List<String> = emptyList(),
 ) {
     /** Followed from Google Play by this person. It is in their Radar and nowhere else in the store. */
     val isFromPlay: Boolean get() = id.startsWith("radar:play:")

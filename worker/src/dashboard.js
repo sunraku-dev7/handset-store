@@ -1,5 +1,6 @@
 // The owner dashboard. The page holds no data: everything is asked for with the owner key.
 import { LOGO } from "./logo.js";
+import { COLORS, PLACES } from "./prompts.js";
 import { page } from "./web.js";
 
 const body = `
@@ -139,6 +140,33 @@ input:focus, textarea:focus, select:focus {
 }
 textarea { min-height: 6.5rem; resize: vertical; }
 .muted { color: var(--muted); opacity: 1; font-size: 0.86rem; }
+.icon-field { display: flex; gap: 0.85rem; align-items: flex-start; margin-bottom: 0.85rem; }
+.icon-field > div { flex: 1; min-width: 0; }
+.icon-field .actions { margin-top: 0.5rem; align-items: center; }
+.icon-preview .logo, .icon-preview .letter { width: 56px; height: 56px; border-radius: 14px; }
+.editor { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 1.75rem; align-items: start; }
+.editor form > button { margin: 1rem 0.5rem 0 0; }
+.button-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0.5rem; margin-bottom: 1.25rem; }
+.button-row select, .button-row input:nth-of-type(2) { grid-column: 1 / -1; }
+.design > button { margin-bottom: 1rem; }
+.tick { display: flex; align-items: center; gap: 0.6rem; min-height: 44px; }
+.tick input { width: 20px; min-height: 20px; margin: 0; accent-color: var(--accent); }
+.prompt-picture { display: block; max-width: 100%; max-height: 180px; margin-top: 0.8rem; border-radius: 12px; }
+.preview { position: sticky; top: 5.5rem; }
+.phone { display: grid; place-items: center; min-height: 480px; padding: 1.5rem 1rem; border: 6px solid #2a2c33; border-radius: 34px; background: #08090b; }
+.pop { display: flex; flex-direction: column; align-items: center; gap: 0.5rem; width: 100%; padding: 1.1rem; border-radius: 26px; background: #17181c; color: #f4f4f5; text-align: center; overflow-wrap: anywhere; }
+.pop img { width: 100%; max-height: 240px; object-fit: contain; border-radius: 16px; }
+.pop small { color: #a1a1aa; }
+.pop b { font-size: 1.15rem; line-height: 1.25; }
+.pop p { margin: 0; color: #a1a1aa; font-size: 0.9rem; white-space: pre-wrap; }
+.pop-badge { display: grid; place-items: center; width: 48px; height: 48px; border-radius: 50%; }
+.pop-badge svg { width: 24px; }
+.pop-button, .pop-choice { width: 100%; padding: 0.65rem; border-radius: 99px; background: #2a2c33; font-size: 0.9rem; font-weight: 600; }
+.pop-choice { border-radius: 12px; }
+.pop-close { padding: 0.5rem; color: #a1a1aa; font-size: 0.9rem; }
+[hidden] { display: none !important; }
+@media (max-width: 900px) { .editor { grid-template-columns: minmax(0, 1fr); } .preview { position: static; max-width: 320px; margin: 0 auto; width: 100%; } }
+.stars { color: var(--accent); letter-spacing: 0.08em; }
 svg { width: 18px; height: 18px; flex: none; }
 
 .mark {
@@ -293,6 +321,7 @@ aside nav button[aria-current="page"] {
   border-bottom: 1px solid var(--line);
 }
 .topbar-inner {
+  width: 100%;
   max-width: 68rem;
   margin: 0 auto;
   padding: 1.15rem 2rem;
@@ -486,6 +515,15 @@ main {
 .results progress { display: block; width: 100%; height: 0.55rem; margin-top: 0.35rem; accent-color: var(--accent); border-radius: 99px; }
 .picture { display: block; max-width: 100%; max-height: 28rem; margin: 0.85rem 0 0; border-radius: 12px; }
 .shots { display: flex; gap: 0.6rem; overflow-x: auto; margin: 0.85rem 0 0; padding-bottom: 0.2rem; scroll-snap-type: x proximity; }
+.shots.edit { margin-top: 0; }
+.shots.edit:empty { display: none; }
+.shot { position: relative; flex: none; }
+.shot .icon-btn { position: absolute; top: 0.35rem; right: 0.35rem; width: 32px; min-height: 32px; border-radius: 99px; }
+.shots-field { margin-bottom: 0.85rem; }
+.shots-field .actions { margin: 0.5rem 0; }
+.checks { display: flex; flex-wrap: wrap; gap: 0.4rem 1.2rem; margin-bottom: 0.85rem; }
+.check { display: inline-flex; align-items: center; gap: 0.5rem; min-height: 42px; margin: 0; cursor: pointer; }
+.check input { width: 18px; height: 18px; margin: 0; accent-color: var(--accent); }
 .shots img { height: 10.5rem; max-width: none; border-radius: 12px; scroll-snap-align: start; border: 1px solid var(--line); }
 .actions {
   display: flex;
@@ -897,14 +935,16 @@ function ask(question) {
 }
 
 async function act(change, question) {
-  if (question && !(await ask(question))) return;
+  if (question && !(await ask(question))) return false;
   say("Saving...");
   try {
     await api("POST", "/admin/action", change);
     await load();
     say("Done");
+    return true;
   } catch (error) {
     say(error.message);
+    return false;
   }
 }
 
@@ -950,6 +990,177 @@ function choice(formNode, name, label, options, value) {
   return select;
 }
 
+// Shrinks a picture and keeps it on the server. Gives back its link.
+async function uploadPicture(file, longest) {
+  const picture = await createImageBitmap(file).catch(() => { throw new Error("That file isn't a PNG, JPEG or WebP picture"); });
+  const scale = Math.min(1, longest / Math.max(picture.width, picture.height));
+  const canvas = el("canvas", { width: Math.round(picture.width * scale), height: Math.round(picture.height * scale) });
+  canvas.getContext("2d").drawImage(picture, 0, 0, canvas.width, canvas.height);
+  // Safari has no WebP encoder and falls back to PNG here by itself.
+  const small = await new Promise((done) => canvas.toBlob(done, "image/webp", 0.88));
+  const response = await fetch("/admin/image", { method: "POST", headers: { authorization: "Bearer " + key }, body: small });
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(result.error || "The upload failed. Try again.");
+  return result.url;
+}
+
+const picturesIn = (transfer) => [...transfer.files].filter((file) => file.type.startsWith("image/"));
+const filePicker = (many, use) => {
+  const picker = el("input", { type: "file", accept: "image/png,image/jpeg,image/webp", multiple: many, hidden: true });
+  picker.onchange = () => { use([...picker.files]); picker.value = ""; };
+  return picker;
+};
+
+// What was copied last: pictures, or else the links in the copied text.
+async function copied() {
+  let items;
+  try {
+    items = await navigator.clipboard.read();
+  } catch {
+    throw new Error("The browser didn't allow it. Click here and press Ctrl+V instead.");
+  }
+  const files = [];
+  let links = [];
+  for (const item of items) {
+    const type = item.types.find((name) => name.startsWith("image/"));
+    if (type) files.push(await item.getType(type));
+    else if (item.types.includes("text/plain")) links = (await (await item.getType("text/plain")).text()).split(/\\s+/).filter((word) => word.startsWith("https://"));
+  }
+  if (!files.length && !links.length) throw new Error("Nothing to paste. Copy a picture first.");
+  return { files, links };
+}
+
+// An icon can be a link, a picked file, a pasted picture or one dropped here.
+function iconField(formNode, value, { name = "icon", label = "Icon (optional)", longest = 512, changed = () => {} } = {}) {
+  const input = el("input", { name, value, type: "text", inputMode: "url", placeholder: "Paste a link or a picture" });
+  const preview = el("span", { className: "icon-preview" });
+  const note = el("span", { className: "muted", role: "status", textContent: "PNG, JPEG or WebP" });
+  const show = () => preview.replaceChildren(logo({ name: formNode.elements?.name?.value || (name === "icon" ? "" : "+"), icon: input.value.trim() }));
+  const upload = async ([file]) => {
+    if (!file) return;
+    note.textContent = "Uploading...";
+    try {
+      input.value = await uploadPicture(file, longest);
+      note.textContent = "Uploaded. Save to keep it.";
+      show();
+      changed();
+    } catch (error) {
+      note.textContent = error.message;
+    }
+  };
+  const paste = async () => {
+    try {
+      const { files, links } = await copied();
+      if (files.length) return upload(files);
+      input.value = links[0];
+      note.textContent = "Link pasted. Save to keep it.";
+      show();
+      changed();
+    } catch (error) {
+      note.textContent = error.message;
+      input.focus();
+    }
+  };
+  const picker = filePicker(false, upload);
+  input.onchange = () => { show(); changed(); };
+  const box = el("div", { className: "icon-field" },
+    preview,
+    el("div", {}, input, el("div", { className: "actions" },
+      el("button", { type: "button", textContent: "Paste picture", onclick: paste }),
+      el("button", { type: "button", textContent: "Upload", onclick: () => picker.click() }), note)),
+    picker);
+  box.onpaste = (event) => {
+    const files = picturesIn(event.clipboardData);
+    // Elsewhere in the form a pasted picture becomes a screenshot.
+    if (files.length) { event.preventDefault(); event.stopPropagation(); upload(files); }
+  };
+  box.ondragover = (event) => event.preventDefault();
+  box.ondrop = (event) => { if (event.dataTransfer.files.length) { event.preventDefault(); upload([...event.dataTransfer.files]); } };
+  formNode.append(el("label", { htmlFor: "" }, label), box);
+  input.setAttribute("aria-label", name === "icon" ? "Icon link" : "Picture link");
+  show();
+  return Object.assign(input, { refresh: show });
+}
+
+const MOST_SHOTS = 6;
+
+// Screenshots as pictures. Each can be pasted, dropped, uploaded or added by its link.
+function shotsField(formNode, start) {
+  let list = start;
+  const value = el("input", { type: "hidden", name: "screenshots" });
+  const strip = el("div", { className: "shots edit" });
+  const note = el("span", { className: "muted", role: "status" });
+  const show = () => {
+    value.value = list.join("\\n");
+    strip.replaceChildren(...list.map((src, i) => {
+      const remove = el("button", { type: "button", className: "icon-btn", onclick: () => set(list.filter((other) => other !== src)) }, icon(ICONS.close));
+      remove.setAttribute("aria-label", "Remove screenshot " + (i + 1));
+      return el("div", { className: "shot" }, el("img", { src, alt: "Screenshot " + (i + 1) }), remove);
+    }));
+    note.textContent = list.length ? list.length + " of " + MOST_SHOTS : "Copy a screenshot, then press Ctrl+V anywhere in this form";
+  };
+  const set = (next) => { list = [...new Set(next)].slice(0, MOST_SHOTS); show(); };
+  const upload = async (files) => {
+    const room = MOST_SHOTS - list.length;
+    if (room <= 0) { note.textContent = "That's all " + MOST_SHOTS + ". Remove one first."; return; }
+    for (const [i, file] of files.slice(0, room).entries()) {
+      note.textContent = "Uploading " + (i + 1) + " of " + Math.min(files.length, room) + "...";
+      try {
+        set([...list, await uploadPicture(file, 1600)]);
+      } catch (error) {
+        note.textContent = error.message;
+        return;
+      }
+    }
+  };
+  const paste = async () => {
+    try {
+      const { files, links } = await copied();
+      if (files.length) await upload(files);
+      else set([...list, ...links]);
+    } catch (error) {
+      note.textContent = error.message;
+    }
+  };
+  const picker = filePicker(true, upload);
+  const link = el("input", { type: "url", placeholder: "Or paste a picture's link and press Enter" });
+  link.setAttribute("aria-label", "Screenshot link");
+  const addLink = () => { if (link.value.startsWith("https://")) set([...list, ...link.value.trim().split(/\\s+/)]); link.value = ""; };
+  link.onkeydown = (event) => { if (event.key === "Enter") { event.preventDefault(); addLink(); } };
+  link.onchange = addLink;
+  formNode.append(el("label", { htmlFor: "" }, "Screenshots (optional)"), el("div", { className: "shots-field" }, value, strip,
+    el("div", { className: "actions" },
+      el("button", { type: "button", textContent: "Paste picture", onclick: paste }),
+      el("button", { type: "button", textContent: "Upload", onclick: () => picker.click() }), note),
+    link, picker));
+  formNode.addEventListener("paste", (event) => {
+    const files = picturesIn(event.clipboardData);
+    if (files.length) { event.preventDefault(); upload(files); }
+  });
+  formNode.addEventListener("dragover", (event) => event.preventDefault());
+  formNode.addEventListener("drop", (event) => {
+    const files = event.defaultPrevented ? [] : picturesIn(event.dataTransfer);
+    if (files.length) { event.preventDefault(); upload(files); }
+  });
+  show();
+  return { set };
+}
+
+const SYSTEM_NAMES = { windows: "Windows", mac: "Mac", linux: "Linux" };
+const pcOf = (app) => JSON.parse(app.pc || "[]");
+const planName = (plan) => data.plans.find((item) => item.key === plan)?.name ?? plan;
+
+// What the store found out by itself. Changing it here keeps the change.
+function factFields(formNode, app) {
+  const box = (name, words, checked) => el("label", { className: "check" }, el("input", { type: "checkbox", name, checked }), words);
+  formNode.append(
+    el("label", { htmlFor: "" }, "Also runs on"),
+    el("div", { className: "checks" }, box("tv", "TV", !!app.tv), ...Object.entries(SYSTEM_NAMES).map(([system, words]) => box(system, words, pcOf(app).includes(system)))),
+  );
+  choice(formNode, "plan", "Paid plan it replaces (shows the amount saved)", [["", "None"], ...data.plans.map(({ key, name }) => [key, name])], app.plan || "");
+}
+const withFacts = (values) => ({ ...values, pc: Object.keys(SYSTEM_NAMES).filter((system) => values[system]) });
+
 function form(label, fill, submit) {
   const node = el("form");
   fill(node);
@@ -966,10 +1177,11 @@ function appForm(label, app, submit, withLink) {
     nameInput.required = true;
     const pkgInput = field(node, "packageName", "Package name, such as org.example.app (optional)", app.package_name);
     const descInput = field(node, "description", "Description", app.description, "textarea");
-    const iconInput = field(node, "icon", "Icon link (optional)", app.icon || "", "input", "url");
-    let shotList = "";
-    try { shotList = JSON.parse(app.screenshots || "[]").join("\\n"); } catch {}
-    const shotsInput = field(node, "screenshots", "Screenshots, one link per line (optional)", shotList, "textarea");
+    const iconInput = iconField(node, app.icon || "");
+    let shotList = [];
+    try { shotList = JSON.parse(app.screenshots || "[]"); } catch {}
+    const shots = shotsField(node, shotList);
+    if (!withLink) factFields(node, app);
     const categories = app.category && !CATEGORIES.includes(app.category.toLowerCase()) ? [...CATEGORIES, app.category.toLowerCase()] : CATEGORIES;
     choice(node, "category", "Category", categories.map((name) => [name, name[0].toUpperCase() + name.slice(1)]), (app.category || "utility").toLowerCase());
     const fetchBtn = el("button", { type: "button", textContent: "Fetch details & screenshots" });
@@ -987,8 +1199,8 @@ function appForm(label, app, submit, withLink) {
         // The owner's face is what older versions sent when they found no icon.
         const old = iconInput.value.trim();
         const face = old.includes("avatars.githubusercontent.com") || (old.startsWith("https://github.com/") && old.split("/").length === 4);
-        if (p.icon && (!old || face)) iconInput.value = p.icon;
-        if (Array.isArray(p.screenshots) && p.screenshots.length) shotsInput.value = p.screenshots.join("\\n");
+        if (p.icon && (!old || face)) { iconInput.value = p.icon; iconInput.refresh(); }
+        if (Array.isArray(p.screenshots) && p.screenshots.length) shots.set(p.screenshots);
         say(p.screenshots && p.screenshots.length ? "Fetched " + p.screenshots.length + " screenshots" : "Details loaded (no screenshots found on host)");
       } catch (error) {
         say(error.message);
@@ -1017,6 +1229,9 @@ function requestCard(app) {
       chip(app.category),
       chip(plural(app.votes, "vote"), app.votes ? "blue" : ""),
       app.reports ? chip(plural(app.reports, "report"), "bad") : null,
+      app.tv ? chip("TV", "blue") : null,
+      pcOf(app).length ? chip(pcOf(app).map((system) => SYSTEM_NAMES[system]).join(", "), "blue") : null,
+      app.plan ? chip("Saves " + planName(app.plan), "ok") : null,
       chip(day(app.created_at)),
     ),
     app.description ? el("p", { className: "text", textContent: app.description }) : null,
@@ -1031,11 +1246,12 @@ function requestCard(app) {
               button("Delete", { action: "comment.delete", id: comment.id }, "Delete this comment?"))),
         )
       : null,
-    fold("Edit details", appForm("Save", app, (values) => act({ action: "request.edit", id, ...values }))),
+    fold("Edit details", appForm("Save", app, (values) => act({ action: "request.edit", id, ...withFacts(values) }))),
     actions(
       app.status !== "approved" ? button("Accept", { action: "request.approve", id }, "", "main") : null,
       app.status === "pending" ? button("Turn down", { action: "request.reject", id }) : null,
       app.status !== "pending" ? button("Back to waiting", { action: "request.reopen", id }) : null,
+      button("Check again", { action: "request.read", id }),
       app.reports ? button("Clear reports", { action: "request.clearReports", id }) : null,
       el("span", { className: "spacer" }),
       app.status !== "blocked" ? button("Block", { action: "request.block", id }, "Block " + app.name + "? Nobody can suggest it again.") : null,
@@ -1058,6 +1274,28 @@ function postText(bodyText) {
   const rest = bodyText.slice(done).trim();
   if (rest) nodes.push(el("p", { className: "text", textContent: rest }));
   return nodes;
+}
+
+const stars = (number) => el("span", { className: "stars", role: "img", ariaLabel: plural(number, "star"), textContent: "★".repeat(number) + "☆".repeat(5 - number) });
+
+function reviewCard(review) {
+  const id = review.id;
+  const hidden = review.status !== "shown";
+  return card(
+    heading(letter(review.author), review.app_id, el("div", { className: "muted", textContent: (review.author || "No account") + " · " + day(review.created_at) }), stars(review.stars)),
+    chips(
+      hidden ? chip("Hidden", "bad") : review.reports >= 3 ? chip("Hidden by reports", "bad") : null,
+      review.reports ? chip(plural(review.reports, "report"), "warn") : null,
+      review.version ? chip("v" + review.version) : null,
+    ),
+    review.body ? el("p", { className: "text", textContent: review.body }) : null,
+    review.reply ? el("p", { className: "text muted", textContent: "Developer: " + review.reply }) : null,
+    actions(
+      hidden || review.reports ? button(hidden ? "Show again" : "Keep and clear reports", { action: "review.show", id }, "", "main") : null,
+      hidden ? null : button("Hide", { action: "review.hide", id }, "Hide this review from every phone?"),
+      button("Delete", { action: "review.delete", id }, "Delete this review?"),
+    ),
+  );
 }
 
 const POST = { pending: ["Waiting", "warn"], approved: ["Published", "ok"], rejected: ["Not published", ""] };
@@ -1212,32 +1450,160 @@ function chatsView() {
 setInterval(() => { if (data && tab === "chats" && !document.hidden) newChats().catch(() => {}); }, 10000);
 
 const KINDS = { announcement: "Announcement", poll: "Poll", feedback: "Ask for feedback" };
-const PLACES = { normal: "Devs messages, no pop-up, people can reply", important: "Pop up on screens (important)" };
+const WHERE = { important: "Pop up on screens", normal: "No pop-up: Devs messages, or behind the bell for a poll" };
+const LAYOUTS = { badge: "Words only", top: "Picture on top, words under it", picture: "Only the picture and buttons" };
+const PLACES = ${JSON.stringify(PLACES)};
+const COLORS = ${JSON.stringify(COLORS)};
+// The colours of the app's cards (Tokens.kt), with black or white words on them.
+const PAINT = { money: ["#1fd86b", "#141414"], give: ["#e3205b", "#fff"], share: ["#1cc4f7", "#141414"], clean: ["#ff7d1f", "#141414"], screen: ["#1463ff", "#fff"], fresh: ["#ffcc1a", "#141414"], plain: ["#17cdb6", "#141414"] };
 
-function newPrompt() {
-  let choices;
-  const node = form("Send to all phones", (formNode) => {
-    const kind = choice(formNode, "type", "Kind", Object.entries(KINDS));
-    field(formNode, "title", "Title").required = true;
-    field(formNode, "body", "Message", "", "textarea");
-    choices = field(formNode, "options", "Poll choices, one per line", "", "textarea").parentNode;
-    choices.hidden = true;
-    // Asking for feedback always pops up, so it has no place to choose.
-    const place = choice(formNode, "priority", "Where it shows", Object.entries(PLACES)).parentNode;
-    kind.onchange = () => {
-      choices.hidden = kind.value !== "poll";
-      place.hidden = kind.value === "feedback";
+// The announcement being changed, or null for a new one.
+let editing = null;
+const appWords = (id) => ((apps || []).find((app) => app.id === id)?.name || id) + " (" + id + ")";
+const appIn = (words) => (words.match(/\\(([^()]+)\\)\\s*$/) || [0, words.trim()])[1];
+// Older ones have one button with a web link.
+const buttonsOf = (prompt) => prompt.buttons?.length ? prompt.buttons : prompt.ctaUrl ? [{ label: prompt.ctaLabel || "Open", to: prompt.ctaUrl }] : [];
+
+// One button: its words, and where it leads.
+function buttonRow(start, changed, remove) {
+  const words = el("input", { value: start.label, maxLength: 40, placeholder: "Words on the button" });
+  words.setAttribute("aria-label", "Words on the button");
+  const where = el("select", {},
+    el("option", { value: "", textContent: "Where does it lead?" }),
+    el("optgroup", { label: "In the app" }, ...Object.entries(PLACES).map(([name, title]) => el("option", { value: "place:" + name, textContent: title }))),
+    el("optgroup", { label: "Somewhere else" },
+      el("option", { value: "app", textContent: "An app's page..." }),
+      el("option", { value: "web", textContent: "A web page..." }),
+      el("option", { value: "close", textContent: "Nowhere, just close" })));
+  where.setAttribute("aria-label", "Where the button leads");
+  const more = el("input", { hidden: true });
+  const [isApp, isWeb] = [start.to.startsWith("app:"), start.to.startsWith("https://")];
+  where.value = isApp ? "app" : isWeb ? "web" : start.to;
+  more.value = isApp ? appWords(start.to.slice(4)) : isWeb ? start.to : "";
+  const show = () => {
+    more.hidden = where.value !== "app" && where.value !== "web";
+    more.placeholder = where.value === "app" ? "Type the app's name" : "https://";
+    more.setAttribute("aria-label", where.value === "app" ? "App" : "Web link");
+    if (where.value === "app") { more.setAttribute("list", "all-apps"); fillApps(); } else more.removeAttribute("list");
+  };
+  where.onchange = () => { more.value = ""; show(); changed(); };
+  show();
+  const row = el("div", { className: "button-row" }, words, el("button", { type: "button", className: "danger", textContent: "Remove", onclick: remove }), where, more);
+  row.read = () => ({
+    label: words.value.trim(),
+    to: where.value === "app" ? (more.value.trim() ? "app:" + appIn(more.value) : "") : where.value === "web" ? more.value.trim() : where.value,
+  });
+  return row;
+}
+
+// The store list, for choosing an app by name.
+async function fillApps() {
+  if (!apps) await loadApps();
+  $("all-apps")?.replaceChildren(...(apps || []).map((app) => el("option", { value: app.name + " (" + app.id + ")" })));
+}
+
+// Roughly what a phone shows.
+function phonePreview(prompt) {
+  const [paint, ink] = PAINT[prompt.color] || ["var(--accent)", "#fff"];
+  const look = "background:" + paint + ";color:" + ink;
+  const poll = prompt.type === "poll";
+  const pictured = prompt.picture && prompt.layout !== "badge";
+  const only = pictured && prompt.layout === "picture";
+  const close = prompt.closeLabel || (poll || prompt.buttons.length ? "Not now" : "Got it");
+  const main = prompt.buttons.filter((button) => button.label);
+  return el("div", { className: "phone" }, el("div", { className: "pop" },
+    pictured ? el("img", { src: prompt.picture, alt: "" }) : el("span", { className: "pop-badge", style: look }, icon(sections.prompts.icon)),
+    only ? null : el("small", { textContent: prompt.label || (poll ? "Poll" : "Announcement") }),
+    only ? null : el("b", { textContent: prompt.title || "Title" }),
+    only || !prompt.body ? null : el("p", { textContent: prompt.body }),
+    poll ? prompt.options.map((option) => el("span", { className: "pop-choice", textContent: option })) : null,
+    poll ? el("span", { className: "pop-button", style: look, textContent: "Send vote" }) : null,
+    main.map((button, i) => el("span", { className: "pop-button", style: i || poll ? "" : look, textContent: button.label })),
+    main.length || poll ? (main.some((button) => button.to === "close") ? null : el("span", { className: "pop-close", textContent: close }))
+      : el("span", { className: "pop-button", style: look, textContent: close })));
+}
+
+function promptForm() {
+  const start = editing || { type: "announcement", priority: "important", options: [], layout: "badge", repeat: "" };
+  const rows = el("div");
+  const preview = el("div", { className: "preview" });
+  let node;
+  const read = () => {
+    const values = Object.fromEntries(new FormData(node));
+    return {
+      ...values,
+      title: values.title.trim(),
+      picture: values.picture.trim(),
+      options: values.options.split("\\n").map((line) => line.trim()).filter(Boolean),
+      buttons: [...rows.children].map((row) => row.read()),
+      newcomers: values.newcomers === "on",
+      paused: values.paused === "on",
+      ctaLabel: "",
+      ctaUrl: "",
     };
-    field(formNode, "expiresAt", "Last day it shows (leave empty to keep it up)", "", "input", "date");
-    const extra = el("div");
-    field(extra, "ctaLabel", "Button words");
-    field(extra, "ctaUrl", "Button link, starting with https://", "", "input", "url");
-    formNode.append(fold("Add a button", extra));
-  }, (values) => savePrompts(
-    [...data.prompts, { ...values, options: values.options.split("\\n").map((line) => line.trim()).filter(Boolean) }],
-    "Send \\"" + values.title + "\\" to every phone?",
-  ));
-  return panel("New announcement", node);
+  };
+  const changed = () => {
+    const now = read();
+    const feedback = now.type === "feedback";
+    node.elements.options.parentNode.hidden = now.type !== "poll";
+    // Asking for feedback has a window of its own, and always pops up.
+    node.elements.priority.parentNode.hidden = feedback;
+    for (const part of node.querySelectorAll(".design")) part.hidden = feedback;
+    preview.hidden = feedback || now.priority !== "important";
+    add.hidden = rows.children.length >= 3;
+    preview.replaceChildren(phonePreview(now));
+  };
+  const addRow = (button) => {
+    const row = buttonRow(button, () => changed(), () => { row.remove(); changed(); });
+    rows.append(row);
+  };
+  const add = el("button", { type: "button", textContent: "Add a button", onclick: () => { addRow({ label: "", to: "" }); changed(); } });
+  const tick = (to, name, label, on) => {
+    to.append(el("label", { className: "tick" }, el("input", { type: "checkbox", name, checked: Boolean(on) }), label));
+  };
+  node = form(editing ? "Save changes" : "Save and send", (to) => {
+    choice(to, "type", "Kind", Object.entries(KINDS), start.type);
+    choice(to, "priority", "Where it shows", Object.entries(WHERE), start.priority);
+    Object.assign(field(to, "title", "Title", start.title || ""), { required: true, maxLength: 120 });
+    field(to, "body", "Message", start.body || "", "textarea").maxLength = 1000;
+    field(to, "options", "Poll choices, one per line", start.options.join("\\n"), "textarea");
+
+    const looks = el("div", { className: "design" }, el("h2", { textContent: "Look" }));
+    iconField(looks, start.picture || "", { name: "picture", label: "Picture (optional)", longest: 1200, changed: () => {
+      // A picture that was just added is meant to be seen.
+      if (node.elements.picture.value && node.elements.layout.value === "badge") node.elements.layout.value = "top";
+      changed();
+    } });
+    choice(looks, "layout", "Layout", Object.entries(LAYOUTS), start.layout);
+    choice(looks, "color", "Colour", [["", "The app's own"], ...Object.entries(COLORS)], start.color);
+    field(looks, "label", "Small words above the title (empty: Announcement)", start.label || "").maxLength = 30;
+
+    buttonsOf(start).forEach(addRow);
+    const pressed = el("div", { className: "design" }, el("h2", { textContent: "Buttons" }), rows, add);
+    field(pressed, "closeLabel", "Words on the close button (empty: Not now, or Got it)", start.closeLabel || "").maxLength = 30;
+
+    const when = el("div");
+    field(when, "startsAt", "First day (empty: now)", start.startsAt || "", "input", "date");
+    field(when, "expiresAt", "Last day (empty: no end)", start.expiresAt || "", "input", "date");
+    choice(when, "repeat", "How often", [["", "Once"], ["daily", "Once a day, until a button is pressed"]], start.repeat);
+    Object.assign(field(when, "minLaunches", "From which opening of the app (never before the third)", start.minLaunches || 3, "input", "number"), { min: 3, max: 1000 });
+    choice(when, "minVersionCode", "Who gets it", [["0", "Every version that can show it"], ["14", "Only 2.0.5 and newer"]], String(start.minVersionCode || 0));
+    tick(when, "newcomers", "Also show it to people who install Handset later", start.newcomers);
+    tick(when, "paused", "Keep it as a draft that nobody sees", start.paused);
+    to.append(el("datalist", { id: "all-apps" }), looks, pressed, fold("When, and who gets it", when));
+  }, () => {
+    const values = { ...editing, ...read() };
+    const question = values.paused ? "" : editing ? "Save the changes to \\"" + values.title + "\\"?" : "Send \\"" + values.title + "\\" to phones?";
+    const list = editing ? data.prompts.map((other) => (other.id === editing.id ? values : other)) : [...data.prompts, values];
+    return savePrompts(list, question).then((saved) => { if (saved && editing) { editing = null; draw(); } });
+  });
+  node.addEventListener("input", changed);
+  node.addEventListener("change", changed);
+  if (editing) node.append(el("button", { type: "button", textContent: "Cancel", onclick: () => { editing = null; draw(); } }));
+  changed();
+  const box = panel(editing ? "Change: " + editing.title : "New announcement", el("div", { className: "editor" }, node, preview));
+  box.open = Boolean(editing);
+  return box;
 }
 
 // Each choice of a poll with how many picked it.
@@ -1270,14 +1636,24 @@ const today = () => new Date().toLocaleDateString("sv");
 const promptCard = (prompt) => card(
   heading(null, prompt.title, null, chip(KINDS[prompt.type] || prompt.type, "blue")),
   chips(
-    prompt.type === "feedback" || prompt.priority === "important" ? chip("Pops up", "warn") : chip(prompt.type === "poll" ? "Behind the bell" : "Devs messages"),
-    prompt.createdAt ? chip("Sent " + prompt.createdAt) : null,
+    prompt.paused ? chip("Draft, nobody sees it", "warn") : prompt.startsAt > today() ? chip("Starts " + prompt.startsAt, "blue") : null,
+    prompt.type === "feedback" || prompt.priority === "important" ? chip(prompt.repeat ? "Pops up every day" : "Pops up", "warn") : chip(prompt.type === "poll" ? "Behind the bell" : "Devs messages"),
+    prompt.createdAt && !prompt.paused ? chip("Sent " + prompt.createdAt) : null,
     prompt.expiresAt ? chip(prompt.expiresAt < today() ? "Ended " + prompt.expiresAt : "Until " + prompt.expiresAt, prompt.expiresAt < today() ? "warn" : "") : null,
   ),
   prompt.body ? el("p", { className: "text", textContent: prompt.body }) : null,
+  prompt.picture ? el("img", { className: "prompt-picture", src: prompt.picture, alt: "", loading: "lazy" }) : null,
   prompt.type === "poll" ? results(prompt) : null,
+  buttonsOf(prompt).length ? chips(buttonsOf(prompt).map(({ label, to }) => chip(label + ": " + (PLACES[to.replace("place:", "")] || (to.startsWith("app:") ? appWords(to.slice(4)) : to === "close" ? "closes" : to))))) : null,
   lastDay(prompt),
-  actions(el("button", {
+  actions(
+    el("button", { type: "button", textContent: "Edit", onclick: () => { editing = prompt; draw(); scrollTo({ top: 0, behavior: "smooth" }); } }),
+    el("button", { type: "button", textContent: prompt.paused ? "Send it now" : "Stop showing it", onclick: () => savePrompts(
+      data.prompts.map((other) => (other.id === prompt.id ? { ...other, paused: !prompt.paused } : other)), prompt.paused ? "Send " + prompt.title + " to phones?" : "") }),
+    // A new id, so phones that have seen it take it for a new one. A poll keeps its votes instead.
+    prompt.type === "poll" || prompt.paused ? null : el("button", { type: "button", textContent: "Show again to everyone", onclick: () => savePrompts(
+      [...data.prompts.filter((other) => other.id !== prompt.id), { ...prompt, id: "" }], "Show " + prompt.title + " again to everyone who has seen it?") }),
+    el("button", {
     type: "button",
     textContent: "Remove",
     className: "danger",
@@ -1434,7 +1810,7 @@ const sections = {
   },
   broken: {
     group: "Review", name: "Broken apps", short: "Broken", icon: "M12 4l9 16H3zM12 10v4M12 17v.5",
-    note: "Apps phones could not download or install. Clear one after you have fixed it.",
+    note: "Apps phones could not download or install. Fixed gives points to people who reported it while signed in.",
     badge: () => brokenApps().length,
     view: () => listOf(brokenApps(), ({ id, reports }) => card(
       heading(null, id, null, chip(plural(reports.length, "report"), "bad")),
@@ -1444,7 +1820,9 @@ const sections = {
           el("span", { className: "report-meta", textContent: [r.device_model, r.android_sdk ? "SDK " + r.android_sdk : "", r.app_version ? "v" + r.app_version : "", day(r.created_at)].filter(Boolean).join(" · ") }),
         )),
       ),
-      actions(button("Clear reports", { action: "broken.clear", id }, "Clear the reports for " + id + "?")),
+      actions(
+        button("Fixed, thank them", { action: "broken.fixed", id }, "", "main"),
+        button("Clear reports", { action: "broken.clear", id }, "Remove the reports for " + id + " without thanking anyone?")),
     ), "No app has been reported."),
   },
   posts: {
@@ -1455,6 +1833,38 @@ const sections = {
     of: (p, show) => p.status === show,
     items: () => data.posts,
     view: (shown) => listOf(shown, postCard, "Nothing here."),
+  },
+  reviews: {
+    group: "Review", name: "Reviews", short: "Reviews", icon: "M12 3.5l2.6 5.4 5.9.8-4.3 4.1 1 5.9-5.2-2.8-5.2 2.8 1-5.9L3.5 9.7l5.9-.8z",
+    note: "Reviews show up on phones by themselves. Three reports from different networks hide one until you decide.",
+    badge: () => count(data.reviews, (r) => r.status === "shown" && r.reports > 0),
+    filters: [["all", "All"], ["reported", "Reported"], ["hidden", "Hidden"]],
+    of: (r, show) => show === "all" || (show === "hidden" ? r.status !== "shown" : r.status === "shown" && r.reports > 0),
+    items: () => data.reviews,
+    view: (shown) => [
+      panel("This week's goal: " + plural(data.goal.target, "review"), form("Save", (node) => {
+        const input = field(node, "target", "Reviews to reach together each week", data.goal.target, "input", "number");
+        input.min = 1;
+        input.required = true;
+      }, (values) => act({ action: "goal.save", ...values }))),
+      ...listOf(shown, reviewCard, "No reviews here."),
+    ],
+  },
+  developers: {
+    group: "People", name: "Developers", short: "Developers", icon: "M8 7l-5 5 5 5M16 7l5 5-5 5M14 4l-4 16",
+    note: "Accounts that proved they make an app, by putting a code in their project.",
+    view: () => [...data.edits.filter(matches).map((edit) => {
+      const now = JSON.parse(edit.details);
+      return card(
+        heading(logo(now), now.name, el("span", { className: "muted", textContent: "Page changed by " + (edit.author || "a deleted account") + ", " + day(edit.updated_at) })),
+        el("p", { className: "text", textContent: now.description }),
+        now.screenshots.length ? el("div", { className: "shots" }, now.screenshots.map((src) => el("img", { src, alt: "Screenshot", loading: "lazy" }))) : null,
+        actions(button("Undo changes", { action: "edit.delete", id: edit.app_id }, "Remove the developer's changes from " + now.name + "?")),
+      );
+    }), ...listOf(data.claims, (c) => card(
+      heading(letter(c.author), c.name, el("a", { className: "muted", href: c.url, textContent: c.url.replace("https://", ""), target: "_blank", rel: "noopener noreferrer" }), chip(c.verified_at ? "Confirmed" : "Not confirmed", c.verified_at ? "ok" : "warn")),
+      chips(chip("by " + c.author)),
+    ), "No developers yet.")],
   },
   users: {
     group: "People", name: "Accounts", short: "Accounts", icon: "M12 12a4 4 0 100-8 4 4 0 000 8zM4 21a8 8 0 0116 0",
@@ -1482,7 +1892,7 @@ const sections = {
   prompts: {
     group: "Store", name: "Announcements", short: "Notices", icon: "M4 10v4h3l8 5V5l-8 5zM18 9a4 4 0 010 6",
     note: "Messages, pop-ups and polls sent to every phone.",
-    view: () => [newPrompt(), ...listOf([...data.prompts].reverse(), promptCard, "Nothing is being shown.")],
+    view: () => [promptForm(), ...listOf([...data.prompts].reverse(), promptCard, "Nothing is being shown.")],
   },
   hidden: {
     group: "Store", name: "Hidden apps", short: "Hidden", icon: "M3 3l18 18M10.6 6.2A9 9 0 0121 12a13 13 0 01-2.4 3M6.5 7.5A13 13 0 003 12a9 9 0 0012.5 5",

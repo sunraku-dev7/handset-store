@@ -13,8 +13,10 @@ import app.handset.store.data.model.HandsetAppItem
 import app.handset.store.data.model.TrustTier
 import java.security.MessageDigest
 import app.handset.store.data.repo.TrustBook
+import app.handset.store.data.repo.builderName
 import app.handset.store.data.repo.sourceName
 import app.handset.store.data.repo.updateSource
+import app.handset.store.data.repo.withPatch
 import java.util.Locale
 
 data class InstalledAppMatch(
@@ -320,6 +322,18 @@ object DeviceScannerEngine {
         context.packageManager.getApplicationInfo(packageName, 0).flags and ApplicationInfo.FLAG_SYSTEM != 0
     }.getOrDefault(false)
 
+    /** Apps with an icon that were on the phone when it was sold. */
+    fun cameWith(context: Context): List<String> = runCatching {
+        context.packageManager.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
+            .map { it.activityInfo.applicationInfo }
+            .filter { it.flags and ApplicationInfo.FLAG_SYSTEM != 0 }
+            .map { it.packageName }.distinct()
+    }.getOrDefault(emptyList())
+
+    /** Whether this app came from a file or a tool, and not from an app store or with the phone. */
+    fun isFromFile(context: Context, packageName: String): Boolean =
+        !isBuiltIn(context, packageName) && getInstallerPkg(context.packageManager, packageName) !in STOCK_STORE_INSTALLERS
+
     /** Packages the store lists a patched build of, while the phone has the app as its maker released it. */
     fun originalsOnPhone(context: Context, catalogApps: List<HandsetAppItem>, trust: TrustBook): Set<String> {
         val pm = context.packageManager
@@ -365,19 +379,27 @@ object DeviceScannerEngine {
         heldUpdates: Map<String, String> = emptyMap(),
         sources: Map<String, String> = emptyMap(),
         trust: TrustBook = TrustBook(),
+        originals: Set<String> = originalsOnPhone(context, catalogApps, trust),
     ): List<InstalledAppMatch> {
         val pm = context.packageManager
         val allInfos = getInstalledPackagesInfo(context)
             .filter { it.applicationInfo?.enabled != false }
             .associateBy { it.packageName }
 
-        val originals = originalsOnPhone(context, catalogApps, trust)
-        val mine = catalogApps.filter { item ->
+        val listed = catalogApps.filter { item ->
             item.packageName in allInfos && !(item.trustTier == TrustTier.UNOFFICIAL && item.packageName in originals)
         }
+        val keys = listed.mapTo(HashSet()) { it.packageName }.associateWith { SignatureVerifier.onPhone(context, it) }
+        // The maker on the app's page can be another one than the maker of the copy, and only the key tells.
+        val moved = HashSet<String>()
+        val mine = listed.map { item ->
+            val phone = keys.getValue(item.packageName)
+            if (item.patchChoices.size < 2 || trust.fits(item, phone) != false) return@map item
+            item.patchChoices.map(item::withPatch).firstOrNull { it.packageName == item.packageName && trust.fits(it, phone) == true }
+                ?.also { moved += it.id } ?: item
+        }
         val builds = mine.groupBy { it.packageName }
-        val keys = builds.mapValues { (pkg, _) -> SignatureVerifier.onPhone(context, pkg) }
-        fun newest(item: HandsetAppItem) = latestVersions[item.id]?.ifBlank { item.version } ?: item.version
+        fun newest(item: HandsetAppItem) = latestVersions[item.id]?.takeIf { it.isNotBlank() && item.id !in moved } ?: item.version
         val source = builds.mapValues { (pkg, same) ->
             val phone = keys.getValue(pkg)
             // A project the person follows was chosen by them, so it goes before the catalog where nothing else decides.
@@ -391,9 +413,15 @@ object DeviceScannerEngine {
             val followed = item.id.startsWith("radar:")
             // One row for each app on the phone. What the person follows keeps its own.
             if (item !== row && !followed) return@mapNotNull null
-            val rawLatest = newest(item)
-            val (newer, pendingBuild) = computeUpdateState(rawLatest, installed)
-            val rawHasUpdate = newer && item === row && (picked != null || replacement(listOf(item), installed, ::newest) != null)
+            val (newer, pendingBuild) = computeUpdateState(newest(item), installed)
+            val own = newer && item === row && (picked != null || replacement(listOf(item), installed, ::newest) != null)
+            val other = if (own || pendingBuild || item !== row) {
+                null
+            } else {
+                newerMaker(if (picked != null) listOf(picked) else same, item.packageName, installed) { trust.fits(it, keys.getValue(item.packageName)) }
+            }
+            val rawLatest = other?.version ?: newest(item)
+            val rawHasUpdate = own || other != null
             val satisfiedTag = satisfiedUpdates[item.packageName]
             val alreadySatisfied = !satisfiedTag.isNullOrBlank() &&
                 satisfiedTag.trim().removePrefix("v").removePrefix("V")
@@ -401,19 +429,20 @@ object DeviceScannerEngine {
             val held = isHeld(heldUpdates[item.packageName], rawLatest)
             val mayInstallOver = trust.fits(item, keys.getValue(item.packageName)) == true || sources[item.packageName] == item.id
             val otherStore = when {
+                other != null -> builderName(other)
                 picked != null && item !== picked -> sourceName(picked)
                 (newer || picked == null) && !mayInstallOver -> otherStore(getInstallerPkg(pm, item.packageName), item.downloadUrl)
                 else -> ""
             }
             InstalledAppMatch(
-                app = item,
+                app = other ?: item,
                 installedVersion = installed.ifBlank { "installed" },
                 latestVersion = if (pendingBuild) "Building" else rawLatest,
                 hasUpdate = rawHasUpdate && !alreadySatisfied && !held,
                 isPendingBuild = pendingBuild,
                 heldBack = rawHasUpdate && !alreadySatisfied && held,
                 updatedBy = otherStore,
-                otherKey = picked == null,
+                otherKey = picked == null || other != null,
             )
         }
     }
@@ -428,6 +457,19 @@ object DeviceScannerEngine {
             it.trustTier != TrustTier.UNOFFICIAL && dated.containsMatchIn(latest) == dated.containsMatchIn(installed) &&
                 computeUpdateState(latest, installed).first
         }
+
+    /**
+     * A newer build by another maker, for a patched copy whose own maker stopped or is unknown. The store's usual pick
+     * comes first. Only builds with another key count: where the key fits, the maker was the person's own choice.
+     */
+    fun newerMaker(builds: List<HandsetAppItem>, packageName: String, installed: String, fits: (HandsetAppItem) -> Boolean?): HandsetAppItem? =
+        builds.filter { it.trustTier == TrustTier.UNOFFICIAL }
+            .flatMap { build -> build.patchChoices.map(build::withPatch).ifEmpty { listOf(build) } }
+            .firstOrNull {
+                it.packageName == packageName && fits(it) == false &&
+                    dated.containsMatchIn(it.version) == dated.containsMatchIn(installed) &&
+                    computeUpdateState(it.version, installed).first
+            }
 
     /** A skipped version stays hidden until a newer one appears. */
     fun isHeld(held: String?, latest: String): Boolean =

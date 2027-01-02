@@ -1,5 +1,6 @@
 package app.handset.store
 
+import app.handset.store.data.repo.PlayFinder
 import app.handset.store.data.repo.ReleaseLink
 import app.handset.store.data.repo.LinkHost
 import app.handset.store.data.remote.PlayStore
@@ -45,11 +46,14 @@ class HandsetApp : Application(), SingletonImageLoader.Factory {
     /** For installs that go on after the page that started them is closed. */
     val work = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
+    val playFinder by lazy { PlayFinder(play, repo, work) }
+
     /** The store applies these when it opens, but a shared or tapped link can come first. */
     suspend fun applyInstallChoices() {
         val prefs = UserPreferences(this)
         downloader.useShizuku = prefs.useShizukuFlow.first()
         downloader.useRoot = prefs.useRootFlow.first()
+        downloader.installerApp = prefs.installerAppFlow.first()
         repo.abiPreference = AbiChoice.fromId(prefs.abiPreferenceFlow.first())
     }
 
@@ -78,7 +82,8 @@ class HandsetApp : Application(), SingletonImageLoader.Factory {
             .allowHardware(true)
             .memoryCache {
                 MemoryCache.Builder()
-                    .maxSizePercent(context, 0.25)
+                    // About 180 logos. The rest come back from the phone's storage in a moment.
+                    .maxSizeBytes(48L * 1024 * 1024)
                     .build()
             }
             .diskCache {

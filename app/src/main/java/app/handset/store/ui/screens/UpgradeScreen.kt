@@ -1,7 +1,5 @@
 package app.handset.store.ui.screens
 
-import androidx.compose.material3.IconButton
-import androidx.compose.material.icons.rounded.Code
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
@@ -30,6 +28,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -39,6 +38,7 @@ import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.CreditCardOff
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.ReceiptLong
@@ -46,6 +46,7 @@ import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.derivedStateOf
@@ -86,6 +87,7 @@ import app.handset.store.ui.components.IosLiquidGlassCircleButton
 import app.handset.store.ui.components.IosProgressiveStatusBarBlur
 import app.handset.store.ui.components.LargeScreenHeader
 import app.handset.store.ui.components.LedProgressMeter
+import app.handset.store.ui.components.reveal
 import app.handset.store.ui.theme.HandsetColors
 import app.handset.store.ui.theme.HandsetHaptics
 import app.handset.store.ui.theme.LocalHandsetSounds
@@ -742,12 +744,13 @@ private fun StarterKitDetailView(
             Spacer(Modifier.height(16.dp))
         }
 
-        items(kitApps, key = { it.id }) { app ->
+        itemsIndexed(kitApps, key = { _, it -> it.id }) { at, app ->
             val inPlan = state.planItems.any { it.appId == app.id }
             val isInstalled = app in state.onPhone
             val dl = state.downloadStates[app.id] ?: AppInstallProgress.Idle
             Row(
                 modifier = Modifier
+                    .reveal()
                     .fillMaxWidth()
                     .clickable { onOpenDetail(app) }
                     .padding(horizontal = 20.dp, vertical = 9.dp),

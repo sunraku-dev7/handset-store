@@ -1,11 +1,20 @@
 package app.handset.store.ui.screens
 
+import app.handset.store.ui.components.TileAction
 import app.handset.store.ui.components.TrustBadges
 import app.handset.store.ui.components.WideButton
-import app.handset.store.data.repo.PlayRefusal
+import app.handset.store.data.repo.PlayFind
+import app.handset.store.data.repo.PlayFinder
+import app.handset.store.ui.components.InstallButton
+import app.handset.store.engine.WaitingApp
 import app.handset.store.engine.WebPages
+import app.handset.store.data.radar.ApkMirror
 import app.handset.store.data.repo.LinkHost
 import app.handset.store.data.repo.ReleaseLink
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Radar
+import androidx.compose.runtime.State
+import androidx.compose.runtime.mutableIntStateOf
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.BorderStroke
@@ -127,12 +136,16 @@ fun SwapScreen(
     val str = LocalStrings.current
     val context = LocalContext.current
     val onlyLink = closedSite.isNotEmpty() || remember(text) { AppsInText.isFromReddit(text) }
+    val finder = (context.applicationContext as HandsetApp).playFinder
     val currency by prefs.currencyFlow.collectAsStateWithLifecycle("USD")
     var asked by rememberSaveable(text) { mutableStateOf(text) }
     var view by remember { mutableStateOf<SwapView?>(null) }
     var searching by remember { mutableStateOf(true) }
+    // More can still arrive after the first answer is on screen.
+    var reading by remember { mutableStateOf(true) }
 
     LaunchedEffect(asked, currency) {
+        reading = true
         if (emptyPage != null && asked == text) {
             searching = false
             return@LaunchedEffect
@@ -141,7 +154,7 @@ fun SwapScreen(
         view = null
         try {
             withContext(Dispatchers.Default) {
-                lookUp(asked, repo, currency, context) {
+                lookUp(asked, repo, currency, context, finder) {
                     view = it
                     searching = false
                 }
@@ -152,6 +165,7 @@ fun SwapScreen(
             // Whatever was found before the failure stays on screen.
         }
         searching = false
+        reading = false
     }
 
     Column(Modifier.fillMaxSize().background(HandsetColors.BgChassis).systemBarsPadding().imePadding()) {
@@ -166,7 +180,7 @@ fun SwapScreen(
             val found = view
             if (onlyLink && asked == text) PasteCard(closedSite, onPaste, onClose)
             when {
-                found != null -> Answer(found, currency, downloader, prefs, onOpenInStore)
+                found != null -> Answer(found, reading, currency, downloader, prefs, onOpenInStore)
                 searching -> Loading(str.swapLooking)
                 emptyPage != null && asked == text -> WebEmptyCard(emptyPage) {
                     runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(emptyPage.url))) }
@@ -288,11 +302,18 @@ private fun Loading(label: String) {
 }
 
 @Composable
-private fun Answer(view: SwapView, currency: String, downloader: ApkDownloadManager, prefs: UserPreferences, onOpenInStore: (String) -> Unit) {
+private fun Answer(view: SwapView, reading: Boolean, currency: String, downloader: ApkDownloadManager, prefs: UserPreferences, onOpenInStore: (String) -> Unit) {
     val str = LocalStrings.current
-    val name = SwapFinder.shortName(view.shared.name)
+    val look = if (view.answer.isEmpty) rememberPlayLook(view.shared.packageName) else null
+    val found = look?.find?.value
+    val name = SwapFinder.shortName(view.shared.name.ifBlank { found?.name?.ifBlank { null } ?: view.shared.packageName })
+    val icon = view.shared.icon.ifBlank { found?.icon.orEmpty() }
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-        FastRemoteIcon(url = view.shared.icon, name = name, iconSize = 64.dp)
+        if (icon.isEmpty() && (reading || look != null && found == null)) {
+            StoreShimmerBox(Modifier.size(64.dp), RoundedCornerShape(16.dp))
+        } else {
+            FastRemoteIcon(url = icon, name = name, iconSize = 64.dp)
+        }
         Text(
             name,
             style = HandsetType.ScreenTitle,
@@ -315,25 +336,94 @@ private fun Answer(view: SwapView, currency: String, downloader: ApkDownloadMana
         (answer.patched.take(2) + answer.others).forEach { SwapRow(it, view.apps, downloader, prefs, onOpenInStore, view.savingWith(it, str, currency)) }
     }
     if (answer.isEmpty) {
-        Text(str.swapNothing, style = HandsetType.Body, color = HandsetColors.InkSecondary)
-        val app = LocalContext.current.applicationContext as HandsetApp
-        val pkg = view.shared.packageName
-        var refusal by remember(pkg) { mutableStateOf<PlayRefusal?>(null) }
-        val onPlay by produceState<HandsetAppItem?>(null, pkg) {
-            value = try {
-                val offer = app.play.offers(listOf(pkg).filter(ReleaseLink::isPackage)).firstOrNull()
-                val shelf = offer?.takeIf { !it.canInstall || it.caution != null }?.let { app.repo.onOpenShelf(pkg) }
-                val entry = shelf?.let { app.repo.linkedRelease(it) }?.entry ?: offer?.takeIf { it.canInstall }?.entry
-                refusal = if (entry == null) offer?.refusal else offer?.caution
-                entry?.let(app.radar::toAppItem)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                null
-            }
+        if (look != null) PlayGet(look, view.shared.packageName, downloader)
+        if (!reading && (look == null || found != null)) Text(str.swapNothing, style = HandsetType.Body, color = HandsetColors.InkSecondary)
+    }
+}
+
+/** Null in [find] until Google has answered. */
+private class PlayLook(val find: State<PlayFind?>, val again: () -> Unit)
+
+@Composable
+private fun rememberPlayLook(packageName: String): PlayLook? {
+    val finder = (LocalContext.current.applicationContext as HandsetApp).playFinder
+    var attempt by remember(packageName) { mutableIntStateOf(0) }
+    if (!ReleaseLink.isPackage(packageName)) return null
+    val find = produceState<PlayFind?>(null, packageName, attempt) {
+        value = null
+        value = finder.look(packageName).await()
+    }
+    return PlayLook(find) { attempt++ }
+}
+
+/** The shared app itself. Both buttons are there from the start: Radar waits for the answer by itself. */
+@Composable
+private fun PlayGet(look: PlayLook, packageName: String, downloader: ApkDownloadManager) {
+    val str = LocalStrings.current
+    val context = LocalContext.current
+    val app = context.applicationContext as HandsetApp
+    val found = look.find.value
+    if (found?.failed == true) {
+        Text("Google Play did not answer. Check your connection.", style = HandsetType.BodySmall, color = HandsetColors.InkSecondary)
+        WideButton(str.tryAgain, look.again)
+        return
+    }
+    found?.refusal?.let { Text("${LinkHost.PLAY.label}: ${str.playRefused[it.ordinal]}", style = HandsetType.BodySmall, color = HandsetColors.InkSecondary) }
+    val entry = found?.entry
+    if (found != null && entry == null) return
+    val states by downloader.states.collectAsStateWithLifecycle()
+    val progress = entry?.let { states[it.id] } ?: AppInstallProgress.Idle
+    val installed by produceState(false, progress, packageName) {
+        value = withContext(Dispatchers.IO) { packageName in DeviceScannerEngine.getInstalledPackagesMap(context) }
+    }
+    val radar by remember { app.radar.observeRadarEntries() }.collectAsStateWithLifecycle(emptyList())
+    val tracked = radar.any { it.packageName == packageName }
+    var adding by remember(packageName) { mutableStateOf(false) }
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        val about = if (entry == null) {
+            "Getting it from Google Play…"
+        } else {
+            listOf(entry.sourceKind, entry.latestVersion, entry.sizeLabel).filter { it.isNotEmpty() }.joinToString(" · ")
         }
-        refusal?.let { Text("${LinkHost.PLAY.label}: ${str.playRefused[it.ordinal]}", style = HandsetType.BodySmall, color = HandsetColors.InkSecondary) }
-        onPlay?.let { SwapRow(it, view.apps, downloader, prefs, onOpenInStore) }
+        Text(about, style = HandsetType.BodySmall, color = HandsetColors.InkSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (entry == null) {
+            StoreShimmerBox(Modifier.fillMaxWidth().height(52.dp), RoundedCornerShape(HandsetDimens.WellRadius))
+        } else {
+            InstallButton(
+                label = if (installed) str.btnOpen else if (progress is AppInstallProgress.Failed) str.btnRetry else str.installLabel,
+                progress = progress,
+                onClick = {
+                    if (installed) AppInstallManager.openApp(context, packageName) else downloader.startDownloadAndInstall(app.radar.toAppItem(entry))
+                },
+                onCancel = { downloader.cancelDownload(entry.id) },
+                open = installed,
+            )
+        }
+        if (progress is AppInstallProgress.Failed) Text(progress.reason, style = HandsetType.BodySmall, color = HandsetColors.DangerLocked)
+        CardTiles(
+            listOfNotNull(
+                TileAction(
+                    if (tracked) str.releaseTracked else if (adding) "Adding…" else "Add to Radar",
+                    if (tracked) Icons.Rounded.Check else Icons.Rounded.Radar,
+                    enabled = !adding,
+                ) {
+                    if (!tracked) {
+                        adding = true
+                        // Goes on after the page is closed.
+                        app.work.launch {
+                            app.playFinder.look(packageName).await().entry?.let { app.radar.addOrUpdateRepo(it.repoUrl, it.name, packageName) }
+                            adding = false
+                        }
+                    }
+                },
+                entry?.takeIf { !installed }?.let { item ->
+                    wifiTile(app, item.id) {
+                        app.wifi.add(listOf(WaitingApp(item.id, item.name.removeSuffix("*"), item.iconUrl, packageName, link = ReleaseLink.read(item.repoUrl) ?: ReleaseLink(LinkHost.PLAY, packageName))))
+                    }
+                },
+                leaveTile(str.leavePlay) { WebPages.openPlay(context, packageName) },
+            ),
+        )
     }
 }
 
@@ -435,25 +525,32 @@ fun PlayCard(
             app.applyInstallChoices()
             currency = prefs.currencyFlow.first()
             withContext(Dispatchers.Default) {
-                lookUp("market://details?id=$packageName", app.repo, currency, context) { if (!it.answer.isEmpty) view = it }
+                lookUp("market://details?id=$packageName", app.repo, currency, context, app.playFinder) { view = it }
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
             // Whatever was found before the failure stays on the card.
         }
-        if (view == null) onOpenPlay()
+        if (view?.answer?.isEmpty != false) {
+            val there = app.playFinder.look(packageName).await()
+            if (there.entry == null && !there.failed) onOpenPlay()
+        }
     }
     val found = view
+    val look = if (found?.answer?.isEmpty == true) rememberPlayLook(packageName) else null
+    val seen = look?.find?.value
     FloatingCard(onClose) {
         CardHeader(
-            icon = found?.shared?.icon,
-            name = found?.shared?.name?.let(SwapFinder::shortName) ?: packageName,
+            icon = found?.shared?.icon?.ifBlank { seen?.icon }?.ifBlank { null },
+            name = (found?.shared?.name?.ifBlank { null } ?: seen?.name?.ifBlank { null })?.let(SwapFinder::shortName) ?: packageName,
             about = "Google Play",
             onClose = onClose,
         )
         if (found == null) {
             CardLoading(str.swapLooking)
+        } else if (look != null) {
+            Column(Modifier.padding(end = 8.dp)) { PlayGet(look, packageName, app.downloader) }
         } else {
             val answer = found.answer
             val listed = answer.listed
@@ -479,7 +576,7 @@ fun PlayCard(
             }
         }
         val first = found?.answer?.run { listed ?: patched.firstOrNull() ?: others.firstOrNull() }
-        CardTiles(listOfNotNull(first?.let { wifiTile(app, it.id) { app.wifi.addApps(listOf(it)) } }, leaveTile(str.leavePlay, onOpenPlay)))
+        if (look == null) CardTiles(listOfNotNull(first?.let { wifiTile(app, it.id) { app.wifi.addApps(listOf(it)) } }, leaveTile(str.leavePlay, onOpenPlay)))
     }
 }
 
@@ -518,7 +615,8 @@ private fun NameField(suggest: (String) -> List<String>, onAsk: (String) -> Unit
 }
 
 /** Shows what our own list knows at once, then again with what Play and the phone itself say. */
-private suspend fun lookUp(text: String, repo: CatalogRepository, currency: String, context: Context, show: (SwapView) -> Unit) {
+private suspend fun lookUp(text: String, repo: CatalogRepository, currency: String, context: Context, finder: PlayFinder, show: (SwapView) -> Unit) {
+    if (ApkMirror.playPackage(text) != null) finder.warmUp()
     val apps = repo.observeAllApps().first { it.isNotEmpty() }
     val named = repo.swaps.read(text, apps) ?: return
     val pkg = named.packageName
@@ -539,11 +637,14 @@ private suspend fun lookUp(text: String, repo: CatalogRepository, currency: Stri
         ads = stored.ads,
         sharesData = stored.shares,
     )
-    if (known.name.isNotBlank()) show(view(known, counted))
+    // With nothing to swap to, the app itself is what people want, so it is asked for before its page is read.
+    val first = view(known, counted)
+    if (first.answer.isEmpty && ReleaseLink.isPackage(pkg)) finder.look(pkg)
+    if (known.name.isNotBlank() || pkg.isNotEmpty()) show(first)
     if (pkg.isEmpty()) return
     // Some apps have no Play page in every country. What we know is enough then.
     val page = PlayPage.read(pkg)?.let { it.copy(name = known.name.ifBlank { it.name }) }
-    val shared = page ?: known.takeIf { it.name.isNotBlank() } ?: return
+    val shared = page ?: known
     show(view(shared, counted))
     ApkReader.trackersIn(context, pkg)?.let { show(view(shared, it.size)) }
 }

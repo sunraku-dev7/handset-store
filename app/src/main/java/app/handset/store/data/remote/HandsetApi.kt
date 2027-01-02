@@ -45,6 +45,16 @@ data class Profile(
     val bio: String = "",
     val link: String = "",
     val avatar: String = "",
+    /** Earned by helping: reviews, accepted apps, useful reports and blogs. */
+    val points: Int = 0,
+    val week: Int = 0,
+    val level: String = "",
+    /** Chose to be shown in this week's list. */
+    val onBoard: Boolean = false,
+    /** Weekly goals they helped to reach. */
+    val goals: Int = 0,
+    /** Projects they say are theirs. */
+    val projects: Int = 0,
 )
 
 @Serializable
@@ -61,6 +71,7 @@ data class CommunityPost(
     val authorLink: String = "",
     val likes: Int = 0,
     val liked: Boolean = false,
+    val comments: Int = 0,
 )
 
 /** An app someone asked for, open to votes. */
@@ -157,10 +168,31 @@ object HandsetApi {
     /** The web page for a listed app, for sharing outside the store. */
     fun appPage(id: String): String = "$base/a/${android.net.Uri.encode(id)}"
 
+    /** The page that gives a computer the right file of an app. */
+    fun computerPage(id: String): String = "$base/pc/${android.net.Uri.encode(id)}"
+
     /** Where `controls.json` and `prompts.json` are read from. */
     val fileBase: String get() = "$base/"
 
     fun cardLink(id: String): String = "$base/c/$id"
+
+    /** The page that says what Handset is for, with the download on it. */
+    val aboutLink: String get() = "$base/free"
+
+    /** A page with these apps, for someone who may not have Handset yet. Null when none of them is in the store. */
+    fun friendLink(appIds: List<String>): String? =
+        appIds.filter { id -> id.all { it.isLetterOrDigit() || it == '-' || it == '_' } }.distinct().take(50)
+            .takeIf { configured && it.isNotEmpty() }?.let { "$base/s/${it.joinToString(".")}" }
+
+    /** A page with one app. */
+    fun appLink(id: String): String = "$base/a/$id"
+
+    /** The same for an app that was only just sent in. It opens the app's page once the app is listed. */
+    fun requestLink(id: Long): String = "$base/r/$id"
+
+    /** Works in a README and on a website. */
+    fun badgeCode(link: String): String =
+        """<a href="$link"><img src="$base/badge.svg" alt="Get it on Handset" height="56"></a>"""
 
     private suspend fun send(
         method: HttpMethod,
@@ -194,14 +226,14 @@ object HandsetApi {
     }
 
     /** Tells the owner an app would not download or install. */
-    suspend fun reportBroken(appId: String, problem: String, appVersion: String) {
+    suspend fun reportBroken(token: String, appId: String, problem: String, appVersion: String) {
         send(HttpMethod.Post, "/reports", buildJsonObject {
             put("prompt_id", appId.take(60))
             put("message", problem.take(400))
             put("app_version", appVersion)
             put("device_model", "${Build.MANUFACTURER} ${Build.MODEL}".trim().take(80))
             put("android_sdk", Build.VERSION.SDK_INT)
-        })
+        }, token)
     }
 
     suspend fun messages(token: String, device: String): DevMessageList =
@@ -374,7 +406,74 @@ object HandsetApi {
     suspend fun card(id: String): ShareCard =
         json.decodeFromString(send(HttpMethod.Get, "/cards/${id.encodeURLPathPart()}"))
 
-    suspend fun vote(token: String, appId: String, up: Boolean) {
-        send(HttpMethod.Put, "/votes/${appId.encodeURLPathPart()}", buildJsonObject { put("vote", up) }, token)
+    /** Signed in, votes belong to the account; otherwise to this phone's random [device] id. */
+    suspend fun vote(token: String, device: String, appId: String, up: Boolean) {
+        send(HttpMethod.Put, "/votes/${appId.encodeURLPathPart()}", buildJsonObject { put("vote", up) }, token, device)
+    }
+
+    suspend fun reviews(appId: String): List<AppReview> =
+        json.decodeFromString<ReviewList>(send(HttpMethod.Get, "/reviews/${appId.encodeURLPathPart()}")).reviews
+
+    suspend fun writeReview(token: String, device: String, appId: String, stars: Int, words: String, version: String): PostedReview {
+        val body = buildJsonObject {
+            put("stars", stars)
+            put("body", words)
+            put("version", version)
+        }
+        return json.decodeFromString(send(HttpMethod.Put, "/reviews/${appId.encodeURLPathPart()}", body, token, device))
+    }
+
+    suspend fun deleteReview(token: String, device: String, appId: String) {
+        send(HttpMethod.Delete, "/reviews/${appId.encodeURLPathPart()}", token = token, device = device)
+    }
+
+    suspend fun reportReview(device: String, id: Long) {
+        send(HttpMethod.Post, "/reviews/$id/report", buildJsonObject {}, device = device)
+    }
+
+    suspend fun replyToReview(token: String, id: Long, words: String) {
+        send(HttpMethod.Post, "/reviews/$id/reply", buildJsonObject { put("body", words) }, token)
+    }
+
+    suspend fun postComments(postId: Long): List<RequestComment> =
+        json.decodeFromString<CommentList>(send(HttpMethod.Get, "/posts/$postId/comments")).comments
+
+    suspend fun addPostComment(token: String, postId: Long, text: String) {
+        send(HttpMethod.Post, "/posts/$postId/comments", buildJsonObject { put("body", text) }, token)
+    }
+
+    suspend fun deletePostComment(token: String, id: Long) {
+        send(HttpMethod.Delete, "/posts/comments/$id", token = token)
+    }
+
+    suspend fun notices(token: String, device: String): NoticeList =
+        json.decodeFromString(send(HttpMethod.Get, "/notices", token = token, device = device))
+
+    suspend fun showOnBoard(token: String, show: Boolean) {
+        send(HttpMethod.Put, "/me/board", buildJsonObject { put("show", show) }, token)
+    }
+
+    suspend fun devPanel(token: String): DevPanel = json.decodeFromString(send(HttpMethod.Get, "/dev", token = token))
+
+    /** Says an app in the store, or one that was just sent in, is this person's own. */
+    suspend fun claimApp(token: String, appId: String = "", requestId: Long = 0): Claim {
+        val body = buildJsonObject { if (requestId > 0) put("requestId", requestId) else put("appId", appId) }
+        return json.decodeFromString(send(HttpMethod.Post, "/dev/claims", body, token))
+    }
+
+    suspend fun checkClaim(token: String, url: String) {
+        send(HttpMethod.Post, "/dev/check", buildJsonObject { put("url", url) }, token)
+    }
+
+    suspend fun savePage(token: String, appId: String, page: PageDetails) {
+        send(HttpMethod.Put, "/dev/apps/${appId.encodeURLPathPart()}", json.encodeToJsonElement(PageDetails.serializer(), page).jsonObject, token)
+    }
+
+    suspend fun undoPage(token: String, appId: String) {
+        send(HttpMethod.Delete, "/dev/apps/${appId.encodeURLPathPart()}", token = token)
+    }
+
+    suspend fun dropClaim(token: String, url: String) {
+        send(HttpMethod.Delete, "/dev/claims", buildJsonObject { put("url", url) }, token)
     }
 }

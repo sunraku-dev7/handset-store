@@ -3,6 +3,8 @@ import { RENAMED } from "./src/renamed.js";
 import assert from "node:assert/strict";
 import { generateKeyPairSync, verify } from "node:crypto";
 import { localDb } from "./local-db.mjs";
+import { PICKER, pcPage } from "./src/pcpage.js";
+import { forPhones } from "./src/prompts.js";
 import worker from "./src/index.js";
 import oldFeedback from "./src/old-feedback.js";
 import { renderMarkup } from "./src/markup.js";
@@ -419,6 +421,70 @@ assert.equal((await call("GET", "/prompts.json")).data.prompts[0].createdAt, fir
 assert.equal(await announce([{ id: "hello", title: "Hello", priority: "important" }, { id: "odd", title: "Odd", priority: "blocking" }]), 200);
 assert.deepEqual((await call("GET", "/prompts.json")).data.prompts.map((prompt) => prompt.priority), ["important", "normal"]);
 
+// A pop-up with its own look, and buttons that lead into the app.
+const phonesSee = async () => (await call("GET", "/prompts.json")).data.prompts;
+const pop = { id: "pop", title: "Share", priority: "important", picture: "https://raw.githubusercontent.com/a/b/main/p.png", layout: "top", color: "share" };
+const inApp = { label: "Show me", to: "place:share" };
+const inWeb = { label: "Read more", to: "https://example.org/" };
+assert.equal(await announce([{ ...pop, buttons: [inApp, inWeb, { label: "Later", to: "close" }] }]), 200);
+const [shown] = await phonesSee();
+assert.deepEqual([shown.buttons.length, shown.layout, shown.color, shown.picture], [3, "top", "share", pop.picture]);
+assert.deepEqual([shown.minVersionCode, shown.ctaLabel, shown.ctaUrl], [14, "Read more", "https://example.org/"]);
+// Words with a web link are fine on older versions too.
+assert.equal(await announce([{ ...pop, buttons: [inWeb] }]), 200);
+assert.deepEqual([(await phonesSee())[0].minVersionCode, (await phonesSee())[0].ctaUrl], [0, "https://example.org/"]);
+for (const bad of [
+  { buttons: [{ label: "Go", to: "place:nowhere" }] },
+  { buttons: [{ label: "Go", to: "http://example.org" }] },
+  { buttons: [{ label: "Go", to: "javascript:alert(1)" }] },
+  { buttons: [{ label: "", to: "close" }] },
+  { buttons: [inApp, inApp, inApp, inApp] },
+  { picture: "", layout: "picture" },
+  { startsAt: "2030-02-01", expiresAt: "2030-01-01" },
+]) assert.equal(await announce([{ ...pop, ...bad }]), 400, JSON.stringify(bad));
+// Drafts and ones planned for later stay on the server. The newest comes last.
+assert.equal(await announce([{ ...pop, paused: true }, { id: "later", title: "Later", startsAt: "2999-01-01" }, { id: "now", title: "Now" }]), 200);
+assert.deepEqual((await phonesSee()).map((prompt) => prompt.id), ["now"]);
+const planned = [{ id: "old", title: "a", createdAt: "2027-01-01", sentAt: 5, startsAt: "2027-01-08" }, { id: "b", title: "b", createdAt: "2027-01-02", sentAt: 6 }];
+assert.deepEqual(forPhones(planned, "2027-01-07").map((prompt) => prompt.id), ["b"]);
+assert.deepEqual(forPhones(planned, "2027-01-08").map((prompt) => [prompt.id, prompt.createdAt]), [["b", "2027-01-02"], ["old", "2027-01-08"]]);
+
+// The page for computers gets the right file, not one for another system or chip.
+const pick = new Function(`${PICKER};return pick`)();
+const files = ["Tool-1.0-darwin-x64.zip", "Tool-1.0-darwin-arm64.zip", "Tool-1.0.apk", "Tool-1.0-win-arm64.exe", "Tool-cli-x64.exe", "Tool-Setup-1.0.exe", "Tool-Setup-1.0.exe.sha256", "tool-linux-mips.tar.gz", "tool-linux-amd64.tar.gz"];
+assert.equal(pick(files, "windows"), "Tool-Setup-1.0.exe");
+assert.equal(pick(files, "mac"), "Tool-1.0-darwin-arm64.zip");
+assert.equal(pick(files, "mac", true), "Tool-1.0-darwin-x64.zip");
+assert.equal(pick(files, "linux"), "tool-linux-amd64.tar.gz");
+assert.equal(pick(["Tool-darwin.zip", "Tool.apk"], "windows"), "");
+const computer = pcPage({ name: "</script><b>", page: "https://github.com/a/b", pc: ["windows"] });
+assert.equal(computer.status, 200);
+const computerHtml = await computer.text();
+assert.ok(!computerHtml.includes("<b>") && computerHtml.includes("https://github.com/a/b/releases/latest"));
+new Function(computerHtml.match(/<script nonce="[^"]+">([\s\S]*)<\/script>/)[1]);
+assert.equal(pcPage({ name: "Phone only", page: "https://github.com/a/b" }).status, 404);
+
+// Just after the list was refreshed, its remembered name leads nowhere. The new list is read then, not the old fallback.
+{
+  const before = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    const name = String(url);
+    if (name.endsWith("shelf/now.json")) return Response.json({ hash: (init?.cf?.cacheTtl === 0 ? "b" : "a").repeat(64) });
+    if (name.endsWith(`shelf/all-${"b".repeat(16)}.json`)) return Response.json([{ id: "localsend", name: "LocalSend", page: "https://github.com/localsend/localsend" }]);
+    if (name.endsWith("/apps.json")) return Response.json([{ id: "old", name: "Old" }]);
+    return new Response("", { status: 404 });
+  };
+  const reply = await worker.fetch(new Request("https://api.test/pc/localsend"), env);
+  // When GitHub refuses, the mirror has the list.
+  const onGithub = globalThis.fetch;
+  globalThis.fetch = async (url, init) =>
+    String(url).startsWith("https://cdn.jsdelivr.net/") ? onGithub(url, { cf: { cacheTtl: 0 } }) : new Response("", { status: 429 });
+  const mirrored = await worker.fetch(new Request("https://api.test/pc/localsend"), { ...env, DATA_URL: undefined });
+  globalThis.fetch = before;
+  assert.equal(reply.status, 200);
+  assert.equal(mirrored.status, 200);
+}
+
 // Devs messages: a private talk that needs no account, and follows the phone's owner into one.
 const chatPhone = (n) => ({ "x-device-id": `device-chat-00000000000${n}` });
 const heard = async (headers, by) => (await call("GET", "/messages", null, by, "198.51.100.61", headers)).data.messages;
@@ -542,6 +608,56 @@ assert.deepEqual((await call("GET", "/catalog/approved")).data.apps.find((a) => 
   "https://raw.githubusercontent.com/example/bare/HEAD/shots/one.png",
 ]);
 
+// What a project's own files and words say: a TV launcher, computer files in the release, and the plan it replaces.
+{
+  const files = {
+    "/git/trees/": JSON.stringify({ tree: [{ path: "tv/src/main/AndroidManifest.xml" }, { path: "samples/AndroidManifest.xml" }] }),
+    "/tv/src/main/AndroidManifest.xml": '<category android:name="android.intent.category.LEANBACK_LAUNCHER"/>',
+    "/README.md": "# Tune\n![logo](a.png)\n\nAn offline music player that plays every file on your phone, and edits video.",
+    "/releases?per_page": JSON.stringify([{ tag_name: "v1", assets: [{ name: "Tune.apk" }, { name: "Tune-Setup.exe" }, { name: "tune-linux-x64.tar.gz" }] }]),
+  };
+  globalThis.fetch = async (url) => {
+    const found = Object.keys(files).find((part) => String(url).includes(part));
+    return new Response(found ? files[found] : "", { status: found ? 200 : 404 });
+  };
+  const tune = (await call("POST", "/submissions", { name: "Tune", url: "https://github.com/example/tune", category: "music" }, null, "198.51.100.138")).data.id;
+  const act = (input) => call("POST", "/admin/action", { id: tune, ...input }, KEY);
+  const listed = async () => (await call("GET", "/catalog/approved")).data.apps.find((app) => app.id === "tune");
+  await act({ action: "request.approve" });
+  const { tv, pc, plan } = await listed();
+  assert.deepEqual({ tv, pc, plan }, { tv: true, pc: ["windows", "linux"], plan: "poweramp" });
+  // Saved as it was, it stays open to another look. Changed by the owner, it is kept.
+  const form = { action: "request.edit", name: "Tune", category: "music" };
+  const fixed = async () => (await call("GET", "/admin/data", null, KEY)).data.requests.find((row) => row.id === tune).fixed;
+  await act({ ...form, tv: "on", pc, plan });
+  assert.equal(await fixed(), 0);
+  assert.equal((await act({ ...form, pc: [], plan: "made_up" })).status, 400);
+  await act({ ...form, pc: ["mac"], plan: "" });
+  assert.equal(await fixed(), 1);
+  const now = await listed();
+  assert.deepEqual([now.tv, now.pc, now.plan], [undefined, ["mac"], ""]);
+
+  const { devicesIn, planFor, readmeWords, systemsOf, tvFile, tvMarker } = await import("./src/reads.js");
+  assert.deepEqual(devicesIn("A player for Android, Android TV, Windows and Linux."), { tv: true, pc: ["windows", "linux"] });
+  assert.deepEqual(devicesIn("Free streaming app for Android and androidTV : movies"), { tv: true, pc: [] });
+  assert.deepEqual(devicesIn("Run Windows programs on Android."), { tv: false, pc: [] });
+  assert.deepEqual(devicesIn("Run unmodified iOS. Also iPadOS, macOS, watchOS and tvOS."), { tv: false, pc: [] });
+  assert.deepEqual(systemsOf(["app.apk", "kernel-linux-arm64.tar.gz"]), []);
+  assert.deepEqual(systemsOf(["Android-App.apk", "Linux-App.tar.gz", "Windows-App.zip"]), ["windows", "linux"]);
+  assert.ok(tvFile(["App-Android.apk", "App-TV.apk"]) && tvFile(["App-v1-tv-beta.apk", "App-v1.apk"]));
+  const marker = '<category android:name="android.intent.category.LEANBACK_LAUNCHER"/>';
+  const part = (path, text) => ({ path: `${path}/src/main/AndroidManifest.xml`, text });
+  assert.ok(tvMarker([part("app", marker)]) && tvMarker([part("tv", marker), part("app", "")]));
+  assert.ok(!tvMarker([part("app", "<manifest/>"), part("tv", marker)]), "a TV app that is not in the phone file");
+  assert.ok(!tvFile(["my-tv-remote.apk"]) && !tvFile(["cleanmytv.apk", "other.apk"]) && !tvFile(["App.apk", "App-appletv.ipa"]));
+  assert.equal(planFor("Flow", "A modern, feature-rich YouTube and YouTube Music client with local recommendation"), "youtube");
+  assert.equal(planFor("Mochy", "A modern YouTube Music client"), "yt_music");
+  assert.equal(planFor("Potify", "A music player"), "spotify", "checked by hand");
+  assert.equal(planFor("Hub", "Many models in one free app. Merge all, an Assistant that acts, voice call, photo and video edits."), "", "an extra is not what an app is");
+  assert.equal(planFor("Plain", "Does one small thing."), "");
+  assert.equal(readmeWords("# Title\n\n[![b](x)](y)\n\nShort.\n\nThis **app** keeps a [list](z) of every plant you own.\n"), "This app keeps a list of every plant you own.");
+}
+
 // A GitLab project inside subgroups keeps its whole path.
 const nested = { name: "Nested", url: "https://gitlab.com/group/deep/tool", category: "utility" };
 assert.equal((await call("POST", "/submissions", nested, null, "198.51.100.137")).status, 201);
@@ -572,6 +688,16 @@ assert.ok(shared.data.includes("handset://app/notes") && shared.data.includes('h
 assert.ok(!shared.data.includes("github.com/"), "a shared page does not send people to the repository");
 assert.ok(shared.data.includes("Notes &lt;b&gt;"), "names are escaped");
 assert.equal((await call("GET", "/a/nothing")).status, 404);
+
+// The badge of an app that was just sent in leads to a page from the first day.
+const badgePhone = { "x-device-id": "3c3c3c3c-aaaa-bbbb-cccc-787878787878" };
+const badged = (await call("POST", "/submissions", { name: "Secret name", url: "https://github.com/badge/app", category: "utility" }, null, "198.51.100.201", badgePhone)).data.id;
+const early = await call("GET", `/r/${badged}`);
+assert.equal(early.status, 200);
+assert.ok(early.data.includes("being checked") && !early.data.includes("Secret name"));
+await call("POST", "/admin/action", { action: "request.approve", id: badged }, KEY);
+assert.ok((await call("GET", `/r/${badged}`)).data.includes("handset://app/secret-name"));
+assert.equal((await call("GET", "/r/999999")).status, 404);
 globalThis.fetch = async (url) =>
   new Response(JSON.stringify(url.includes("shizuku") ? [{ name: "Tool", repo: "Someone/Tool", summary: "Does things" }] : []));
 assert.ok((await call("GET", "/a/sz-someone-tool")).data.includes("handset://app/sz-someone-tool"), "Shizuku apps have pages too");
@@ -623,6 +749,8 @@ const kept = await sendShot(snap);
 assert.equal(kept.status, 201);
 const stray = (await sendShot(snap)).data.url;
 const ownIcon = (await sendShot(snap)).data.url;
+const popPicture = (await sendShot(snap)).data.url;
+assert.equal(await announce([{ ...pop, picture: popPicture }]), 200);
 const withShot = { name: "Shots", url: "https://github.com/example/shots", category: "utility", screenshots: [kept.data.url, "https://api.test/img/nothing"], icon: ownIcon };
 assert.equal((await call("POST", "/submissions", withShot, null, "192.0.2.151")).status, 201);
 const shotRow = (await call("GET", "/requests")).data.requests.find((item) => item.name === "Shots");
@@ -633,6 +761,7 @@ await sendShot(snap);
 const gone = async (url) => (await worker.fetch(new Request(url), env)).status;
 assert.equal(await gone(kept.data.url), 200);
 assert.equal(await gone(ownIcon), 200, "an uploaded icon stays with its request");
+assert.equal(await gone(popPicture), 200, "a pop-up keeps its picture");
 assert.equal(await gone(stray), 404);
 
 // Empty device returns empty /mine cleanly, and cached /requests keeps per-device voted/mine isolation.
@@ -794,6 +923,203 @@ assert.equal(row.data[119_999], bigBytes[119_999]);
   halves[32] = 0x80;
   assert.equal(Buffer.from(toDer(halves)).toString("hex"), `302602010502210080${"00".repeat(31)}`);
   globalThis.fetch = realFetch;
+}
+
+// Reviews, points, comments on blogs and developers.
+{
+  const realFetch = globalThis.fetch;
+  const code = { text: "" };
+  let page = "";
+  const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2, 3, 4]);
+  const catalog = [
+    { id: "reviewed", name: "Reviewed", page: "https://github.com/Maker/Reviewed", package: "org.maker.reviewed" },
+    { id: "other", name: "Other", page: "https://github.com/else/other", package: "org.else.other" },
+    { id: "some-morphe", name: "Changed", page: "https://github.com/else/changed", package: "org.else.changed" },
+  ];
+  const usd = { currencies: { USD: { planBasis: "$10 a year" } } };
+  const prices = {
+    some_app: { serviceLabel: "Some <App>", ...usd, saves: ["some-morphe", "reviewed", "gone"] },
+    netflix: { serviceLabel: "Netflix", ...usd, saves: ["reviewed"] },
+    only_changed: { serviceLabel: "Only", ...usd, saves: ["some-morphe"] },
+  };
+  globalThis.fetch = async (url) => {
+    const at = String(url);
+    if (at.endsWith("/prices.json")) return Response.json(prices);
+    if (at.endsWith("shelf/now.json")) return Response.json({ hash: "0123456789abcdef0" });
+    if (at.includes("shelf/")) return Response.json(catalog);
+    if (at.includes("raw.githubusercontent.com/maker/reviewed/HEAD/handset.txt")) return new Response(code.text);
+    if (at === "https://pics.example/icon.png") return new Response(png, { headers: { "content-type": "image/png" } });
+    if (at === "https://pics.example/app") return new Response(page, { headers: { "content-type": "text/html" } });
+    return new Response("no", { status: 404 });
+  };
+  const site = { DB: localDb(), ADMIN_TOKEN: KEY, RATE_SALT: "salt", DATA_URL: "https://data.test/" };
+  let net = 0;
+  const ask = async (method, path, body, token, phone, ip = `192.0.2.${(net = (net % 200) + 1)}`) => {
+    const headers = { "cf-connecting-ip": ip };
+    if (token) headers.authorization = `Bearer ${token}`;
+    if (phone) headers["x-device-id"] = `device-00000000000${phone}`;
+    const response = await worker.fetch(new Request(`https://api.test${path}`, { method, headers, body: body && JSON.stringify(body) }), site);
+    return { status: response.status, data: await response.json() };
+  };
+  const owner = (input) => ask("POST", "/admin/action", input, KEY);
+  const join = async (username) => (await ask("POST", "/auth/register", { username, password })).data.token;
+  const [ann, bob, maker] = [await join("ann"), await join("bob"), await join("maker")];
+  const { weekStart } = await import("./src/crowd.js");
+  assert.equal(new Date(weekStart(Date.UTC(2027, 0, 1))).toISOString(), "2026-12-28T00:00:00.000Z", "weeks start on Monday");
+  assert.equal(weekStart(Date.UTC(2026, 11, 28)), Date.UTC(2026, 11, 28));
+
+  assert.equal((await ask("PUT", "/reviews/reviewed", { stars: 5 })).status, 400, "needs a phone or an account");
+  assert.equal((await ask("PUT", "/reviews/reviewed", { stars: 6 }, ann)).status, 400);
+  assert.equal((await ask("PUT", "/reviews/reviewed", { stars: 5, body: "see https://spam.example" }, ann)).status, 400);
+  await ask("PUT", "/reviews/reviewed", { stars: 2, body: "Meh" }, ann);
+  const first = (await ask("PUT", "/reviews/reviewed", { stars: 5, body: "Good now" }, ann)).data;
+  await ask("PUT", "/reviews/reviewed", { stars: 3 }, null, "a");
+  let seen = (await ask("GET", "/reviews/reviewed")).data.reviews;
+  assert.deepEqual(seen.map((r) => [r.stars, r.body, r.name, r.level]), [[5, "Good now", "ann", "Member"], [3, "", "", ""]], "changing a review keeps one");
+  assert.equal(JSON.stringify(seen).includes("device-"), false);
+  assert.equal((await ask("GET", "/me", null, ann)).data.points, 5, "one review pays once");
+
+  // The week's goal, and its badge for everyone who helped.
+  await owner({ action: "goal.save", target: 3 });
+  assert.equal((await owner({ action: "goal.save", target: 0 })).status, 400);
+  assert.equal((await ask("PUT", "/reviews/other", { stars: 4 }, bob)).data.goalReached, true);
+  assert.equal((await ask("GET", "/me", null, ann)).data.goals, 1);
+  assert.equal((await ask("GET", "/me", null, maker)).data.goals, 0);
+
+  // Only people who asked to be on the list are.
+  const { publicCrowd } = await import("./src/crowd.js");
+  assert.deepEqual((await publicCrowd(site)).board, []);
+  await ask("PUT", "/me/board", { show: true }, ann);
+  const crowd = await publicCrowd(site);
+  assert.deepEqual(crowd.board.map((row) => [row.name, row.points, row.level]), [["ann", 5, "Member"]]);
+  assert.deepEqual([crowd.apps.reviewed.n, crowd.apps.reviewed.sum, crowd.apps.reviewed.latest.length], [2, 8, 1]);
+  assert.deepEqual([crowd.goal.target, crowd.goal.done], [3, 3]);
+
+  // Reports: one network cannot hide a review, three can, and the owner can bring it back.
+  for (const phone of ["b", "c", "d"]) await ask("POST", `/reviews/${first.id}/report`, {}, null, phone, "203.0.113.1");
+  assert.equal((await ask("GET", "/reviews/reviewed")).data.reviews.length, 2);
+  for (const phone of ["b", "c", "d"]) await ask("POST", `/reviews/${first.id}/report`, {}, null, phone);
+  assert.equal((await ask("GET", "/reviews/reviewed")).data.reviews.length, 1);
+  await owner({ action: "review.show", id: first.id });
+  assert.equal((await ask("GET", "/reviews/reviewed")).data.reviews.length, 2);
+
+  // Developers: the code has to be in the project, and only its apps are theirs.
+  const claim = (await ask("POST", "/dev/claims", { appId: "reviewed" }, maker)).data;
+  assert.equal(claim.url, "https://github.com/maker/reviewed");
+  assert.equal((await ask("POST", `/reviews/${first.id}/reply`, { body: "Thanks" }, maker)).status, 403);
+  assert.equal((await ask("POST", "/dev/check", { url: claim.url }, maker)).status, 409);
+  code.text = (await ask("POST", "/dev/claims", { appId: "reviewed" }, bob)).data.code;
+  assert.notEqual(code.text, claim.code, "someone else's code proves nothing");
+  assert.equal((await ask("POST", "/dev/check", { url: claim.url }, maker)).status, 409);
+  code.text = `hello\n${claim.code}\n`;
+  assert.equal((await ask("POST", "/dev/check", { url: claim.url }, maker)).data.verified, true);
+  assert.equal((await ask("POST", `/reviews/${first.id}/reply`, { body: "Thanks" }, maker)).status, 200);
+  const others = (await ask("GET", "/reviews/other")).data.reviews[0];
+  assert.equal((await ask("POST", `/reviews/${others.id}/reply`, { body: "Hi" }, maker)).status, 403, "not their app");
+  const told = (await ask("GET", "/notices", null, ann)).data;
+  assert.equal(told.notices[0].title, "The developer of Reviewed replied");
+  assert.equal(told.tag, first.tag);
+
+  // Phones and installs are not counted.
+  for (const path of ["/installs", "/week"]) assert.equal((await ask("POST", path, {}, null, "a")).status, 404);
+
+  // Pages for people without the app.
+  const visit = async (path) => {
+    const response = await worker.fetch(new Request(`https://api.test${path}`), site);
+    return { status: response.status, type: response.headers.get("content-type"), text: await response.text() };
+  };
+  const list = await visit("/s/reviewed.gone.other");
+  assert.ok(list.text.includes("2 apps picked for you") && list.text.includes("handset://plan/v1=reviewed.other") && list.text.includes("noindex"));
+  assert.equal((await visit("/s/gone")).status, 404);
+  const free = await visit("/free/some-app");
+  assert.ok(free.text.includes("Free alternatives to Some &lt;App&gt;") && free.text.includes("$10 a year"));
+  assert.ok(free.text.includes(">Reviewed<") && !free.text.includes("Changed"), "changed copies are left out");
+  assert.equal((await visit("/free/netflix")).status, 404);
+  assert.equal((await visit("/free/only-changed")).status, 404);
+  assert.ok((await visit("/free")).text.includes("/free/some-app"));
+  assert.ok((await visit("/sitemap.xml")).text.includes("https://api.test/free/some-app"));
+  assert.ok((await visit("/robots.txt")).text.includes("Sitemap: https://api.test/sitemap.xml"));
+  assert.equal((await visit("/badge.svg")).type, "image/svg+xml");
+
+  await ask("PUT", "/votes/reviewed", { vote: true }, null, "a");
+  assert.equal((await ask("PUT", "/votes/reviewed", { vote: true }, ann)).data.total, 2, "a phone's vote counts beside an account's");
+  await ask("POST", "/reports", { prompt_id: "reviewed", message: "Will not open" }, bob);
+  const panel = (await ask("GET", "/dev", null, maker)).data.projects[0];
+  assert.deepEqual([panel.apps[0].votes, panel.apps[0].reviewCount, panel.apps[0].problems.length], [2, 2, 1]);
+  assert.equal((await ask("GET", "/dev", null, bob)).data.projects[0].apps, undefined, "nothing before the code is found");
+
+  // A confirmed developer edits their own page. Nobody else can, and the owner can take it back.
+  const ownPage = { name: "Reviewed Pro", description: "A player for every song on your phone.", category: "Music", website: "https://maker.example/", icon: "https://github.com/maker.png", screenshots: ["https://raw.githubusercontent.com/maker/reviewed/HEAD/1.png", "https://evil.example/2.png"] };
+  const edits = async () => (await ask("GET", "/catalog/approved")).data.edits;
+  assert.equal((await ask("PUT", "/dev/apps/reviewed", ownPage, bob)).status, 403, "a claim without the code is not enough");
+  assert.equal((await ask("PUT", "/dev/apps/other", ownPage, maker)).status, 403, "not their app");
+  assert.equal((await ask("PUT", "/dev/apps/reviewed", ownPage)).status, 401);
+  assert.equal((await ask("PUT", "/dev/apps/reviewed", { ...ownPage, icon: "https://evil.example/i.png" }, maker)).status, 400);
+  assert.equal((await ask("PUT", "/dev/apps/reviewed", { ...ownPage, website: "javascript:alert(1)" }, maker)).status, 400);
+  assert.deepEqual(await edits(), []);
+  assert.equal((await ask("PUT", "/dev/apps/reviewed", ownPage, maker)).status, 200);
+  assert.deepEqual(await edits(), [{ id: "reviewed", ...ownPage, category: "music", screenshots: [ownPage.screenshots[0]], page: "https://github.com/maker/reviewed" }]);
+  const mine = (await ask("GET", "/dev", null, maker)).data.projects[0].apps[0];
+  assert.deepEqual([mine.edited, mine.details.name], [true, "Reviewed Pro"]);
+  assert.equal((await ask("GET", "/admin/data", null, KEY)).data.edits[0].author, "maker");
+  assert.equal((await ask("DELETE", "/dev/apps/reviewed", null, bob)).status, 403);
+  await owner({ action: "edit.delete", id: "reviewed" });
+  assert.deepEqual(await edits(), []);
+
+  const before = (await ask("GET", "/me", null, bob)).data.points;
+  await owner({ action: "broken.fixed", id: "reviewed" });
+  assert.equal((await ask("GET", "/me", null, bob)).data.points, before + 10);
+
+  // Accepted apps thank their sender. Taking that back takes the points back.
+  const sent = (await ask("POST", "/submissions", { name: "New", url: "https://github.com/bob/new", category: "utility" }, bob)).data;
+  await owner({ action: "request.approve", id: sent.id });
+  await owner({ action: "request.approve", id: sent.id });
+  assert.equal((await ask("GET", "/me", null, bob)).data.points, before + 60);
+  await owner({ action: "request.reject", id: sent.id });
+  assert.equal((await ask("GET", "/me", null, bob)).data.points, before + 10);
+
+  const blog = (await ask("POST", "/posts", { title: "Tips", body: "Words ".repeat(20) }, ann)).data;
+  assert.equal((await ask("POST", `/posts/${blog.id}/comments`, { body: "Hi" }, bob)).status, 404, "not before it is out");
+  await owner({ action: "post.approve", id: blog.id });
+  assert.equal((await ask("POST", `/posts/${blog.id}/comments`, { body: "Nice" }, bob)).status, 201);
+  const said = (await ask("GET", `/posts/${blog.id}/comments`)).data.comments;
+  assert.deepEqual([said[0].body, said[0].author], ["Nice", "bob"]);
+  assert.equal((await ask("GET", "/posts")).data.posts[0].comments, 1);
+  assert.equal((await ask("DELETE", `/posts/comments/${said[0].id}`, null, ann)).status, 404, "only the writer or a moderator");
+  assert.equal((await ask("GET", "/notices", null, ann)).data.notices[0].link, `handset://post/${blog.id}`);
+
+  // What a phone did before signing in moves to the account.
+  await ask("PUT", "/reviews/other", { stars: 1 }, null, "e");
+  const phoneHeaders = { "cf-connecting-ip": "192.0.2.250", "x-device-id": "device-00000000000e" };
+  await worker.fetch(new Request("https://api.test/auth/register", { method: "POST", headers: phoneHeaders, body: JSON.stringify({ username: "eve", password }) }), site);
+  assert.ok((await ask("GET", "/reviews/other")).data.reviews.some((r) => r.name === "eve"));
+
+  // Icons: links from elsewhere are copied here, and a bad one says so and changes nothing.
+  const edit = (icon) => owner({ action: "request.edit", id: sent.id, name: "New", category: "utility", icon });
+  const iconNow = async () => (await ask("GET", "/admin/data", null, KEY)).data.requests.find((r) => r.id === sent.id).icon;
+  await edit("https://pics.example/icon.png");
+  assert.match(await iconNow(), /^https:\/\/api\.test\/img\/[a-f0-9]{24}$/);
+  page = '<meta property="og:image" content="/icon.png">';
+  assert.equal((await edit("https://pics.example/app")).status, 200, "a page leads to its picture");
+  const kept = await iconNow();
+  assert.match((await edit("https://pics.example/missing")).data.error, /Upload the picture instead/);
+  assert.equal(await iconNow(), kept);
+  const up = await worker.fetch(new Request("https://api.test/admin/image", { method: "POST", headers: { authorization: `Bearer ${KEY}` }, body: png }), site);
+  assert.equal(up.status, 201);
+  assert.equal((await worker.fetch(new Request("https://api.test/admin/image", { method: "POST", body: png }), site)).status, 401);
+
+  const bobId = (await ask("GET", "/admin/data", null, KEY)).data.users.find((u) => u.username === "bob").id;
+  await owner({ action: "user.delete", id: bobId });
+  for (const table of ["points", "badges", "post_comments", "dev_claims"]) {
+    assert.equal((await site.DB.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE user_id = ?`).bind(bobId).first()).n, 0, table);
+  }
+  globalThis.fetch = realFetch;
+
+  const { readmeIcon } = await import("./src/owner.js");
+  const base = "https://raw.githubusercontent.com/a/b/HEAD/";
+  assert.equal(readmeIcon("![badge](https://img.shields.io/logo.png) ![App logo](art/main.png)", base), `${base}art/main.png`, "named by its words");
+  assert.equal(readmeIcon('<img alt="x" src="art/ic_launcher_round.png">', base), `${base}art/ic_launcher_round.png`);
+  assert.equal(readmeIcon("![Screenshot](silicon.png) ![Get it on F-Droid](logo.png)", base), "");
 }
 
 console.log("worker tests ok");

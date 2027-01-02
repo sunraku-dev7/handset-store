@@ -1,18 +1,12 @@
 package app.handset.store.ui.theme
 
+import android.os.Build
 import android.view.Window
 import androidx.activity.compose.LocalActivity
-import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.material3.lightColorScheme
-import androidx.compose.material3.dynamicLightColorScheme
-import androidx.compose.runtime.SideEffect
-import androidx.core.view.WindowCompat
-import app.handset.store.data.model.AppAppearance
-import android.os.Build
-import androidx.compose.material3.dynamicDarkColorScheme
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.snap
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.MaterialExpressiveTheme
@@ -20,19 +14,27 @@ import androidx.compose.material3.MotionScheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.dynamicDarkColorScheme
+import androidx.compose.material3.dynamicLightColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.view.WindowCompat
+import app.handset.store.data.model.AppAppearance
 import app.handset.store.data.model.AppThemeStyle
 import app.handset.store.data.model.HandsetStrings
 import app.handset.store.data.model.LanguageCatalog
+import app.handset.store.ui.components.SinkIndication
 
 val LocalStrings = staticCompositionLocalOf { HandsetStrings() }
 val LocalAppThemeStyle = staticCompositionLocalOf { AppThemeStyle.LIQUID_GLASS }
@@ -182,7 +184,8 @@ fun HandsetTheme(
             motionScheme = motion,
             shapes = if (material) Shapes() else HardwareShapes,
             typography = if (material) Typography() else HardwareTypography,
-            content = content,
+            // Material has its own ripple. The glass look sinks under the finger.
+            content = if (material) content else ({ CompositionLocalProvider(LocalIndication provides SinkIndication, content = content) }),
         )
     }
 }

@@ -1,26 +1,5 @@
 package app.handset.store.ui.screens
 
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import app.handset.store.ui.components.HorizontalHairline
-import androidx.compose.ui.graphics.Color
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.PaddingValues
-import app.handset.store.ui.AccountViewModel
-import androidx.lifecycle.viewmodel.compose.viewModel
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.compose.material.icons.rounded.FavoriteBorder
-import androidx.compose.material.icons.rounded.Favorite
-import androidx.compose.foundation.clickable
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.MoreVert
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.setValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.ui.text.style.TextOverflow
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -28,11 +7,14 @@ import android.graphics.ImageDecoder
 import android.net.Uri
 import android.os.Build
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -43,14 +25,29 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.ChatBubbleOutline
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.LinkAnnotation
@@ -61,12 +58,19 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
 import app.handset.store.data.remote.CommunityPost
 import app.handset.store.data.repo.PostBlock
 import app.handset.store.data.repo.PostMarkup
+import app.handset.store.ui.AccountViewModel
+import app.handset.store.ui.components.HorizontalHairline
+import app.handset.store.ui.components.RollingNumber
+import app.handset.store.ui.components.pop
 import app.handset.store.ui.theme.HandsetColors
 import app.handset.store.ui.theme.HandsetDimens
 import app.handset.store.ui.theme.HandsetType
@@ -189,7 +193,10 @@ fun PostReader(post: CommunityPost, onClose: () -> Unit) {
             HorizontalDivider(color = HandsetColors.InkSecondary.copy(alpha = 0.18f))
             PostBody(post.body)
             HorizontalDivider(color = HandsetColors.InkSecondary.copy(alpha = 0.18f))
-            LikeButton(post.id)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                LikeButton(post.id)
+                CommentButton(post.id)
+            }
             Spacer(Modifier.height(24.dp))
         }
     }
@@ -205,9 +212,28 @@ internal fun LikeButton(postId: Long, account: AccountViewModel = viewModel()) {
             if (post.liked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
             contentDescription = if (post.liked) "Unlike" else "Like",
             tint = if (post.liked) HandsetColors.DangerLocked else HandsetColors.InkSecondary,
-            modifier = Modifier.size(20.dp),
+            modifier = Modifier.pop(post.liked).size(20.dp),
         )
-        Text("  ${post.likes}", style = HandsetType.BodySmall, color = HandsetColors.InkSecondary)
+        RollingNumber("${post.likes}", HandsetType.BodySmall, HandsetColors.InkSecondary, Modifier.padding(start = 8.dp), fromZero = false)
+    }
+}
+
+@Composable
+private fun CommentButton(postId: Long, account: AccountViewModel = viewModel()) {
+    val ui by account.state.collectAsStateWithLifecycle()
+    val post = ui.posts.firstOrNull { it.id == postId } ?: return
+    var open by rememberSaveable { mutableStateOf(false) }
+    TextButton(onClick = { open = true }) {
+        Icon(Icons.Rounded.ChatBubbleOutline, contentDescription = null, tint = HandsetColors.InkSecondary, modifier = Modifier.size(20.dp))
+        Text(
+            if (post.comments == 0) "  Comment" else "  ${post.comments} comment${if (post.comments == 1) "" else "s"}",
+            style = HandsetType.BodySmall,
+            color = HandsetColors.InkSecondary,
+        )
+    }
+    if (open) PostCommentsDialog(post, ui, account) {
+        open = false
+        account.loadCommunity()
     }
 }
 
@@ -256,9 +282,10 @@ internal fun PostRow(
     cover: String? = null,
     author: CommunityPost? = null,
     noteColor: Color = HandsetColors.InkSecondary,
+    modifier: Modifier = Modifier,
 ) {
     var menu by remember { mutableStateOf(false) }
-    Column(Modifier.clickable(onClick = onOpen).padding(horizontal = HandsetDimens.ScreenPad)) {
+    Column(modifier.clickable(onClick = onOpen).padding(horizontal = HandsetDimens.ScreenPad)) {
         Row(Modifier.padding(top = 16.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(title, style = HandsetType.CardTitle, color = HandsetColors.InkPrimary, maxLines = 2, overflow = TextOverflow.Ellipsis)

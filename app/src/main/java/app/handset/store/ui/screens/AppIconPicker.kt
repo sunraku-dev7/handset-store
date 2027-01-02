@@ -1,5 +1,8 @@
 package app.handset.store.ui.screens
 
+import app.handset.store.ui.AccountViewModel
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import android.content.ComponentName
 import android.content.Context
 import android.content.pm.PackageManager
@@ -37,6 +40,8 @@ enum class AppIcon(private val alias: String, val label: String, val picture: In
     BLUE("MainActivity", "Blue", R.drawable.ic_launcher_handset),
     LIGHT("IconLight", "Light", R.drawable.ic_launcher_light),
     BLACK("IconBlack", "Black", R.drawable.ic_launcher_black),
+    /** A thank-you for people who helped a lot. */
+    GOLD("IconGold", "Gold", R.drawable.ic_launcher_gold),
     ;
 
     private fun component(context: Context) = ComponentName(context.packageName, "app.handset.store.$alias")
@@ -57,11 +62,13 @@ enum class AppIcon(private val alias: String, val label: String, val picture: In
 }
 
 @Composable
-fun AppIconPicker(modifier: Modifier = Modifier) {
+fun AppIconPicker(modifier: Modifier = Modifier, account: AccountViewModel = viewModel()) {
     val context = LocalContext.current
+    val ui by account.state.collectAsStateWithLifecycle()
     var chosen by remember { mutableStateOf(AppIcon.current(context)) }
     Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-        AppIcon.entries.forEach { icon ->
+        val earned = ui.signedIn && ui.profile?.level in setOf("Expert", "Guide")
+        AppIcon.entries.filter { it != AppIcon.GOLD || earned || chosen == AppIcon.GOLD }.forEach { icon ->
             val on = icon == chosen
             Column(
                 Modifier

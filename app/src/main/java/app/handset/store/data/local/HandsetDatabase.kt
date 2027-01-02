@@ -78,11 +78,9 @@ suspend fun keepSettingsCopy(context: Context) = context.dataStore.data.collect 
     copy.apply()
 }
 
-/** Raise it when the guide for people who updated has something new to show. */
-private const val NEW_GUIDE = 1
 
-/** How often the savings card shows that it can be swiped. */
-private const val SWIPE_HINTS = 3
+const val INSTALL_SHIZUKU = "shizuku"
+const val INSTALL_ROOT = "root"
 
 object PrefKeys {
     val CURRENCY = stringPreferencesKey("currency")
@@ -95,6 +93,7 @@ object PrefKeys {
     val APPEARANCE = stringPreferencesKey("appearance")
     val USE_SHIZUKU = booleanPreferencesKey("use_shizuku")
     val USE_ROOT = booleanPreferencesKey("use_root")
+    val INSTALLER_APP = stringPreferencesKey("installer_app")
     val CHOOSE_PATCHES = booleanPreferencesKey("choose_patches")
     val CHOSEN_BUILDS = stringPreferencesKey("chosen_builds")
     val HELD_UPDATES = stringPreferencesKey("held_updates")
@@ -109,14 +108,12 @@ object PrefKeys {
         val VOTED_POLLS = stringSetPreferencesKey("voted_polls")
     val UPDATES_TOLD = stringSetPreferencesKey("updates_told")
     val RADAR_OFFERED = stringSetPreferencesKey("radar_offered")
-    val SWIPE_HINTS = intPreferencesKey("swipe_hints")
     val RADAR_SEARCHED = stringPreferencesKey("radar_searched_days")
     val SIDELOADED_PAGES = stringPreferencesKey("sideloaded_pages")
     val FEEDBACK_HANDLED_ID = stringPreferencesKey("feedback_handled_id")
     val APP_LANGUAGE = stringPreferencesKey("app_language")
     val ONBOARDED_SETUP = booleanPreferencesKey("onboarded_setup")
     val TUTORIAL_SEEN = booleanPreferencesKey("tutorial_seen")
-    val GUIDE_SEEN = intPreferencesKey("guide_seen")
     val SATISFIED_UPDATES_JSON = stringPreferencesKey("satisfied_updates_json")
     val THEME_STYLE = stringPreferencesKey("theme_style")
     val ABI_PREFERENCE = stringPreferencesKey("abi_preference")
@@ -218,8 +215,6 @@ class UserPreferences(private val context: Context) {
             if (!themeStyleId.isNullOrBlank()) {
                 it[PrefKeys.THEME_STYLE] = themeStyleId
             }
-            // A new person gets the whole guide, not the short one for people who updated.
-            if (it[PrefKeys.ONBOARDED_SETUP] != true) it[PrefKeys.GUIDE_SEEN] = NEW_GUIDE
             it[PrefKeys.ONBOARDED_SETUP] = true
         }
     }
@@ -274,10 +269,6 @@ class UserPreferences(private val context: Context) {
 
     suspend fun setSoundScrollTicks(enabled: Boolean) {
         context.dataStore.edit { it[PrefKeys.SOUND_SCROLL_TICKS] = enabled }
-    }
-
-    suspend fun setUseShizuku(enabled: Boolean) {
-        context.dataStore.edit { it[PrefKeys.USE_SHIZUKU] = enabled }
     }
 
     suspend fun setVirusTotalApiKey(key: String) {
@@ -347,36 +338,15 @@ class UserPreferences(private val context: Context) {
     }
 
     suspend fun markPromptHandled(promptId: String) {
-        context.dataStore.edit { it[PrefKeys.HANDLED_PROMPTS] = it[PrefKeys.HANDLED_PROMPTS].orEmpty() + promptId }
+        context.dataStore.edit { prefs ->
+            val before = prefs[PrefKeys.HANDLED_PROMPTS].orEmpty()
+            // Of a daily one only the last day is kept.
+            prefs[PrefKeys.HANDLED_PROMPTS] = (if ('@' in promptId) before.filterNot { it.startsWith(promptId.substringBefore('@') + "@") }.toSet() else before) + promptId
+        }
     }
 
     val tutorialSeenFlow: Flow<Boolean> = context.dataStore.data.map { prefs ->
         prefs[PrefKeys.TUTORIAL_SEEN] ?: false
-    }
-
-    /** True once after an update that has a guide to its new things. New people get the full guide instead. */
-    suspend fun takeNewGuide(): Boolean {
-        var show = false
-        context.dataStore.edit {
-            show = (it[PrefKeys.GUIDE_SEEN] ?: 0) < NEW_GUIDE && it[PrefKeys.ONBOARDED_SETUP] == true
-            it[PrefKeys.GUIDE_SEEN] = NEW_GUIDE
-        }
-        return show
-    }
-
-    /** True the first few times, until someone has swiped the savings card away and so knows that it moves. */
-    suspend fun takeSwipeHint(): Boolean {
-        var show = false
-        context.dataStore.edit {
-            val shown = it[PrefKeys.SWIPE_HINTS] ?: 0
-            show = shown < SWIPE_HINTS
-            if (show) it[PrefKeys.SWIPE_HINTS] = shown + 1
-        }
-        return show
-    }
-
-    suspend fun endSwipeHints() {
-        context.dataStore.edit { it[PrefKeys.SWIPE_HINTS] = SWIPE_HINTS }
     }
 
     suspend fun markTutorialSeen() {
@@ -401,8 +371,15 @@ class UserPreferences(private val context: Context) {
 
     val useRootFlow: Flow<Boolean> = context.dataStore.data.map { it[PrefKeys.USE_ROOT] ?: false }
 
-    suspend fun setUseRoot(enabled: Boolean) {
-        context.dataStore.edit { it[PrefKeys.USE_ROOT] = enabled }
+    val installerAppFlow: Flow<String> = context.dataStore.data.map { it[PrefKeys.INSTALLER_APP].orEmpty() }
+
+    /** [INSTALL_SHIZUKU], [INSTALL_ROOT], the package of another installer app, or empty for Android's own. */
+    suspend fun setInstallWay(way: String) {
+        context.dataStore.edit {
+            it[PrefKeys.USE_SHIZUKU] = way == INSTALL_SHIZUKU
+            it[PrefKeys.USE_ROOT] = way == INSTALL_ROOT
+            it[PrefKeys.INSTALLER_APP] = way.takeUnless { way == INSTALL_SHIZUKU || way == INSTALL_ROOT }.orEmpty()
+        }
     }
 
     /** Off unless switched on: most people should never see patch makers' names. */
@@ -531,8 +508,14 @@ interface HandsetDao {
     @Query("DELETE FROM cached_apps WHERE cartridgeName IS NULL")
     suspend fun clearPrimaryCatalogApps()
 
+    @Query("SELECT * FROM cached_apps WHERE cartridgeName IS NULL")
+    suspend fun primaryCatalogApps(): List<CachedAppEntity>
+
     @Transaction
     suspend fun replacePrimaryCatalog(items: List<CachedAppEntity>) {
+        // Writing the same list again would make every screen build itself anew.
+        fun plain(apps: List<CachedAppEntity>) = apps.associateBy({ it.id }) { it.copy(updatedAt = 0) }
+        if (plain(primaryCatalogApps()) == plain(items)) return
         clearPrimaryCatalogApps()
         upsertApps(items)
     }

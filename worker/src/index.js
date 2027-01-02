@@ -1,5 +1,7 @@
 // Handset API: app requests and votes, blog posts with pictures, username accounts,
 // share cards, and anonymous feedback and poll answers.
+import { bearer, body, currentUser, deviceId, limit, rateBucket, voterFor } from "./access.js";
+import * as crowd from "./crowd.js";
 import { everyId, storedId } from "./ids.js";
 import { edgeJson, forget, remember } from "./cache.js";
 import { resolveDb } from "./db.js";
@@ -10,13 +12,15 @@ import { ApiError, hex, json, OWN, OWNER, pictureUrl, projectUrl, readsAsOwner, 
 import { writePage } from "./editor.js";
 import { releases } from "./github.js";
 import { chatTag, NEWS_FILES, newsFile, publishNews } from "./news.js";
+import { readNewApps } from "./reads.js";
 import { appPage } from "./apppage.js";
+import { pcPage } from "./pcpage.js";
+import platforms from "../../app/src/main/assets/platforms.json" with { type: "json" };
+import { badge, freePage, friendPage, robots, siteMap } from "./site.js";
+import { MAX_IMAGE, storeImage } from "./pictures.js";
 import { postPage } from "./web.js";
 
 const SESSION_MS = 90 * 24 * 60 * 60 * 1000;
-const MAX_BODY = 64 * 1024;
-// A D1 row holds up to 2 MB. Editors shrink pictures well below this.
-const MAX_IMAGE = 900 * 1024;
 const MAX_IMAGES_PER_USER = 300;
 // The free database holds about 500 MB in all, so pictures sent without an account get a fixed share.
 const ANONYMOUS_PICTURE_BYTES = 150 * 1024 * 1024;
@@ -54,47 +58,6 @@ function recoveryKey() {
 
 const normaliseKey = (key) => String(key ?? "").toUpperCase().replace(/[^A-Z0-9]/g, "");
 
-async function body(request) {
-  const raw = await request.text();
-  if (raw.length > MAX_BODY) throw new ApiError(413, "Request is too large");
-  try {
-    const parsed = JSON.parse(raw);
-    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed;
-  } catch {
-    // handled below
-  }
-  throw new ApiError(400, "Expected a JSON object");
-}
-
-// Only a salted hash of the address or account is stored.
-const rateBucket = (env, request, action, who = request.headers.get("cf-connecting-ip") ?? "unknown") =>
-  sha256(`${env.RATE_SALT ?? ""}:${action}:${who}`);
-
-// Mobile networks put thousands of phones behind one address, so the allowance belongs to the account or
-// the phone. The address only keeps a much wider ceiling, since anyone can make more of either.
-const SHARED = 20;
-
-async function limit(env, request, action, max, windowMs, user) {
-  const now = Date.now();
-  if (Math.random() < 0.05) {
-    await env.DB.prepare("DELETE FROM rate_limits WHERE resets_at < ?").bind(now).run();
-  }
-  const count = async (bucket, allowed) => {
-    const row = await env.DB.prepare(
-      `INSERT INTO rate_limits (bucket, hits, resets_at) VALUES (?, 1, ?)
-       ON CONFLICT (bucket) DO UPDATE SET hits = hits + 1 RETURNING hits`,
-    )
-      .bind(bucket, now + windowMs)
-      .first();
-    if (row.hits > allowed) throw new ApiError(429, "Please try again in a little while.");
-  };
-  const phone = request.headers.get("x-device-id")?.slice(0, 100);
-  const who = user?.id ? `user:${user.id}` : phone ? `phone:${phone}` : "";
-  if (who) await count(await rateBucket(env, request, action, who), max);
-  // Guessing the owner key gets no extra room.
-  await count(await rateBucket(env, request, action), action === "owner" ? max : max * SHARED);
-}
-
 async function startSession(env, request, userId) {
   const device = await deviceId(env, request);
   if (device) {
@@ -105,28 +68,13 @@ async function startSession(env, request, userId) {
     await env.DB.prepare("UPDATE OR IGNORE post_likes SET voter = ? WHERE voter = ?").bind(account, device).run();
     await env.DB.prepare("DELETE FROM post_likes WHERE voter = ?").bind(device).run();
     await env.DB.prepare("UPDATE dev_messages SET voter = ? WHERE voter = ?").bind(account, device).run();
+    await crowd.moveToAccount(env, device, userId);
   }
   const token = randomHex(32);
   await env.DB.prepare("INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)")
     .bind(await sha256(token), userId, Date.now() + SESSION_MS)
     .run();
   return token;
-}
-
-const bearer = (request) => request.headers.get("authorization")?.replace(/^Bearer /, "") ?? "";
-
-async function currentUser(env, request) {
-  const token = bearer(request);
-  const user = token
-    ? await env.DB.prepare(
-        `SELECT users.id, users.username, users.trusted, users.display_name, users.bio, users.link, users.avatar FROM sessions JOIN users ON users.id = sessions.user_id
-         WHERE token_hash = ? AND expires_at > ? AND banned = 0`,
-      )
-        .bind(await sha256(token), Date.now())
-        .first()
-    : null;
-  if (!user) throw new ApiError(401, "Sign in first");
-  return user;
 }
 
 async function register(env, request) {
@@ -216,6 +164,7 @@ async function profile(env, request) {
     posts: await list("SELECT id, title, status FROM blog_posts WHERE user_id = ? ORDER BY id DESC LIMIT 50"),
     cards: await list("SELECT id, title FROM share_cards WHERE user_id = ? ORDER BY created_at DESC LIMIT 50"),
     votes: everyId((await list("SELECT app_id FROM app_votes WHERE user_id = ?")).map((row) => row.app_id)),
+    ...(await crowd.standing(env, user.id)),
   });
 }
 
@@ -292,19 +241,6 @@ async function submitApp(env, request) {
   if (sender) await env.DB.prepare("INSERT INTO request_owners (submission_id, voter) VALUES (?, ?)").bind(sent.id, sender).run();
   forget(env, "requests");
   return json({ status: "pending", id: sent.id }, 201);
-}
-
-// Voting and reporting need no account. The app sends a random id, and only a salted hash of it is stored.
-async function deviceId(env, request) {
-  const device = request.headers.get("x-device-id") ?? "";
-  if (!/^[A-Za-z0-9-]{16,64}$/.test(device)) return "";
-  return sha256(`${env.RATE_SALT ?? ""}:device:${device}`);
-}
-
-// A vote belongs to the account when signed in, otherwise to the phone.
-async function voterFor(env, request) {
-  const user = bearer(request) ? await currentUser(env, request) : null;
-  return { user, voter: user ? `user:${user.id}` : await deviceId(env, request) };
 }
 
 // Sent from this account or, signed out, from this phone. Binds the account id, then the voter.
@@ -486,6 +422,7 @@ async function addComment(env, request, id) {
   await env.DB.prepare("INSERT INTO request_comments (submission_id, user_id, body, created_at) VALUES (?, ?, ?, ?)")
     .bind(id, user.id, words, Date.now())
     .run();
+  await crowd.tellSender(env, id, user, words);
   forget(env, "requests");
   return json({ ok: true }, 201);
 }
@@ -524,7 +461,10 @@ async function writePost(env, request) {
   )
     .bind(user.id, post.title, post.body, post.appIds ?? "[]", postStatus(user), Date.now())
     .first();
-  if (postStatus(user) === "approved") forget(env, "posts");
+  if (postStatus(user) === "approved") {
+    await crowd.give(env, user.id, "blog", row.id);
+    forget(env, "posts");
+  }
   return json({ id: row.id, status: postStatus(user) }, 201);
 }
 
@@ -542,7 +482,8 @@ const approvedPosts = (env) =>
     120_000,
     async () => {
       const { results } = await env.DB.prepare(
-        `SELECT listed.*, (SELECT COUNT(*) FROM post_likes WHERE post_id = listed.id) AS likes
+        `SELECT listed.*, (SELECT COUNT(*) FROM post_likes WHERE post_id = listed.id) AS likes,
+           (SELECT COUNT(*) FROM post_comments WHERE post_id = listed.id) AS comments
          FROM (${POSTS} WHERE status = 'approved' ORDER BY blog_posts.id DESC LIMIT 50) AS listed ORDER BY listed.id DESC`,
       ).all();
       return results.map(publicPost);
@@ -550,7 +491,7 @@ const approvedPosts = (env) =>
     { staleFallback: true },
   );
 
-const PUBLIC_LISTS = { posts: approvedPosts, requests: openRequests };
+const PUBLIC_LISTS = { posts: approvedPosts, requests: openRequests, crowd: crowd.publicCrowd };
 
 async function publishedPosts(env, request) {
   const { voter } = await voterFor(env, request);
@@ -605,7 +546,9 @@ async function editPost(env, request, id) {
 async function deletePost(env, request, id) {
   await ownPost(env, request, id);
   await env.DB.prepare("DELETE FROM post_likes WHERE post_id = ?").bind(id).run();
+  await env.DB.prepare("DELETE FROM post_comments WHERE post_id = ?").bind(id).run();
   await env.DB.prepare("DELETE FROM blog_posts WHERE id = ?").bind(id).run();
+  await crowd.take(env, "blog", id);
   forget(env, "posts");
   return json({ ok: true });
 }
@@ -627,6 +570,7 @@ async function reviewPost(env, request, id) {
   const status = { approve: "approved", reject: "rejected" }[(await body(request)).action];
   if (!status) throw new ApiError(400, "action is approve or reject");
   await env.DB.prepare("UPDATE blog_posts SET status = ? WHERE id = ?").bind(status, id).run();
+  await crowd.blogDecided(env, id, status);
   forget(env, "posts");
   return json({ status });
 }
@@ -641,15 +585,6 @@ async function preview(env, request) {
   await currentUser(env, request);
   const input = await body(request);
   return json({ html: renderMarkup(text(input.body, "Text", 20_000, { required: false })) });
-}
-
-// The file's own first bytes decide its type, not what the sender claims.
-function imageType(bytes) {
-  const starts = (at, ...values) => values.every((value, i) => bytes[at + i] === value);
-  if (starts(0, 0xff, 0xd8, 0xff)) return "image/jpeg";
-  if (starts(0, 0x89, 0x50, 0x4e, 0x47)) return "image/png";
-  if (starts(0, 0x52, 0x49, 0x46, 0x46) && starts(8, 0x57, 0x45, 0x42, 0x50)) return "image/webp";
-  return "";
 }
 
 async function uploadImage(env, request) {
@@ -667,7 +602,8 @@ async function uploadShot(env, request) {
   // Pictures no request holds (never sent, or taken down) are cleared after an hour.
   await env.DB.prepare(
     `DELETE FROM images WHERE user_id = 0 AND created_at < ?
-     AND NOT EXISTS (SELECT 1 FROM submissions WHERE instr(screenshots, images.id) > 0 OR instr(icon, images.id) > 0)`,
+     AND NOT EXISTS (SELECT 1 FROM submissions WHERE instr(screenshots, images.id) > 0 OR instr(icon, images.id) > 0)
+     AND NOT EXISTS (SELECT 1 FROM settings WHERE key = 'prompts' AND instr(value, images.id) > 0)`,
   )
     .bind(Date.now() - 60 * 60 * 1000)
     .run();
@@ -680,15 +616,7 @@ async function uploadShot(env, request) {
 
 async function saveImage(env, request, owner) {
   if (Number(request.headers.get("content-length") ?? 0) > MAX_IMAGE) throw new ApiError(413, "Picture is too large");
-  const bytes = new Uint8Array(await request.arrayBuffer());
-  if (bytes.length > MAX_IMAGE) throw new ApiError(413, "Picture is too large");
-  const type = imageType(bytes);
-  if (!type) throw new ApiError(400, "Use a JPEG, PNG or WebP picture");
-  const id = randomHex(12);
-  await env.DB.prepare("INSERT INTO images (id, user_id, type, data, created_at) VALUES (?, ?, ?, ?, ?)")
-    .bind(id, owner, type, bytes, Date.now())
-    .run();
-  return json({ url: `${new URL(request.url).origin}/img/${id}` }, 201);
+  return json({ url: await storeImage(env, new Uint8Array(await request.arrayBuffer()), owner) }, 201);
 }
 
 async function viewImage(env, id) {
@@ -770,11 +698,28 @@ async function shizukuApp(env, id) {
   return entry ? { id, name: entry.name, author: entry.repo.split("/")[0], summary: entry.summary, icon: entry.icon } : null;
 }
 
+/** The page a computer opens to get an app. Its browser asks for the files itself, so this costs the server nothing more. */
+async function computerPage(env, id) {
+  const app = (await allApps(env)).find((entry) => storedId(entry.id) === storedId(id));
+  const hosts = { github: "https://github.com/", gitlab: "https://gitlab.com/", codeberg: "https://codeberg.org/" };
+  const page = app?.page || app?.repoUrl || (hosts[app?.source?.kind] ? hosts[app.source.kind] + app.source.repo : "");
+  return pcPage(app && { ...app, page, pc: app.pc ?? platforms.pc[app.id] });
+}
+
 // The link a phone shares. Chat apps make https links tappable, and this one leads into the store.
 async function sharedApp(env, request, id) {
   const app = (await allApps(env)).find((entry) => storedId(entry.id) === storedId(id)) ?? (await shizukuApp(env, id));
   // The link keeps the id it was shared with, which is the one the sharer's version knows.
   return appPage(app && { ...app, id }, request.url);
+}
+
+// The badge someone gets when they send an app in. Its link works before the app is listed, and leads to it afterwards.
+async function requestedApp(env, request, id) {
+  const row = await env.DB.prepare("SELECT url, status FROM submissions WHERE id = ?").bind(id).first();
+  const app = row?.status === "approved" ? (await crowd.appsOf(env, row.url))[0] : null;
+  const waiting = row?.status === "pending" || (row?.status === "approved" && !app);
+  // Nobody has looked at a waiting app yet, so its name and pictures stay off the page.
+  return appPage(app, request.url, waiting ? "This app is being checked. Its page opens here once it's in the store." : "");
 }
 
 // The store's own APK, so "Get Handset Store" starts a download straight away.
@@ -786,33 +731,28 @@ async function getStore(env) {
   return new Response(null, { status: 302, headers: { location: apk?.browser_download_url ?? STORE_DOWNLOAD } });
 }
 
+// One vote per account or, signed out, per phone.
 async function vote(env, request, appId) {
-  const user = await currentUser(env, request);
+  const { user, voter } = await voterFor(env, request);
+  if (!voter) throw new ApiError(401, "Sign in first");
   await limit(env, request, "vote", 120, 60 * 60 * 1000, user);
   const id = storedId(text(appId, "App id", 100));
   const input = await body(request);
+  const [table, column, who] = user ? ["app_votes", "user_id", user.id] : ["phone_votes", "voter", voter];
   const sql = input.vote
-    ? "INSERT INTO app_votes (user_id, app_id) VALUES (?, ?) ON CONFLICT DO NOTHING"
-    : "DELETE FROM app_votes WHERE user_id = ? AND app_id = ?";
-  await env.DB.prepare(sql).bind(user.id, id).run();
+    ? `INSERT INTO ${table} (${column}, app_id) VALUES (?, ?) ON CONFLICT DO NOTHING`
+    : `DELETE FROM ${table} WHERE ${column} = ? AND app_id = ?`;
+  await env.DB.prepare(sql).bind(who, id).run();
   forget(env, "votes");
-  const row = await env.DB.prepare("SELECT COUNT(*) AS total FROM app_votes WHERE app_id = ?").bind(id).first();
+  const row = await env.DB.prepare(
+    "SELECT (SELECT COUNT(*) FROM app_votes WHERE app_id = ?) + (SELECT COUNT(*) FROM phone_votes WHERE app_id = ?) AS total",
+  )
+    .bind(id, id)
+    .first();
   return json({ total: row.total });
 }
 
-async function voteTotals(env) {
-  const totals = await remember(
-    env,
-    "votes",
-    120_000,
-    async () => {
-      const { results } = await env.DB.prepare("SELECT app_id, COUNT(*) AS total FROM app_votes GROUP BY app_id").all();
-      return Object.fromEntries(results.flatMap((row) => everyId([row.app_id]).map((id) => [id, row.total])));
-    },
-    { staleFallback: true },
-  );
-  return json(totals);
-}
+const voteTotals = async (env) => json(await crowd.voteTotals(env));
 
 async function votePoll(env, request) {
   // Mobile networks put many phones behind one address, so the allowance per address is wide.
@@ -838,9 +778,9 @@ async function saveResponse(env, request, kind) {
   await limit(env, request, kind, 10, 60 * 60 * 1000);
   const input = await body(request);
   const message = text(input.message, "Message", 4000);
-  await env.DB.prepare(
+  const saved = await env.DB.prepare(
     `INSERT INTO responses (kind, prompt_id, message, app_version, device_model, android_sdk, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+     VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id`,
   )
     .bind(
       kind,
@@ -851,7 +791,12 @@ async function saveResponse(env, request, kind) {
       Number.isInteger(input.android_sdk) ? input.android_sdk : 0,
       Date.now(),
     )
-    .run();
+    .first();
+  // Only so a report that led to a fix can be thanked.
+  if (kind === "broken" && bearer(request)) {
+    const user = await currentUser(env, request).catch(() => null);
+    if (user) await env.DB.prepare("INSERT INTO report_senders (response_id, user_id) VALUES (?, ?)").bind(saved.id, user.id).run();
+  }
   return json({ ok: true }, 201);
 }
 
@@ -930,6 +875,17 @@ async function route(request, env) {
     "GET /messages": readMessages,
     "POST /messages": writeMessage,
     "GET /admin": dashboardPage,
+    "GET /badge.svg": badge,
+    "GET /free": (e, r) => freePage(e, r, ""),
+    "GET /sitemap.xml": siteMap,
+    "GET /robots.txt": robots,
+    "GET /notices": crowd.notices,
+    "PUT /me/board": crowd.joinBoard,
+    "GET /dev": crowd.devPanel,
+    "POST /dev/claims": crowd.claimApp,
+    "POST /dev/check": crowd.checkClaim,
+    "DELETE /dev/claims": crowd.dropClaim,
+    "POST /admin/image": async (e, r) => (await requireOwner(e, r), saveImage(e, r, 0)),
     "GET /admin/chats": async (e, r) => (await requireOwner(e, r), json({ chats: await chatsAfter(e, Number(new URL(r.url).searchParams.get("after")) || 0) })),
     "GET /admin/data": async (e, r) => (await requireOwner(e, r), ownerData(e)),
     "GET /admin/apps": async (e, r) => (await requireOwner(e, r), storeApps(e)),
@@ -954,6 +910,10 @@ async function route(request, env) {
   if ((match = path.match(/^GET \/cards\/([a-f0-9]{10})$/))) return json(await findCard(env, match[1]));
   if ((match = path.match(/^GET \/c\/([a-f0-9]{10})$/))) return cardPage(env, match[1]);
   if ((match = path.match(/^GET \/a\/([A-Za-z0-9._-]{1,100})$/))) return sharedApp(env, request, match[1]);
+  if ((match = path.match(/^GET \/pc\/([A-Za-z0-9._-]{1,100})$/))) return computerPage(env, match[1]);
+  if ((match = path.match(/^GET \/r\/(\d{1,12})$/))) return requestedApp(env, request, Number(match[1]));
+  if ((match = path.match(/^GET \/s\/([A-Za-z0-9._-]{1,3000})$/))) return friendPage(env, request, match[1]);
+  if ((match = path.match(/^GET \/free\/([a-z0-9-]{1,60})$/))) return freePage(env, request, match[1]);
   if ((match = path.match(/^GET \/gh\/([A-Za-z0-9-]{1,39})\/(?!\.\.?\/)([A-Za-z0-9._-]{1,100})\/releases(\/latest)?$/))) {
     await limit(env, request, "github", 120, 60 * 60 * 1000).catch((err) => {
       if (err instanceof ApiError) throw err;
@@ -961,6 +921,16 @@ async function route(request, env) {
     return edgeJson(request, 300, () => releases(env, match[1], match[2], !!match[3]));
   }
   if ((match = path.match(/^PUT \/votes\/([A-Za-z0-9._:-]+)$/))) return vote(env, request, match[1]);
+  if ((match = path.match(/^GET \/reviews\/([A-Za-z0-9._-]{1,100})$/))) return edgeJson(request, 60, () => crowd.listReviews(env, match[1]));
+  if ((match = path.match(/^PUT \/reviews\/([A-Za-z0-9._-]{1,100})$/))) return crowd.writeReview(env, request, match[1]);
+  if ((match = path.match(/^DELETE \/reviews\/([A-Za-z0-9._-]{1,100})$/))) return crowd.deleteReview(env, request, match[1]);
+  if ((match = path.match(/^POST \/reviews\/(\d+)\/report$/))) return crowd.reportReview(env, request, Number(match[1]));
+  if ((match = path.match(/^POST \/reviews\/(\d+)\/reply$/))) return crowd.replyToReview(env, request, Number(match[1]));
+  if ((match = path.match(/^PUT \/dev\/apps\/([A-Za-z0-9._-]{1,100})$/))) return crowd.editApp(env, request, match[1]);
+  if ((match = path.match(/^DELETE \/dev\/apps\/([A-Za-z0-9._-]{1,100})$/))) return crowd.undoEdit(env, request, match[1]);
+  if ((match = path.match(/^GET \/posts\/(\d+)\/comments$/))) return crowd.postComments(env, Number(match[1]));
+  if ((match = path.match(/^POST \/posts\/(\d+)\/comments$/))) return crowd.addPostComment(env, request, Number(match[1]));
+  if ((match = path.match(/^DELETE \/posts\/comments\/(\d+)$/))) return crowd.deletePostComment(env, request, Number(match[1]));
   if ((match = path.match(/^GET \/posts\/(\d+)$/))) return readPost(env, request, Number(match[1]));
   if ((match = path.match(/^PUT \/posts\/(\d+)$/))) return editPost(env, request, Number(match[1]));
   if ((match = path.match(/^DELETE \/posts\/(\d+)$/))) return deletePost(env, request, Number(match[1]));
@@ -978,11 +948,17 @@ async function route(request, env) {
 }
 
 // Changes that phones should hear about. Votes, likes and comments wait for the timer.
-const NEWSWORTHY = /^\/(submissions|admin\/action|posts(\/\d+)?|review\/posts\/\d+|requests\/\d+(\/report)?)\/*$/;
+const NEWSWORTHY = /^\/(submissions|admin\/action|posts(\/\d+)?|review\/posts\/\d+|requests\/\d+(\/report)?|reviews\/\d+\/re(port|ply)|dev\/apps\/[\w.-]+)\/*$/;
 
 const publish = (env) =>
   publishNews(env, PUBLIC_LISTS).catch((error) => {
     console.error("News not published:", error.message);
+  });
+
+/** Looks at projects nobody has read yet, so they reach phones with the next news. */
+const readNew = (env) =>
+  readNewApps(env).catch((error) => {
+    console.error("New apps not read:", error.message);
   });
 
 export default {
@@ -992,7 +968,10 @@ export default {
     try {
       const response = await route(request, runtimeEnv);
       // After the answer has gone out, so nobody waits for GitHub.
-      if (request.method !== "GET" && NEWSWORTHY.test(new URL(request.url).pathname)) ctx?.waitUntil(publish(runtimeEnv));
+      const { pathname } = new URL(request.url);
+      if (request.method !== "GET" && NEWSWORTHY.test(pathname)) {
+        ctx?.waitUntil((pathname.startsWith("/submissions") ? readNew(runtimeEnv) : Promise.resolve()).then(() => publish(runtimeEnv)));
+      }
       return response;
     } catch (error) {
       if (error instanceof ApiError) return json({ error: error.message }, error.status);
@@ -1002,6 +981,7 @@ export default {
   },
   /** Brings the counts up to date, and sends whatever failed to go out before. */
   async scheduled(controller, env, ctx) {
-    ctx.waitUntil(publish(resolveDb(env)));
+    const runtimeEnv = resolveDb(env);
+    ctx.waitUntil(readNew(runtimeEnv).then(() => publish(runtimeEnv)));
   },
 };

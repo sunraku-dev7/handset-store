@@ -2,13 +2,28 @@ package app.handset.store.data.repo
 
 import app.handset.store.data.local.CachedAppEntity
 import app.handset.store.data.model.HandsetAppItem
+import app.handset.store.data.model.StoreCategory
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import java.util.Locale
 
 /** Apps the owner accepted on the dashboard, as `GET /catalog/approved` lists them. */
 @Serializable
-data class AcceptedList(val apps: List<AcceptedApp> = emptyList())
+data class AcceptedList(val apps: List<AcceptedApp> = emptyList(), val edits: List<PageEdit> = emptyList())
+
+/** What a developer wrote on their own app's page. */
+@Serializable
+data class PageEdit(
+    val id: String,
+    val name: String,
+    val description: String = "",
+    val category: String = "",
+    val website: String = "",
+    val icon: String = "",
+    val screenshots: List<String> = emptyList(),
+    /** The project it is about. */
+    val page: String = "",
+)
 
 @Serializable
 data class AcceptedApp(
@@ -25,7 +40,32 @@ data class AcceptedApp(
     @SerialName("added_at") val addedAt: String = "",
     /** Filled in on the phone for F-Droid apps. */
     val version: String = "",
+    /** All of it, when it is longer than [summary]. */
+    val description: String = "",
+    /** Works with a TV remote, and the computer systems it has a version for. */
+    val tv: Boolean = false,
+    val pc: List<String> = emptyList(),
+    /** The paid plan it replaces as the store read it, empty for none, or null while nobody has looked. */
+    val plan: String? = null,
 )
+
+// A fork can share the name its id is made from, so the project has to be the same too.
+fun AcceptedApp.isFor(app: HandsetAppItem) = source.repo.isNotEmpty() && source.repo.equals(app.repoSlug, ignoreCase = true) ||
+    app.packageName.isNotEmpty() && (`package`.ifEmpty { source.`package` }) == app.packageName
+
+fun PageEdit.isFor(app: HandsetAppItem) = app.repoSlug.isNotEmpty() && page.endsWith("/${app.repoSlug}", ignoreCase = true)
+
+/** Adds what the store and the app's developer know to an app that is listed already. */
+fun HandsetAppItem.with(found: AcceptedApp?, edit: PageEdit?): HandsetAppItem {
+    val known = if (found == null) this else copy(onTv = found.tv, onPc = found.pc, savingsKey = if (found.plan == null) savingsKey else found.plan.ifEmpty { null })
+    if (edit == null) return known
+    return known.copy(
+        name = if (name.endsWith("*")) "${edit.name}*" else edit.name,
+        summary = edit.description.ifEmpty { summary },
+        iconUrl = edit.icon.ifEmpty { iconUrl },
+        category = if (edit.category.isEmpty()) category else StoreCategory.mapCategory(edit.category),
+    )
+}
 
 @Serializable
 data class AcceptedSource(val kind: String = "", val repo: String = "", val `package`: String = "")

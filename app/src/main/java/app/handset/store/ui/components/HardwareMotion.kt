@@ -1,16 +1,5 @@
 package app.handset.store.ui.components
 
-import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.foundation.interaction.InteractionSource
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.foundation.layout.RowScope
-import app.handset.store.data.model.AppThemeStyle
-import app.handset.store.ui.theme.LocalAppThemeStyle
-import app.handset.store.ui.components.glass.liquidPress
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.BoundsTransform
@@ -34,6 +23,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -42,6 +32,7 @@ import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -52,6 +43,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -72,18 +68,25 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.findRootCoordinates
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.handset.store.data.model.AppThemeStyle
+import app.handset.store.ui.components.glass.liquidPress
 import app.handset.store.ui.theme.HandsetColors
 import app.handset.store.ui.theme.HandsetDimens
 import app.handset.store.ui.theme.HandsetSoundEvent
 import app.handset.store.ui.theme.HandsetType
+import app.handset.store.ui.theme.LocalAppThemeStyle
 import app.handset.store.ui.theme.LocalHandsetSounds
-import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalSharedTransitionApi::class)
 val LocalSharedTransition = staticCompositionLocalOf<SharedTransitionScope?> { null }
@@ -152,37 +155,47 @@ fun <T> AnimatedOverlay(
         visible = value != null,
         modifier = modifier,
         enter = fadeIn(HandsetMotion.fastEffects(calm)) +
-            slideInVertically(HandsetMotion.defaultSpatial(calm)) { it / 12 } +
-            scaleIn(HandsetMotion.defaultSpatial(calm), initialScale = 0.96f),
+            slideInVertically(HandsetMotion.fastSpatial(calm)) { it / 8 } +
+            scaleIn(HandsetMotion.fastSpatial(calm), initialScale = 0.94f),
         exit = fadeOut(HandsetMotion.fastEffects(calm)) +
-            slideOutVertically(HandsetMotion.defaultSpatial(calm)) { it / 14 } +
-            scaleOut(HandsetMotion.defaultSpatial(calm), targetScale = 0.96f),
+            slideOutVertically(HandsetMotion.fastSpatial(calm)) { it / 8 } +
+            scaleOut(HandsetMotion.fastSpatial(calm), targetScale = 0.94f),
     ) {
         retained?.let { content(it) }
     }
 }
 
 /**
- * Lightweight staggered rise-and-fade entrance for the initial visible items,
- * played once without Bundle serialization overhead.
+ * Glides into place each time it comes on screen: up from below, down from above when scrolling back,
+ * and from the side in a row that scrolls sideways. It can be read and tapped from the first frame.
+ * What is lower on the page comes from further away, so a page fans out without anything waiting its turn.
  */
 @Composable
-fun Modifier.reveal(index: Int = 0): Modifier {
-    if (index > 7 || LocalReducedMotion.current) return this
-    var shown by rememberSaveable { mutableStateOf(false) }
-    if (shown) return this
-    val progress = remember { Animatable(0f) }
-    LaunchedEffect(Unit) {
-        delay(index.coerceIn(0, 7) * 34L)
-        progress.animateTo(
-            targetValue = 1f,
-            animationSpec = HandsetMotion.slowSpatial(false),
-        )
-        shown = true
+fun Modifier.reveal(): Modifier {
+    if (LocalReducedMotion.current) return this
+    val shown = remember { Animatable(0f) }
+    // Known once it is placed. A list prepares its next rows before they can be seen.
+    var from by remember { mutableStateOf<Offset?>(null) }
+    LaunchedEffect(from != null) {
+        if (from != null) shown.animateTo(1f, spring(dampingRatio = 0.72f, stiffness = 650f))
     }
-    return graphicsLayer {
-        alpha = progress.value.coerceIn(0f, 1f)
-        translationY = (1f - progress.value) * 22.dp.toPx()
+    return onPlaced { here ->
+        if (from != null) return@onPlaced
+        val list = here.parentLayoutCoordinates
+        val sideways = list != null && here.size.width < list.size.width * 0.7f && here.size.height > list.size.height * 0.6f
+        val down = here.positionInRoot().y / here.findRootCoordinates().size.height.coerceAtLeast(1)
+        from = when {
+            sideways -> Offset(48f, 0f)
+            here.positionInParent().y < 0f -> Offset(0f, -48f)
+            else -> Offset(0f, 16f + 56f * down.coerceIn(0f, 1f))
+        }
+    }.graphicsLayer {
+        val left = 1f - shown.value
+        alpha = (0.5f + shown.value).coerceIn(0f, 1f)
+        scaleX = 1f - 0.08f * left
+        scaleY = scaleX
+        translationX = (from?.x ?: 0f).dp.toPx() * left
+        translationY = (from?.y ?: 0f).dp.toPx() * left
     }
 }
 
