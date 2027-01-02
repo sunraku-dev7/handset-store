@@ -22,11 +22,11 @@ BLACK, WHITE, GREY = "#000000", "#FFFFFF", "#6B7280"
 
 # Paid plan, what it costs in a year (app/src/main/assets/prices.json), and a free app from the store.
 RECEIPT = [
-    ("YouTube Premium", 159.99, "NewPipe"),
+    ("YouTube Premium", 159.99, "YouTube Morphe"),
+    ("Spotify Premium", 155.88, "BitChord"),
     ("Chess.com Diamond", 119.99, "Lichess"),
     ("YNAB", 109.00, "My Expenses"),
     ("Strava", 79.99, "FitoTrack"),
-    ("Pocket Casts Plus", 39.99, "AntennaPod"),
 ]
 
 
