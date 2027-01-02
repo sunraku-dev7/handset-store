@@ -12714,12 +12714,12 @@
       "license": "",
       "trust": "VERIFIED_SOURCE",
       "screenshots": [
-        "https://raw.githubusercontent.com/sunraku-dev7/handset-store/HEAD/fastlane/metadata/android/en-US/images/phoneScreenshots/01_youtube_morphe.png",
-        "https://raw.githubusercontent.com/sunraku-dev7/handset-store/HEAD/fastlane/metadata/android/en-US/images/phoneScreenshots/02_upgrade_receipt.png",
-        "https://raw.githubusercontent.com/sunraku-dev7/handset-store/HEAD/fastlane/metadata/android/en-US/images/phoneScreenshots/03_stores_morphe.png",
-        "https://raw.githubusercontent.com/sunraku-dev7/handset-store/HEAD/fastlane/metadata/android/en-US/images/phoneScreenshots/04_community_blogs.png",
-        "https://raw.githubusercontent.com/sunraku-dev7/handset-store/HEAD/fastlane/metadata/android/en-US/images/phoneScreenshots/05_shizuku_apps.png",
-        "https://raw.githubusercontent.com/sunraku-dev7/handset-store/HEAD/fastlane/metadata/android/en-US/images/phoneScreenshots/06_upgrade_debloat.png"
+        "https://raw.githubusercontent.com/sunraku-dev7/handset-store/HEAD/fastlane/metadata/android/en-US/images/phoneScreenshots/01_home_savings.png",
+        "https://raw.githubusercontent.com/sunraku-dev7/handset-store/HEAD/fastlane/metadata/android/en-US/images/phoneScreenshots/02_app_page.png",
+        "https://raw.githubusercontent.com/sunraku-dev7/handset-store/HEAD/fastlane/metadata/android/en-US/images/phoneScreenshots/03_tv_and_pc.png",
+        "https://raw.githubusercontent.com/sunraku-dev7/handset-store/HEAD/fastlane/metadata/android/en-US/images/phoneScreenshots/04_stores.png",
+        "https://raw.githubusercontent.com/sunraku-dev7/handset-store/HEAD/fastlane/metadata/android/en-US/images/phoneScreenshots/05_my_phone.png",
+        "https://raw.githubusercontent.com/sunraku-dev7/handset-store/HEAD/fastlane/metadata/android/en-US/images/phoneScreenshots/06_community.png"
       ],
       "source": {
         "kind": "github",
